@@ -1,0 +1,1192 @@
+//! Application state, persistence, data-flow and domain glue for RustChart.
+
+use crate::dialogs::Dialog;
+use crate::theme::{Theme, ThemeMode};
+use crate::tools::Tool;
+use rchart_core::{
+    evaluate_alerts, fmt_price_auto, merge_live_candle, Alert, AlertCondition, Candle, ChartPoint,
+    Drawing, DrawingKind, DrawingStore, Fill, IndicatorDef, OrderType, PaperAccount, PendingOrder,
+    Plot, Position, Side, Timeframe, Ts,
+};
+use rchart_data::{
+    config_dir, default_watchlist, fetch_klines, fetch_tickers, load_cached_klines, save_cached_klines,
+    spawn_stream, StreamEvent, StreamHandle, Ticker,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap};
+use std::sync::mpsc::{Receiver, Sender};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+pub const HISTORY_LIMIT: usize = 1000;
+pub const DEFAULT_BALANCE: f64 = 10_000.0;
+
+pub fn now_ms() -> Ts {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum ChartType {
+    Candles,
+    Hollow,
+    HeikinAshi,
+    Bars,
+    Line,
+    Area,
+}
+
+impl ChartType {
+    pub const ALL: [ChartType; 6] = [
+        ChartType::Candles,
+        ChartType::Hollow,
+        ChartType::HeikinAshi,
+        ChartType::Bars,
+        ChartType::Line,
+        ChartType::Area,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            ChartType::Candles => "Candles",
+            ChartType::Hollow => "Hollow candles",
+            ChartType::HeikinAshi => "Heikin Ashi",
+            ChartType::Bars => "Bars",
+            ChartType::Line => "Line",
+            ChartType::Area => "Area",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum RightTab {
+    Details,
+    Alerts,
+    Paper,
+}
+
+impl RightTab {
+    pub const ALL: [RightTab; 3] = [RightTab::Details, RightTab::Alerts, RightTab::Paper];
+    pub fn label(self) -> &'static str {
+        match self {
+            RightTab::Details => "Details",
+            RightTab::Alerts => "Alerts",
+            RightTab::Paper => "Paper",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SpanPreset {
+    D1,
+    D5,
+    M1,
+    M3,
+    M6,
+    Ytd,
+    Y1,
+    Y5,
+    All,
+}
+
+impl SpanPreset {
+    pub const ALL: [SpanPreset; 9] = [
+        SpanPreset::D1,
+        SpanPreset::D5,
+        SpanPreset::M1,
+        SpanPreset::M3,
+        SpanPreset::M6,
+        SpanPreset::Ytd,
+        SpanPreset::Y1,
+        SpanPreset::Y5,
+        SpanPreset::All,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            SpanPreset::D1 => "1D",
+            SpanPreset::D5 => "5D",
+            SpanPreset::M1 => "1M",
+            SpanPreset::M3 => "3M",
+            SpanPreset::M6 => "6M",
+            SpanPreset::Ytd => "YTD",
+            SpanPreset::Y1 => "1Y",
+            SpanPreset::Y5 => "5Y",
+            SpanPreset::All => "All",
+        }
+    }
+    /// Span in milliseconds relative to the last candle; None means "everything".
+    pub fn span_ms(self, last_ts: Ts) -> Option<i64> {
+        const DAY: i64 = 86_400_000;
+        match self {
+            SpanPreset::D1 => Some(DAY),
+            SpanPreset::D5 => Some(5 * DAY),
+            SpanPreset::M1 => Some(30 * DAY),
+            SpanPreset::M3 => Some(90 * DAY),
+            SpanPreset::M6 => Some(180 * DAY),
+            SpanPreset::Ytd => {
+                let (y, _, _) = rchart_core::ts_to_ymd(last_ts);
+                Some((last_ts - rchart_core::ymd_to_ts(y, 1, 1)).max(DAY))
+            }
+            SpanPreset::Y1 => Some(365 * DAY),
+            SpanPreset::Y5 => Some(5 * 365 * DAY),
+            SpanPreset::All => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Toast {
+    pub text: String,
+    pub color: egui::Color32,
+    pub born: f64,
+}
+
+#[derive(Clone, Debug)]
+pub struct ReplayState {
+    pub active: bool,
+    pub pos: usize,
+    pub playing: bool,
+    pub speed: f32,
+    pub last_step: f64,
+}
+
+impl Default for ReplayState {
+    fn default() -> Self {
+        Self { active: false, pos: 0, playing: false, speed: 2.0, last_step: 0.0 }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct DraftState {
+    pub kind: DrawingKind,
+    pub points: Vec<ChartPoint>,
+    pub start_px: Option<egui::Pos2>,
+}
+
+#[derive(Clone, Debug)]
+pub struct DragState {
+    pub id: u64,
+    pub handle: Option<usize>,
+    /// Pointer position at drag start.
+    pub start: egui::Pos2,
+    /// Drawing anchors at drag start.
+    pub orig: Vec<ChartPoint>,
+    pub moved: bool,
+}
+
+pub enum FetchMsg {
+    Klines { seq: u64, symbol: String, tf: Timeframe, result: Result<Vec<Candle>, String> },
+    Tickers { result: Result<Vec<Ticker>, String> },
+    Spark { symbol: String, result: Result<Vec<Candle>, String> },
+}
+
+#[derive(Clone)]
+pub struct IndicatorInstance {
+    pub def: IndicatorDef,
+    pub params: BTreeMap<String, f64>,
+    pub colors: Vec<usize>,
+    pub visible: bool,
+    pub plots: Vec<Plot>,
+}
+
+impl IndicatorInstance {
+    pub fn new(id: &str) -> Option<Self> {
+        let def = rchart_core::indicator_def(id)?;
+        let params = rchart_core::default_params(id);
+        let colors = def.outputs.iter().map(|o| o.color_slot).collect();
+        Some(Self { def, params, colors, visible: true, plots: Vec::new() })
+    }
+
+    pub fn recompute(&mut self, candles: &[Candle]) {
+        match rchart_core::compute_indicator(&self.def.id, candles, &self.params) {
+            Some(p) => self.plots = p,
+            None => self.plots.clear(),
+        }
+    }
+
+    pub fn color_idx(&self, plot_i: usize, slot: usize) -> usize {
+        self.colors.get(plot_i).copied().unwrap_or(slot)
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct PersistedIndicator {
+    pub id: String,
+    pub params: BTreeMap<String, f64>,
+    pub colors: Vec<usize>,
+    pub visible: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct PersistedLayout {
+    pub version: u32,
+    pub theme: ThemeMode,
+    pub symbol: String,
+    pub timeframe: Timeframe,
+    pub chart_type: ChartType,
+    pub watchlist: Vec<String>,
+    pub indicators: Vec<PersistedIndicator>,
+    pub drawings: Vec<Drawing>,
+    pub alerts: Vec<Alert>,
+    pub paper: Option<PaperAccount>,
+    pub right_tab: RightTab,
+    pub right_open: bool,
+    pub magnet: bool,
+    pub show_grid: bool,
+    pub log_scale: bool,
+    pub pct_scale: bool,
+    pub show_last_price: bool,
+    pub sub_pane_heights: Vec<f32>,
+    pub next_alert_id: u64,
+}
+
+impl Default for PersistedLayout {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            theme: ThemeMode::Dark,
+            symbol: "BTCUSDT".to_string(),
+            timeframe: Timeframe::H1,
+            chart_type: ChartType::Candles,
+            watchlist: default_watchlist().into_iter().map(|s| s.symbol).collect(),
+            indicators: vec![PersistedIndicator {
+                id: "volume".to_string(),
+                params: [("ma_length".to_string(), 20.0)].into_iter().collect(),
+                colors: vec![0, 1],
+                visible: true,
+            }],
+            drawings: Vec::new(),
+            alerts: Vec::new(),
+            paper: None,
+            right_tab: RightTab::Details,
+            right_open: true,
+            magnet: false,
+            show_grid: true,
+            log_scale: false,
+            pct_scale: false,
+            show_last_price: true,
+            sub_pane_heights: Vec::new(),
+            next_alert_id: 0,
+        }
+    }
+}
+
+pub struct App {
+    // theme & chrome
+    pub th: Theme,
+    pub right_tab: RightTab,
+    pub right_open: bool,
+    pub dialog: Dialog,
+    pub start: Instant,
+    pub toasts: Vec<Toast>,
+    pub fullscreen: bool,
+    // market / chart
+    pub symbol: String,
+    pub timeframe: Timeframe,
+    pub chart_type: ChartType,
+    pub candles: Vec<Candle>,
+    pub loading: bool,
+    pub load_error: Option<String>,
+    pub live_connected: bool,
+    pub stream_status: String,
+    pub tickers: HashMap<String, Ticker>,
+    pub last_seen: HashMap<String, f64>,
+    pub watchlist: Vec<String>,
+    pub watch_filter: String,
+    pub watch_candles: HashMap<String, Vec<Candle>>,
+    pub paper: PaperAccount,
+    // channels / workers
+    pub data_tx: Sender<FetchMsg>,
+    pub data_rx: Receiver<FetchMsg>,
+    pub stream_tx: Sender<StreamEvent>,
+    pub stream_rx: Receiver<StreamEvent>,
+    pub stream: Option<StreamHandle>,
+    pub seq: u64,
+    // view
+    pub bar_width: f32,
+    pub right_edge: f64,
+    pub plot_w: f32,
+    pub fit_pending: bool,
+    pub pending_span: Option<SpanPreset>,
+    pub auto_scale: bool,
+    pub frozen_range: Option<(f64, f64)>,
+    /// User-set sub-pane heights (None = auto-computed).
+    pub sub_pane_heights: Vec<f32>,
+    /// Active sub-pane divider drag: (pane index, start pointer y, start heights).
+    pub sub_pane_drag: Option<(usize, f32, Vec<f32>)>,
+    // drawings / tools
+    pub tool: Tool,
+    pub drawings: DrawingStore,
+    pub undo: Vec<Vec<Drawing>>,
+    pub redo: Vec<Vec<Drawing>>,
+    pub selected: Option<u64>,
+    pub draft: Option<DraftState>,
+    pub drag: Option<DragState>,
+    pub panning: bool,
+    pub pan_last: Option<egui::Pos2>,
+    pub magnet: bool,
+    pub hide_drawings: bool,
+    pub lock_drawings: bool,
+    pub ctx_price: Option<f64>,
+    /// Price range frozen for the duration of a drawing drag (avoids autoscale feedback).
+    pub drag_range: Option<(f64, f64)>,
+    /// Active drag on the price axis: (start pointer, pmin, pmax).
+    pub axis_drag: Option<(egui::Pos2, f64, f64)>,
+    /// Id of the text note being edited in the text dialog (None = creating a new one).
+    pub text_edit_id: Option<u64>,
+    // indicators
+    pub indicators: Vec<IndicatorInstance>,
+    // alerts
+    pub alerts: Vec<Alert>,
+    pub next_alert_id: u64,
+    pub last_price: Option<f64>,
+    // replay
+    pub replay: ReplayState,
+    // paper form
+    pub paper_side: Side,
+    pub paper_type: OrderType,
+    pub paper_qty: String,
+    pub paper_price: String,
+    pub paper_sl: String,
+    pub paper_tp: String,
+    pub paper_msg: Option<(String, bool)>,
+    // dialog form state
+    pub search_query: String,
+    pub search_autofocus: bool,
+    pub ind_query: String,
+    pub alert_condition: AlertCondition,
+    pub alert_price_input: String,
+    pub alert_message_input: String,
+    pub text_dialog_value: String,
+    // settings
+    pub show_grid: bool,
+    pub log_scale: bool,
+    pub pct_scale: bool,
+    pub show_last_price: bool,
+    // persistence
+    pub dirty: bool,
+    pub last_persist: f64,
+    pub last_saved_json: String,
+    // screenshot
+    pub pending_shot: bool,
+    pub last_shot_path: Option<String>,
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        setup_fonts(&cc.egui_ctx);
+        let (data_tx, data_rx) = std::sync::mpsc::channel();
+        let (stream_tx, stream_rx) = std::sync::mpsc::channel();
+        let def = PersistedLayout::default();
+        let mut app = Self {
+            th: Theme::from_mode(def.theme),
+            right_tab: def.right_tab,
+            right_open: def.right_open,
+            dialog: Dialog::None,
+            start: Instant::now(),
+            toasts: Vec::new(),
+            fullscreen: false,
+            symbol: def.symbol.clone(),
+            timeframe: def.timeframe,
+            chart_type: def.chart_type,
+            candles: Vec::new(),
+            loading: false,
+            load_error: None,
+            live_connected: false,
+            stream_status: "connecting".to_string(),
+            tickers: HashMap::new(),
+            last_seen: HashMap::new(),
+            watchlist: def.watchlist.clone(),
+            watch_filter: String::new(),
+            watch_candles: HashMap::new(),
+            paper: PaperAccount::new(DEFAULT_BALANCE),
+            data_tx,
+            data_rx,
+            stream_tx,
+            stream_rx,
+            stream: None,
+            seq: 0,
+            bar_width: 8.0,
+            right_edge: 0.0,
+            plot_w: 800.0,
+            fit_pending: true,
+            pending_span: None,
+            auto_scale: true,
+            frozen_range: None,
+            sub_pane_drag: None,
+            tool: Tool::Cursor,
+            drawings: DrawingStore::default(),
+            undo: Vec::new(),
+            redo: Vec::new(),
+            selected: None,
+            draft: None,
+            drag: None,
+            panning: false,
+            pan_last: None,
+            magnet: def.magnet,
+            hide_drawings: false,
+            lock_drawings: false,
+            ctx_price: None,
+            drag_range: None,
+            axis_drag: None,
+            text_edit_id: None,
+            indicators: Vec::new(),
+            alerts: Vec::new(),
+            next_alert_id: def.next_alert_id,
+            last_price: None,
+            replay: ReplayState::default(),
+            paper_side: Side::Buy,
+            paper_type: OrderType::Market,
+            paper_qty: "0.01".to_string(),
+            paper_price: String::new(),
+            paper_sl: String::new(),
+            paper_tp: String::new(),
+            paper_msg: None,
+            search_query: String::new(),
+            search_autofocus: false,
+            ind_query: String::new(),
+            alert_condition: AlertCondition::Crossing,
+            alert_price_input: String::new(),
+            alert_message_input: String::new(),
+            text_dialog_value: String::new(),
+            show_grid: def.show_grid,
+            log_scale: def.log_scale,
+            pct_scale: def.pct_scale,
+            show_last_price: def.show_last_price,
+            sub_pane_heights: def.sub_pane_heights.clone(),
+            dirty: false,
+            last_persist: 0.0,
+            last_saved_json: String::new(),
+            pending_shot: false,
+            last_shot_path: None,
+        };
+        app.load_persisted();
+        app.th.apply(&cc.egui_ctx);
+        app.initial_load();
+        app.spawn_watch_spark();
+        app
+    }
+
+    pub fn now(&self) -> f64 {
+        self.start.elapsed().as_secs_f64()
+    }
+
+    fn initial_load(&mut self) {
+        let sym = self.symbol.clone();
+        let tf = self.timeframe;
+        self.apply_symbol(sym, tf);
+    }
+
+    // ------------------------------------------------------------------ persistence
+
+    fn load_persisted(&mut self) {
+        let path = config_dir().join("layout.json");
+        let Ok(s) = std::fs::read_to_string(&path) else { return };
+        let Ok(l) = serde_json::from_str::<PersistedLayout>(&s) else { return };
+        self.th = Theme::from_mode(l.theme);
+        self.symbol = if l.symbol.is_empty() { "BTCUSDT".into() } else { l.symbol };
+        self.timeframe = l.timeframe;
+        self.chart_type = l.chart_type;
+        if !l.watchlist.is_empty() {
+            self.watchlist = l.watchlist;
+        }
+        self.indicators = l
+            .indicators
+            .iter()
+            .filter_map(|pi| {
+                let mut inst = IndicatorInstance::new(&pi.id)?;
+                for (k, v) in &pi.params {
+                    inst.params.insert(k.clone(), *v);
+                }
+                if !pi.colors.is_empty() {
+                    inst.colors = pi.colors.clone();
+                }
+                inst.visible = pi.visible;
+                Some(inst)
+            })
+            .collect();
+        self.drawings.restore(l.drawings);
+        let max_id = self.drawings.drawings.iter().map(|d| d.id).max().unwrap_or(0);
+        self.drawings.next_id = max_id;
+        self.alerts = l.alerts;
+        if let Some(p) = l.paper {
+            self.paper = p;
+        }
+        self.right_tab = l.right_tab;
+        self.right_open = l.right_open;
+        self.magnet = l.magnet;
+        self.show_grid = l.show_grid;
+        self.log_scale = l.log_scale;
+        self.pct_scale = l.pct_scale;
+        self.show_last_price = l.show_last_price;
+        self.sub_pane_heights = l.sub_pane_heights.clone();
+        self.next_alert_id = l.next_alert_id.max(self.alerts.iter().map(|a| a.id).max().unwrap_or(0));
+        self.last_saved_json = s;
+    }
+
+    pub fn mark_dirty(&mut self) {
+        self.dirty = true;
+    }
+
+    pub fn persist(&mut self) {
+        let layout = PersistedLayout {
+            version: 1,
+            theme: self.th.mode,
+            symbol: self.symbol.clone(),
+            timeframe: self.timeframe,
+            chart_type: self.chart_type,
+            watchlist: self.watchlist.clone(),
+            indicators: self
+                .indicators
+                .iter()
+                .map(|i| PersistedIndicator {
+                    id: i.def.id.clone(),
+                    params: i.params.clone(),
+                    colors: i.colors.clone(),
+                    visible: i.visible,
+                })
+                .collect(),
+            drawings: self.drawings.snapshot(),
+            alerts: self.alerts.clone(),
+            paper: Some(self.paper.clone()),
+            right_tab: self.right_tab,
+            right_open: self.right_open,
+            magnet: self.magnet,
+            show_grid: self.show_grid,
+            log_scale: self.log_scale,
+            pct_scale: self.pct_scale,
+            show_last_price: self.show_last_price,
+            sub_pane_heights: self.sub_pane_heights.clone(),
+            next_alert_id: self.next_alert_id,
+        };
+        if let Ok(s) = serde_json::to_string_pretty(&layout) {
+            if s != self.last_saved_json {
+                let dir = config_dir();
+                let _ = std::fs::create_dir_all(&dir);
+                let path = dir.join("layout.json");
+                let tmp = path.with_extension("json.tmp");
+                if std::fs::write(&tmp, &s).is_ok() && std::fs::rename(&tmp, &path).is_ok() {
+                    self.last_saved_json = s;
+                }
+            }
+        }
+        self.dirty = false;
+    }
+
+    pub fn maybe_persist(&mut self) {
+        if self.dirty && self.now() - self.last_persist > 0.4 {
+            self.persist();
+            self.last_persist = self.now();
+        }
+    }
+
+    // ------------------------------------------------------------------ toasts
+
+    pub fn toast(&mut self, text: impl Into<String>) {
+        let color = self.th.p.accent;
+        self.toast_colored(text, color);
+    }
+
+    pub fn toast_colored(&mut self, text: impl Into<String>, color: egui::Color32) {
+        let now = self.now();
+        self.toasts.push(Toast { text: text.into(), color, born: now });
+        if self.toasts.len() > 5 {
+            let drop = self.toasts.len() - 5;
+            self.toasts.drain(0..drop);
+        }
+    }
+
+    // ------------------------------------------------------------------ market data flow
+
+    pub fn apply_symbol(&mut self, symbol: String, tf: Timeframe) {
+        let sym = symbol.to_ascii_uppercase();
+        let changed = sym != self.symbol || tf != self.timeframe;
+        self.symbol = sym.clone();
+        self.timeframe = tf;
+        self.replay.active = false;
+        self.replay.playing = false;
+        self.tool = Tool::Cursor;
+        self.draft = None;
+        self.drag = None;
+        self.panning = false;
+        self.selected = None;
+        self.load_error = None;
+        self.loading = true;
+        self.seq += 1;
+        let seq = self.seq;
+        self.candles.clear();
+        self.last_price = None;
+        self.alert_price_input.clear();
+        if let Some(c) = load_cached_klines(&sym, tf) {
+            self.last_price = c.last().map(|x| x.close);
+            self.candles = c;
+        }
+        self.fit_pending = true;
+        self.pending_span = None;
+        self.frozen_range = None;
+        self.auto_scale = true;
+        self.recompute_indicators();
+        self.restart_stream();
+        let tx = self.data_tx.clone();
+        let sym_thread = sym.clone();
+        let _ = std::thread::Builder::new().name("rchart-klines".into()).spawn(move || {
+            let result = fetch_klines(&sym_thread, tf, HISTORY_LIMIT);
+            let _ = tx.send(FetchMsg::Klines { seq, symbol: sym_thread, tf, result });
+        });
+        if changed {
+            self.mark_dirty();
+        }
+        if !self.watchlist.contains(&sym) {
+            // keep the watchlist as-is; loading a symbol does not auto-add it
+        }
+    }
+
+    pub fn restart_stream(&mut self) {
+        // Dropping the old handle signals its thread to exit; it is intentionally not joined
+        // here so the UI never blocks on the network.
+        self.stream = None;
+        let handle = spawn_stream(self.symbol.clone(), self.timeframe, self.watchlist.clone(), self.stream_tx.clone());
+        self.stream = Some(handle);
+        self.live_connected = false;
+        self.stream_status = "connecting".to_string();
+    }
+
+    pub fn refetch_tickers(&mut self) {
+        let syms = self.watchlist.clone();
+        if syms.is_empty() {
+            return;
+        }
+        let tx = self.data_tx.clone();
+        let _ = std::thread::Builder::new().name("rchart-tickers".into()).spawn(move || {
+            let result = fetch_tickers(&syms);
+            let _ = tx.send(FetchMsg::Tickers { result });
+        });
+    }
+
+    /// Fetch a short candle history for every watchlist row so the panel can
+    /// draw a mini sparkline. Failures are silently ignored.
+    pub fn spawn_watch_spark(&mut self) {
+        let syms: Vec<String> = self.watchlist.clone();
+        if syms.is_empty() {
+            return;
+        }
+        let tf = self.timeframe;
+        let tx = self.data_tx.clone();
+        let _ = std::thread::Builder::new()
+            .name("rchart-watch-spark".into())
+            .spawn(move || {
+                for sym in syms {
+                    let result = fetch_klines(&sym, tf, 160);
+                    let _ = tx.send(FetchMsg::Spark { symbol: sym, result });
+                }
+            });
+    }
+
+    pub fn recompute_indicators(&mut self) {
+        let pos = self.replay.pos;
+        let active = self.replay.active;
+        let data: &[Candle] = if active && !self.candles.is_empty() {
+            &self.candles[..=pos.min(self.candles.len() - 1)]
+        } else {
+            &self.candles
+        };
+        for inst in &mut self.indicators {
+            inst.recompute(data);
+        }
+    }
+
+    pub fn pump_messages(&mut self) {
+        while let Ok(msg) = self.data_rx.try_recv() {
+            match msg {
+                FetchMsg::Klines { seq, symbol, tf, result } => {
+                    if seq != self.seq || symbol != self.symbol || tf != self.timeframe {
+                        continue;
+                    }
+                    self.loading = false;
+                    match result {
+                        Ok(cs) if !cs.is_empty() => {
+                            self.last_price = cs.last().map(|x| x.close);
+                            self.candles = cs;
+                            let _ = save_cached_klines(&symbol, tf, &self.candles);
+                            self.load_error = None;
+                            self.fit_pending = true;
+                            self.frozen_range = None;
+                            self.recompute_indicators();
+                        }
+                        Ok(_) => {
+                            if self.candles.is_empty() {
+                                self.load_error = Some("The data provider returned no candles for this symbol.".into());
+                            }
+                        }
+                        Err(e) => {
+                            if self.candles.is_empty() {
+                                self.load_error = Some(e);
+                            } else {
+                                self.load_error = Some(format!("Offline — showing cached data ({e})"));
+                            }
+                        }
+                    }
+                }
+FetchMsg::Tickers { result } => {
+                        if let Ok(list) = result {
+                            for t in list {
+                                self.tickers.insert(t.symbol.clone(), t);
+                            }
+                        }
+                    }
+                    FetchMsg::Spark { symbol, result } => {
+                        if let Ok(cs) = result {
+                            if !cs.is_empty() {
+                                self.watch_candles.insert(symbol, cs);
+                            }
+                        }
+                    }
+            }
+        }
+        while let Ok(ev) = self.stream_rx.try_recv() {
+            self.handle_stream(ev);
+        }
+    }
+
+    fn handle_stream(&mut self, ev: StreamEvent) {
+        match ev {
+            StreamEvent::Connected => {
+                self.live_connected = true;
+                self.stream_status = "live".to_string();
+            }
+            StreamEvent::Disconnected(e) => {
+                self.live_connected = false;
+                self.stream_status = format!("reconnecting… ({e})");
+            }
+            StreamEvent::Kline { symbol, candle, closed: _ } => {
+                if symbol != self.symbol {
+                    return;
+                }
+                let prev_n = self.candles.len();
+                merge_live_candle(&mut self.candles, candle.clone());
+                let new_n = self.candles.len();
+                if !self.replay.active {
+                    if new_n > prev_n && self.right_edge >= prev_n as f64 + 4.5 {
+                        self.right_edge += (new_n - prev_n) as f64;
+                    }
+                    self.recompute_indicators();
+                }
+                let t = self.tickers.entry(symbol.clone()).or_default();
+                t.symbol = symbol.clone();
+                t.last = candle.close;
+                if t.high <= 0.0 {
+                    t.high = candle.high;
+                    t.low = candle.low;
+                    t.volume = candle.volume;
+                }
+                let ts = candle.ts;
+                self.on_price_event(&symbol, candle.high, candle.low, candle.close, ts);
+            }
+            StreamEvent::Ticker(t) => {
+                let real = t.high > 0.0 && t.low > 0.0;
+                if real {
+                    self.tickers.insert(t.symbol.clone(), t.clone());
+                    self.on_price_event(&t.symbol, t.high, t.low, t.last, now_ms());
+                } else {
+                    let e = self.tickers.entry(t.symbol.clone()).or_default();
+                    e.symbol = t.symbol.clone();
+                    e.last = t.last;
+                }
+            }
+        }
+    }
+
+    pub fn on_price_event(&mut self, symbol: &str, high: f64, low: f64, last: f64, ts: Ts) {
+        if !last.is_finite() || last <= 0.0 {
+            return;
+        }
+        let prev = self.last_seen.insert(symbol.to_string(), last);
+        if symbol == self.symbol {
+            self.last_price = Some(last);
+        }
+        if !self.replay.active {
+            let (h, l) = if high > 0.0 && low > 0.0 { (high.max(last), low.min(last)) } else { (last, last) };
+            let had_positions = !self.paper.positions.is_empty();
+            let had_orders = !self.paper.orders.is_empty();
+            self.paper.on_price(symbol, h, l, last, ts);
+            if had_positions || had_orders {
+                self.mark_dirty();
+            }
+        }
+        let triggered = evaluate_alerts(&mut self.alerts, symbol, prev, last, ts);
+        for id in triggered {
+            if let Some((sym, cond, price, msg)) = self
+                .alerts
+                .iter()
+                .find(|a| a.id == id)
+                .map(|a| (a.symbol.clone(), a.condition.label().to_string(), a.price, a.message.clone()))
+            {
+                let text = if msg.trim().is_empty() {
+                    format!("Alert triggered: {sym} {cond} {}", fmt_price_auto(price))
+                } else {
+                    format!("Alert {sym}: {msg}")
+                };
+                let color = self.th.p.warning;
+                self.toast_colored(text, color);
+                self.mark_dirty();
+            }
+        }
+    }
+
+    pub fn current_price(&self) -> Option<f64> {
+        self.last_price
+            .or_else(|| self.tickers.get(&self.symbol).map(|t| t.last))
+            .or_else(|| self.candles.last().map(|c| c.close))
+    }
+
+    pub fn symbol_price(&self, sym: &str) -> Option<f64> {
+        if sym == self.symbol {
+            if let Some(p) = self.last_price {
+                return Some(p);
+            }
+        }
+        self.tickers.get(sym).map(|t| t.last).filter(|p| *p > 0.0)
+    }
+
+    // ------------------------------------------------------------------ watchlist
+
+    pub fn toggle_watch(&mut self, sym: &str) {
+        let sym = sym.to_ascii_uppercase();
+        if let Some(pos) = self.watchlist.iter().position(|s| s == &sym) {
+            self.watchlist.remove(pos);
+        } else {
+            self.watch_candles.remove(&sym);
+            self.watchlist.push(sym);
+            self.refetch_tickers();
+            self.spawn_watch_spark();
+            self.restart_stream();
+        }
+        self.mark_dirty();
+    }
+
+    pub fn in_watchlist(&self, sym: &str) -> bool {
+        self.watchlist.iter().any(|s| s.eq_ignore_ascii_case(sym))
+    }
+
+    // ------------------------------------------------------------------ indicators
+
+    pub fn add_indicator(&mut self, id: &str) -> bool {
+        if self.indicators.len() >= 12 {
+            self.toast("Indicator limit reached (12 panes/overlays)");
+            return false;
+        }
+        let Some(mut inst) = IndicatorInstance::new(id) else { return false };
+        inst.recompute(self.effective_candles_slice());
+        let name = inst.def.name.clone();
+        self.indicators.push(inst);
+        self.toast(format!("Added {name}"));
+        self.mark_dirty();
+        true
+    }
+
+    pub fn remove_indicator(&mut self, idx: usize) {
+        if idx < self.indicators.len() {
+            let name = self.indicators[idx].def.name.clone();
+            self.indicators.remove(idx);
+            self.toast(format!("Removed {name}"));
+            if let Dialog::IndicatorSettings(i) = self.dialog {
+                self.dialog = Dialog::None;
+                let _ = i;
+            }
+            self.mark_dirty();
+        }
+    }
+
+    /// Toggle the dedicated volume sub-pane (indicator id "volume").
+    pub fn toggle_volume(&mut self) {
+        if let Some(i) = self.indicators.iter().position(|i| i.def.id == "volume") {
+            self.remove_indicator(i);
+        } else {
+            self.add_indicator("volume");
+        }
+    }
+
+    pub fn effective_candles_slice(&self) -> &[Candle] {
+        if self.replay.active && !self.candles.is_empty() {
+            let pos = self.replay.pos.min(self.candles.len() - 1);
+            &self.candles[..=pos]
+        } else {
+            &self.candles
+        }
+    }
+
+    // ------------------------------------------------------------------ drawings helpers
+
+    pub fn push_undo(&mut self) {
+        self.undo.push(self.drawings.snapshot());
+        if self.undo.len() > 100 {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+    }
+
+    pub fn undo(&mut self) {
+        if let Some(prev) = self.undo.pop() {
+            self.redo.push(self.drawings.snapshot());
+            self.drawings.restore(prev);
+            if self.selected.is_some_and(|id| self.drawings.get(id).is_none()) {
+                self.selected = None;
+            }
+            self.mark_dirty();
+        }
+    }
+
+    pub fn redo(&mut self) {
+        if let Some(next) = self.redo.pop() {
+            self.undo.push(self.drawings.snapshot());
+            self.drawings.restore(next);
+            if self.selected.is_some_and(|id| self.drawings.get(id).is_none()) {
+                self.selected = None;
+            }
+            self.mark_dirty();
+        }
+    }
+
+    pub fn delete_selected(&mut self) {
+        if let Some(id) = self.selected {
+            if self.drawings.get(id).is_some_and(|d| d.locked) {
+                self.toast("Drawing is locked — unlock it to delete");
+                return;
+            }
+            self.push_undo();
+            if self.drawings.remove(id) {
+                self.selected = None;
+                self.mark_dirty();
+            }
+        }
+    }
+
+    pub fn clear_drawings(&mut self) {
+        if self.drawings.drawings.is_empty() {
+            return;
+        }
+        self.push_undo();
+        self.drawings.restore(Vec::new());
+        self.selected = None;
+        self.draft = None;
+        self.toast("All drawings cleared (Ctrl+Z to undo)");
+        self.mark_dirty();
+    }
+
+    // ------------------------------------------------------------------ alerts
+
+    pub fn create_alert(&mut self, symbol: String, condition: AlertCondition, price: f64, message: String) -> Option<u64> {
+        if !price.is_finite() || price <= 0.0 {
+            return None;
+        }
+        self.next_alert_id += 1;
+        let id = self.next_alert_id;
+        let ts = now_ms();
+        self.alerts.push(Alert {
+            id,
+            symbol,
+            condition,
+            price,
+            message,
+            created_at: ts,
+            triggered: false,
+            triggered_at: None,
+            enabled: true,
+            triggered_price: None,
+        });
+        self.mark_dirty();
+        Some(id)
+    }
+
+    pub fn delete_alert(&mut self, id: u64) {
+        self.alerts.retain(|a| a.id != id);
+        self.mark_dirty();
+    }
+
+    pub fn rearm_alert(&mut self, id: u64) {
+        if let Some(a) = self.alerts.iter_mut().find(|a| a.id == id) {
+            a.triggered = false;
+            a.triggered_at = None;
+            a.triggered_price = None;
+            a.enabled = true;
+        }
+        self.mark_dirty();
+    }
+
+    // ------------------------------------------------------------------ replay
+
+    pub fn enter_replay(&mut self) {
+        let n = self.candles.len();
+        if n < 5 {
+            self.toast("Not enough candles for replay");
+            return;
+        }
+        self.replay.active = true;
+        self.replay.playing = false;
+        self.replay.pos = n.saturating_sub(80).max(10).min(n - 1);
+        self.replay.last_step = self.now();
+        self.draft = None;
+        self.selected = None;
+        self.cursor_reset();
+        self.recompute_indicators();
+        self.fit_pending = true;
+        self.toast("Replay mode — press play or step forward");
+    }
+
+    pub fn exit_replay(&mut self) {
+        self.replay.active = false;
+        self.replay.playing = false;
+        self.cursor_reset();
+        self.recompute_indicators();
+        self.fit_pending = true;
+    }
+
+    fn cursor_reset(&mut self) {
+        self.drag = None;
+        self.panning = false;
+    }
+
+    pub fn replay_step(&mut self, forward: bool) {
+        if !self.replay.active {
+            return;
+        }
+        let n = self.candles.len();
+        if n == 0 {
+            return;
+        }
+        let old = self.replay.pos;
+        if forward {
+            if old + 1 < n {
+                self.replay.pos = old + 1;
+                if self.right_edge < self.replay.pos as f64 + 6.0 {
+                    self.right_edge += 1.0;
+                }
+            } else {
+                self.replay.playing = false;
+            }
+        } else if old > 0 {
+            self.replay.pos = old - 1;
+        }
+        self.recompute_indicators();
+    }
+
+    // ------------------------------------------------------------------ paper trading
+
+    pub fn place_paper_order(&mut self) {
+        let sym = self.symbol.clone();
+        let Some(last) = self.current_price() else {
+            self.paper_msg = Some(("No live price for this symbol".into(), false));
+            return;
+        };
+        let qty = match parse_num(&self.paper_qty) {
+            Some(q) if q > 0.0 => q,
+            _ => {
+                self.paper_msg = Some(("Quantity must be a positive number".into(), false));
+                return;
+            }
+        };
+        let price = match self.paper_type {
+            OrderType::Market => last,
+            _ => match parse_num(&self.paper_price) {
+                Some(p) if p > 0.0 => p,
+                _ => {
+                    self.paper_msg = Some(("Enter a valid trigger price".into(), false));
+                    return;
+                }
+            },
+        };
+        let sl = optional_num(&self.paper_sl);
+        let tp = optional_num(&self.paper_tp);
+        let ts = now_ms();
+        let res = match self.paper_type {
+            OrderType::Market => self
+                .paper
+                .place_market(&sym, self.paper_side, qty, price, ts, sl, tp)
+                .map(|_| format!("Paper market order filled at {}", fmt_price_auto(price))),
+            other => self
+                .paper
+                .place_pending(&sym, self.paper_side, other, qty, price, ts, sl, tp)
+                .map(|_| format!("Paper {} order placed at {}", if matches!(other, OrderType::Limit) { "limit" } else { "stop" }, fmt_price_auto(price))),
+        };
+        match res {
+            Some(msg) => {
+                self.paper_msg = Some((msg.clone(), true));
+                self.toast(msg);
+                self.mark_dirty();
+            }
+            None => {
+                self.paper_msg = Some(("Order rejected — check the values".into(), false));
+            }
+        }
+    }
+
+    pub fn close_paper_position(&mut self, id: u64) {
+        let Some(price) = self.current_price() else { return };
+        let ts = now_ms();
+        if self.paper.close_position(id, price, ts) {
+            self.mark_dirty();
+            self.toast("Paper position closed");
+        }
+    }
+
+    pub fn reset_paper(&mut self) {
+        self.paper = PaperAccount::new(DEFAULT_BALANCE);
+        self.paper_msg = None;
+        self.mark_dirty();
+        self.toast("Paper account reset to 10,000.00 USDT");
+    }
+}
+
+/// Parse a decimal number allowing thousands separators and spaces.
+pub fn parse_num(s: &str) -> Option<f64> {
+    let cleaned: String = s.chars().filter(|c| !matches!(c, ',' | '_' | ' ')).collect();
+    if cleaned.is_empty() {
+        return None;
+    }
+    cleaned.parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
+pub fn optional_num(s: &str) -> Option<f64> {
+    parse_num(s).filter(|v| *v > 0.0)
+}
+
+/// Register the bold family (DejaVu Sans Bold if present on the system, else egui default).
+pub fn setup_fonts(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    let bold_paths = [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+    ];
+    let mut bold_key: Option<String> = None;
+    for p in bold_paths {
+        if let Ok(data) = std::fs::read(p) {
+            let key = "rchart-bold".to_string();
+            fonts.font_data.insert(key.clone(), std::sync::Arc::new(egui::FontData::from_owned(data)));
+            bold_key = Some(key);
+            break;
+        }
+    }
+    let fam = egui::FontFamily::Name("bold".into());
+    let defaults = fonts
+        .families
+        .get(&egui::FontFamily::Proportional)
+        .cloned()
+        .unwrap_or_default();
+    let list = fonts.families.entry(fam).or_default();
+    if let Some(k) = bold_key {
+        list.insert(0, k);
+    }
+    for d in defaults {
+        if !list.contains(&d) {
+            list.push(d);
+        }
+    }
+    ctx.set_fonts(fonts);
+    ctx.request_repaint_after(Duration::from_millis(100));
+}
+
+// Re-export some core types for convenience in sibling modules.
+pub type _Fill = Fill;
+pub type _Position = Position;
+pub type _PendingOrder = PendingOrder;

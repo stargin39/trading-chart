@@ -1,0 +1,31 @@
+//! `rchart-core`: pure domain logic for RustChart.
+//!
+//! No I/O, networking or UI dependencies. Modules cover timeframes and candle
+//! aggregation, technical indicators, drawings, paper trading, alerts and
+//! formatting helpers. The public API follows
+//! `/home/stapa/OpenBot/Shared/rustchart-specs/CORE_API.md`.
+
+pub mod alerts;
+pub mod candles;
+pub mod drawings;
+pub mod fmt;
+pub mod indicators;
+pub mod paper;
+pub mod time;
+
+pub use alerts::{evaluate_alerts, Alert, AlertCondition};
+pub use candles::{aggregate, heikin_ashi, merge_live_candle, Candle, Ts};
+pub use drawings::{
+    fib_label, fib_price, measure_info, position_risk_reward, ChartPoint, Drawing, DrawingKind,
+    DrawingStore, FIB_LEVELS,
+};
+pub use fmt::{
+    decimals_for, fmt_pct, fmt_price, fmt_price_auto, fmt_qty, fmt_signed, fmt_utc_date,
+    fmt_utc_datetime, fmt_utc_time, fmt_volume, nice_ticks, ts_to_ymd, ymd_to_ts,
+};
+pub use indicators::{
+    compute_indicator, default_params, indicator_def, indicator_defs, IndicatorCategory,
+    IndicatorDef, OutputSpec, ParamSpec, Plot, PlotKind,
+};
+pub use paper::{Fill, OrderType, PaperAccount, PendingOrder, Position, Side};
+pub use time::{align_ts, Timeframe};

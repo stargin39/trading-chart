@@ -1,0 +1,712 @@
+//! Simulated paper-trading account: market/pending orders, SL/TP and P&L.
+
+use std::collections::HashMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::time::Ts;
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum Side {
+    Buy,
+    Sell,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum OrderType {
+    Market,
+    Limit,
+    Stop,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Position {
+    pub id: u64,
+    pub symbol: String,
+    pub side: Side,
+    pub qty: f64,
+    pub entry: f64,
+    pub stop_loss: Option<f64>,
+    pub take_profit: Option<f64>,
+    pub opened_at: Ts,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct PendingOrder {
+    pub id: u64,
+    pub symbol: String,
+    pub side: Side,
+    pub order_type: OrderType,
+    pub qty: f64,
+    pub price: f64,
+    pub stop_loss: Option<f64>,
+    pub take_profit: Option<f64>,
+    pub created_at: Ts,
+}
+
+/// Execution record. `kind` is one of `"open"`, `"close"`, `"sl"`, `"tp"`,
+/// `"order"` (a triggered pending order). `side` is the position's side.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Fill {
+    pub id: u64,
+    pub symbol: String,
+    pub side: Side,
+    pub qty: f64,
+    pub price: f64,
+    pub ts: Ts,
+    pub pnl: f64,
+    pub kind: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct PaperAccount {
+    pub initial_balance: f64,
+    pub balance: f64,
+    pub positions: Vec<Position>,
+    pub orders: Vec<PendingOrder>,
+    pub history: Vec<Fill>,
+}
+
+impl PaperAccount {
+    pub fn new(initial_balance: f64) -> Self {
+        PaperAccount {
+            initial_balance,
+            balance: initial_balance,
+            positions: Vec::new(),
+            orders: Vec::new(),
+            history: Vec::new(),
+        }
+    }
+
+    fn next_id(&self) -> u64 {
+        let mut max_id = 0u64;
+        for p in &self.positions {
+            max_id = max_id.max(p.id);
+        }
+        for o in &self.orders {
+            max_id = max_id.max(o.id);
+        }
+        for f in &self.history {
+            max_id = max_id.max(f.id);
+        }
+        max_id.saturating_add(1)
+    }
+
+    /// Open a position at `price`. Returns the position id, or `None` for
+    /// non-positive/non-finite qty or price.
+    pub fn place_market(
+        &mut self,
+        symbol: &str,
+        side: Side,
+        qty: f64,
+        price: f64,
+        ts: Ts,
+        stop_loss: Option<f64>,
+        take_profit: Option<f64>,
+    ) -> Option<u64> {
+        if !qty.is_finite() || qty <= 0.0 || !price.is_finite() || price <= 0.0 {
+            return None;
+        }
+        let pos_id = self.next_id();
+        self.positions.push(Position {
+            id: pos_id,
+            symbol: symbol.to_string(),
+            side,
+            qty,
+            entry: price,
+            stop_loss,
+            take_profit,
+            opened_at: ts,
+        });
+        let fill_id = self.next_id();
+        self.history.push(Fill {
+            id: fill_id,
+            symbol: symbol.to_string(),
+            side,
+            qty,
+            price,
+            ts,
+            pnl: 0.0,
+            kind: "open".to_string(),
+        });
+        Some(pos_id)
+    }
+
+    /// Submit an order. `Market` fills immediately (same as `place_market`);
+    /// `Limit`/`Stop` are stored until touched by `on_price`. Returns the order
+    /// id, or the position id for market orders.
+    pub fn place_pending(
+        &mut self,
+        symbol: &str,
+        side: Side,
+        order_type: OrderType,
+        qty: f64,
+        price: f64,
+        ts: Ts,
+        stop_loss: Option<f64>,
+        take_profit: Option<f64>,
+    ) -> Option<u64> {
+        if !qty.is_finite() || qty <= 0.0 || !price.is_finite() || price <= 0.0 {
+            return None;
+        }
+        if order_type == OrderType::Market {
+            return self.place_market(symbol, side, qty, price, ts, stop_loss, take_profit);
+        }
+        let id = self.next_id();
+        self.orders.push(PendingOrder {
+            id,
+            symbol: symbol.to_string(),
+            side,
+            order_type,
+            qty,
+            price,
+            stop_loss,
+            take_profit,
+            created_at: ts,
+        });
+        Some(id)
+    }
+
+    pub fn cancel_order(&mut self, id: u64) -> bool {
+        if let Some(pos) = self.orders.iter().position(|o| o.id == id) {
+            self.orders.remove(pos);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Process a price update / candle range for `symbol`:
+    /// 1. Trigger pending orders touched by the range (fill at order price).
+    /// 2. Check SL/TP of open positions using high/low; stop loss is checked
+    ///    before take profit when both are touched. Realized P&L is added to
+    ///    balance and a `"sl"`/`"tp"` fill is appended.
+    pub fn on_price(&mut self, symbol: &str, high: f64, low: f64, price: f64, ts: Ts) {
+        if !price.is_finite() {
+            return;
+        }
+        let hi = if high.is_finite() { high } else { price };
+        let lo = if low.is_finite() { low } else { price };
+
+        // 1) Trigger pending orders.
+        let mut triggered: Vec<PendingOrder> = Vec::new();
+        let mut remaining: Vec<PendingOrder> = Vec::with_capacity(self.orders.len());
+        for o in self.orders.drain(..) {
+            let hit = if o.symbol != symbol {
+                false
+            } else {
+                match (o.order_type, o.side) {
+                    (OrderType::Limit, Side::Buy) => lo <= o.price,
+                    (OrderType::Limit, Side::Sell) => hi >= o.price,
+                    (OrderType::Stop, Side::Buy) => hi >= o.price,
+                    (OrderType::Stop, Side::Sell) => lo <= o.price,
+                    (OrderType::Market, _) => true,
+                }
+            };
+            if hit {
+                triggered.push(o);
+            } else {
+                remaining.push(o);
+            }
+        }
+        self.orders = remaining;
+        for o in triggered {
+            let fill_price = if o.price.is_finite() && o.price > 0.0 {
+                o.price
+            } else {
+                price
+            };
+            self.positions.push(Position {
+                id: o.id,
+                symbol: o.symbol.clone(),
+                side: o.side,
+                qty: o.qty,
+                entry: fill_price,
+                stop_loss: o.stop_loss,
+                take_profit: o.take_profit,
+                opened_at: ts,
+            });
+            let fill_id = self.next_id();
+            self.history.push(Fill {
+                id: fill_id,
+                symbol: o.symbol,
+                side: o.side,
+                qty: o.qty,
+                price: fill_price,
+                ts,
+                pnl: 0.0,
+                kind: "order".to_string(),
+            });
+        }
+
+        // 2) Check SL/TP of positions.
+        let mut i = 0;
+        while i < self.positions.len() {
+            let pos = &self.positions[i];
+            if pos.symbol != symbol {
+                i += 1;
+                continue;
+            }
+            let sl_hit = match (pos.stop_loss, pos.side) {
+                (Some(sl), Side::Buy) => lo <= sl,
+                (Some(sl), Side::Sell) => hi >= sl,
+                (None, _) => false,
+            };
+            let tp_hit = match (pos.take_profit, pos.side) {
+                (Some(tp), Side::Buy) => hi >= tp,
+                (Some(tp), Side::Sell) => lo <= tp,
+                (None, _) => false,
+            };
+            let exit: Option<(f64, &str)> = if sl_hit {
+                match pos.stop_loss {
+                    Some(sl) => Some((if sl.is_finite() { sl } else { price }, "sl")),
+                    None => None,
+                }
+            } else if tp_hit {
+                match pos.take_profit {
+                    Some(tp) => Some((if tp.is_finite() { tp } else { price }, "tp")),
+                    None => None,
+                }
+            } else {
+                None
+            };
+            if let Some((exit_price, kind)) = exit {
+                let pos = self.positions.remove(i);
+                let pnl = Self::calc_pnl(&pos, exit_price);
+                self.balance += pnl;
+                let fill_id = self.next_id();
+                self.history.push(Fill {
+                    id: fill_id,
+                    symbol: pos.symbol.clone(),
+                    side: pos.side,
+                    qty: pos.qty,
+                    price: exit_price,
+                    ts,
+                    pnl,
+                    kind: kind.to_string(),
+                });
+            } else {
+                i += 1;
+            }
+        }
+    }
+
+    fn calc_pnl(pos: &Position, price: f64) -> f64 {
+        match pos.side {
+            Side::Buy => (price - pos.entry) * pos.qty,
+            Side::Sell => (pos.entry - price) * pos.qty,
+        }
+    }
+
+    pub fn close_position(&mut self, id: u64, price: f64, ts: Ts) -> bool {
+        if !price.is_finite() || price <= 0.0 {
+            return false;
+        }
+        let Some(idx) = self.positions.iter().position(|p| p.id == id) else {
+            return false;
+        };
+        let pos = self.positions.remove(idx);
+        let pnl = Self::calc_pnl(&pos, price);
+        self.balance += pnl;
+        let fill_id = self.next_id();
+        self.history.push(Fill {
+            id: fill_id,
+            symbol: pos.symbol,
+            side: pos.side,
+            qty: pos.qty,
+            price,
+            ts,
+            pnl,
+            kind: "close".to_string(),
+        });
+        true
+    }
+
+    pub fn close_all(&mut self, symbol: &str, price: f64, ts: Ts) {
+        let ids: Vec<u64> = self
+            .positions
+            .iter()
+            .filter(|p| p.symbol == symbol)
+            .map(|p| p.id)
+            .collect();
+        for id in ids {
+            self.close_position(id, price, ts);
+        }
+    }
+
+    pub fn position_pnl(&self, pos: &Position, price: f64) -> f64 {
+        Self::calc_pnl(pos, price)
+    }
+
+    pub fn unrealized_pnl(&self, symbol: &str, price: f64) -> f64 {
+        self.positions
+            .iter()
+            .filter(|p| p.symbol == symbol)
+            .map(|p| Self::calc_pnl(p, price))
+            .sum()
+    }
+
+    pub fn unrealized_all(&self, prices: &HashMap<String, f64>) -> f64 {
+        self.positions
+            .iter()
+            .map(|p| {
+                let price = prices.get(&p.symbol).copied().unwrap_or(p.entry);
+                Self::calc_pnl(p, price)
+            })
+            .sum()
+    }
+
+    pub fn equity(&self, prices: &HashMap<String, f64>) -> f64 {
+        self.balance + self.unrealized_all(prices)
+    }
+
+    pub fn realized_pnl(&self) -> f64 {
+        self.balance - self.initial_balance
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BTC: &str = "BTCUSDT";
+    const ETH: &str = "ETHUSDT";
+
+    fn acct() -> PaperAccount {
+        PaperAccount::new(10_000.0)
+    }
+
+    #[test]
+    fn new_account_defaults() {
+        let a = acct();
+        assert_eq!(a.initial_balance, 10_000.0);
+        assert_eq!(a.balance, 10_000.0);
+        assert!(a.positions.is_empty());
+        assert!(a.orders.is_empty());
+        assert!(a.history.is_empty());
+        assert_eq!(a.realized_pnl(), 0.0);
+    }
+
+    #[test]
+    fn place_market_validation() {
+        let mut a = acct();
+        assert_eq!(a.place_market(BTC, Side::Buy, 0.0, 100.0, 1, None, None), None);
+        assert_eq!(a.place_market(BTC, Side::Buy, -1.0, 100.0, 1, None, None), None);
+        assert_eq!(a.place_market(BTC, Side::Buy, f64::NAN, 100.0, 1, None, None), None);
+        assert_eq!(a.place_market(BTC, Side::Buy, 1.0, 0.0, 1, None, None), None);
+        assert_eq!(a.place_market(BTC, Side::Buy, 1.0, -5.0, 1, None, None), None);
+        assert_eq!(a.place_market(BTC, Side::Buy, 1.0, f64::INFINITY, 1, None, None), None);
+        assert!(a.positions.is_empty());
+        assert!(a.history.is_empty());
+    }
+
+    #[test]
+    fn place_market_opens_position_and_open_fill() {
+        let mut a = acct();
+        let id = a.place_market(BTC, Side::Buy, 0.5, 100.0, 1000, Some(95.0), Some(110.0));
+        assert_eq!(id, Some(1));
+        assert_eq!(a.positions.len(), 1);
+        let p = &a.positions[0];
+        assert_eq!(p.id, 1);
+        assert_eq!(p.symbol, BTC);
+        assert_eq!(p.side, Side::Buy);
+        assert_eq!(p.qty, 0.5);
+        assert_eq!(p.entry, 100.0);
+        assert_eq!(p.stop_loss, Some(95.0));
+        assert_eq!(p.take_profit, Some(110.0));
+        assert_eq!(p.opened_at, 1000);
+        assert_eq!(a.balance, 10_000.0);
+        assert_eq!(a.history.len(), 1);
+        let f = &a.history[0];
+        assert_eq!(f.kind, "open");
+        assert_eq!(f.side, Side::Buy);
+        assert_eq!(f.qty, 0.5);
+        assert_eq!(f.price, 100.0);
+        assert_eq!(f.ts, 1000);
+        assert_eq!(f.pnl, 0.0);
+        // Second trade gets distinct ids for positions and fills.
+        let id2 = a.place_market(ETH, Side::Sell, 1.0, 200.0, 2000, None, None).expect("id");
+        assert!(id2 > 1);
+        let ids: std::collections::HashSet<u64> = a.history.iter().map(|f| f.id).collect();
+        assert_eq!(ids.len(), 2);
+        let pos_ids: std::collections::HashSet<u64> = a.positions.iter().map(|p| p.id).collect();
+        assert_eq!(pos_ids.len(), 2);
+        assert!(!ids.contains(&id2));
+        assert_eq!(a.orders.len(), 0);
+    }
+
+    #[test]
+    fn long_and_short_unrealized_pnl() {
+        let mut a = acct();
+        let long_id = a.place_market(BTC, Side::Buy, 2.0, 100.0, 1, None, None).expect("id");
+        let short_id = a.place_market(ETH, Side::Sell, 3.0, 100.0, 1, None, None).expect("id");
+        let long = a.positions.iter().find(|p| p.id == long_id).cloned().expect("long");
+        let short = a.positions.iter().find(|p| p.id == short_id).cloned().expect("short");
+        assert_eq!(a.position_pnl(&long, 110.0), 20.0);
+        assert_eq!(a.position_pnl(&long, 90.0), -20.0);
+        assert_eq!(a.position_pnl(&short, 90.0), 30.0);
+        assert_eq!(a.position_pnl(&short, 110.0), -30.0);
+        assert_eq!(a.unrealized_pnl(BTC, 110.0), 20.0);
+        assert_eq!(a.unrealized_pnl(ETH, 110.0), -30.0);
+        assert_eq!(a.unrealized_pnl("NOPE", 110.0), 0.0);
+        assert_eq!(a.equity(&HashMap::new()), 10_000.0);
+    }
+
+    #[test]
+    fn unrealized_all_and_equity_with_prices() {
+        let mut a = acct();
+        a.place_market(BTC, Side::Buy, 2.0, 100.0, 1, None, None).expect("long");
+        a.place_market(ETH, Side::Sell, 1.0, 200.0, 1, None, None).expect("short");
+        let mut prices = HashMap::new();
+        prices.insert(BTC.to_string(), 110.0);
+        prices.insert(ETH.to_string(), 190.0);
+        assert_eq!(a.unrealized_all(&prices), 30.0);
+        assert_eq!(a.equity(&prices), 10_030.0);
+        // Missing symbols contribute zero (valued at entry).
+        let mut only_btc = HashMap::new();
+        only_btc.insert(BTC.to_string(), 110.0);
+        assert_eq!(a.unrealized_all(&only_btc), 20.0);
+        assert_eq!(a.equity(&only_btc), 10_020.0);
+        assert_eq!(a.balance, 10_000.0);
+        assert_eq!(a.realized_pnl(), 0.0);
+    }
+
+    #[test]
+    fn pending_limit_buy_triggers_on_low() {
+        let mut a = acct();
+        let oid = a
+            .place_pending(BTC, Side::Buy, OrderType::Limit, 1.0, 95.0, 10, Some(90.0), Some(120.0))
+            .expect("order");
+        assert_eq!(oid, 1);
+        assert_eq!(a.orders.len(), 1);
+        assert!(a.positions.is_empty());
+        assert!(a.history.is_empty());
+
+        // Low above limit: no fill.
+        a.on_price(BTC, 98.0, 96.0, 97.0, 20);
+        assert_eq!(a.orders.len(), 1);
+        assert!(a.positions.is_empty());
+
+        // Low touches the limit: fill at order price.
+        a.on_price(BTC, 97.0, 95.0, 95.5, 30);
+        assert!(a.orders.is_empty(), "order should be consumed");
+        assert_eq!(a.positions.len(), 1);
+        let p = &a.positions[0];
+        assert_eq!(p.id, oid);
+        assert_eq!(p.entry, 95.0);
+        assert_eq!(p.stop_loss, Some(90.0));
+        assert_eq!(p.take_profit, Some(120.0));
+        assert_eq!(p.opened_at, 30);
+        assert_eq!(a.history.len(), 1);
+        assert_eq!(a.history[0].kind, "order");
+        assert_eq!(a.history[0].price, 95.0);
+        assert_eq!(a.history[0].qty, 1.0);
+        assert_eq!(a.history[0].pnl, 0.0);
+        assert_eq!(a.balance, 10_000.0);
+    }
+
+    #[test]
+    fn pending_limit_sell_triggers_on_high() {
+        let mut a = acct();
+        a.place_pending(BTC, Side::Sell, OrderType::Limit, 2.0, 105.0, 10, None, None).expect("order");
+        a.on_price(BTC, 104.0, 99.0, 103.0, 20);
+        assert_eq!(a.orders.len(), 1);
+        assert!(a.positions.is_empty());
+        a.on_price(BTC, 106.0, 100.0, 105.5, 30);
+        assert!(a.orders.is_empty());
+        assert_eq!(a.positions.len(), 1);
+        assert_eq!(a.positions[0].side, Side::Sell);
+        assert_eq!(a.positions[0].entry, 105.0);
+        assert_eq!(a.history[0].kind, "order");
+    }
+
+    #[test]
+    fn pending_stop_buy_and_sell() {
+        let mut a = acct();
+        a.place_pending(BTC, Side::Buy, OrderType::Stop, 1.0, 101.0, 10, None, None).expect("buy stop");
+        a.on_price(BTC, 100.5, 99.0, 100.0, 20);
+        assert!(a.positions.is_empty());
+        a.on_price(BTC, 101.0, 99.5, 101.0, 30);
+        assert_eq!(a.positions.len(), 1);
+        assert_eq!(a.positions[0].side, Side::Buy);
+        assert_eq!(a.positions[0].entry, 101.0);
+
+        let mut b = acct();
+        b.place_pending(ETH, Side::Sell, OrderType::Stop, 1.0, 99.0, 10, None, None).expect("sell stop");
+        b.on_price(ETH, 101.0, 99.5, 100.0, 20);
+        assert!(b.positions.is_empty());
+        b.on_price(ETH, 100.0, 99.0, 99.2, 30);
+        assert_eq!(b.positions.len(), 1);
+        assert_eq!(b.positions[0].side, Side::Sell);
+        assert_eq!(b.positions[0].entry, 99.0);
+    }
+
+    #[test]
+    fn pending_market_fills_immediately() {
+        let mut a = acct();
+        let id = a
+            .place_pending(BTC, Side::Buy, OrderType::Market, 1.5, 100.0, 55, Some(95.0), None)
+            .expect("market");
+        assert_eq!(id, 1);
+        assert!(a.orders.is_empty());
+        assert_eq!(a.positions.len(), 1);
+        assert_eq!(a.positions[0].entry, 100.0);
+        assert_eq!(a.history.len(), 1);
+        assert_eq!(a.history[0].kind, "open");
+        // Invalid quantities/prices reject market and pending orders alike.
+        assert_eq!(a.place_pending(BTC, Side::Buy, OrderType::Market, 0.0, 100.0, 1, None, None), None);
+        assert_eq!(a.place_pending(BTC, Side::Buy, OrderType::Limit, -1.0, 100.0, 1, None, None), None);
+        assert_eq!(a.place_pending(BTC, Side::Buy, OrderType::Stop, 1.0, 0.0, 1, None, None), None);
+        assert_eq!(a.place_pending(BTC, Side::Buy, OrderType::Limit, 1.0, f64::NAN, 1, None, None), None);
+        assert_eq!(a.orders.len(), 0);
+    }
+
+    #[test]
+    fn cancel_order_works_and_prevents_fill() {
+        let mut a = acct();
+        let id = a.place_pending(BTC, Side::Buy, OrderType::Limit, 1.0, 95.0, 1, None, None).expect("order");
+        assert!(a.cancel_order(id));
+        assert!(!a.cancel_order(id));
+        assert!(a.orders.is_empty());
+        a.on_price(BTC, 100.0, 90.0, 95.0, 2);
+        assert!(a.positions.is_empty());
+        assert!(a.history.is_empty());
+    }
+
+    #[test]
+    fn long_stop_loss_and_take_profit() {
+        // Stop loss.
+        let mut a = acct();
+        a.place_market(BTC, Side::Buy, 1.0, 100.0, 1, Some(95.0), Some(110.0)).expect("open");
+        a.on_price(BTC, 105.0, 99.0, 104.0, 2);
+        assert_eq!(a.positions.len(), 1);
+        assert_eq!(a.balance, 10_000.0);
+        a.on_price(BTC, 106.0, 94.0, 94.5, 3);
+        assert!(a.positions.is_empty());
+        assert_eq!(a.balance, 9_995.0);
+        assert_eq!(a.realized_pnl(), -5.0);
+        let f = a.history.last().expect("fill");
+        assert_eq!(f.kind, "sl");
+        assert_eq!(f.price, 95.0);
+        assert_eq!(f.pnl, -5.0);
+        assert_eq!(f.ts, 3);
+        assert_eq!(f.side, Side::Buy);
+
+        // Take profit.
+        let mut b = acct();
+        b.place_market(BTC, Side::Buy, 1.0, 100.0, 1, Some(95.0), Some(110.0)).expect("open");
+        b.on_price(BTC, 110.0, 99.0, 109.5, 4);
+        assert!(b.positions.is_empty());
+        assert_eq!(b.balance, 10_010.0);
+        assert_eq!(b.history.last().map(|f| f.kind.as_str()), Some("tp"));
+        assert_eq!(b.history.last().map(|f| f.pnl), Some(10.0));
+        assert_eq!(b.realized_pnl(), 10.0);
+    }
+
+    #[test]
+    fn both_stop_and_target_hit_uses_stop_first() {
+        let mut a = acct();
+        a.place_market(BTC, Side::Buy, 2.0, 100.0, 1, Some(95.0), Some(110.0)).expect("open");
+        a.on_price(BTC, 120.0, 90.0, 100.0, 2);
+        assert!(a.positions.is_empty());
+        assert_eq!(a.history.last().map(|f| f.kind.as_str()), Some("sl"));
+        assert_eq!(a.history.last().map(|f| f.pnl), Some(-10.0));
+        assert_eq!(a.balance, 9_990.0);
+    }
+
+    #[test]
+    fn short_stop_loss_and_take_profit() {
+        let mut a = acct();
+        a.place_market(BTC, Side::Sell, 1.0, 100.0, 1, Some(105.0), Some(90.0)).expect("open");
+        a.on_price(BTC, 104.0, 98.0, 101.0, 2);
+        assert_eq!(a.positions.len(), 1);
+        a.on_price(BTC, 106.0, 99.0, 105.5, 3);
+        assert!(a.positions.is_empty());
+        assert_eq!(a.history.last().map(|f| f.kind.as_str()), Some("sl"));
+        assert_eq!(a.history.last().map(|f| f.pnl), Some(-5.0));
+        assert_eq!(a.balance, 9_995.0);
+
+        let mut b = acct();
+        b.place_market(BTC, Side::Sell, 1.0, 100.0, 1, Some(105.0), Some(90.0)).expect("open");
+        b.on_price(BTC, 101.0, 89.0, 90.5, 4);
+        assert!(b.positions.is_empty());
+        assert_eq!(b.history.last().map(|f| f.kind.as_str()), Some("tp"));
+        assert_eq!(b.history.last().map(|f| f.pnl), Some(10.0));
+        assert_eq!(b.balance, 10_010.0);
+    }
+
+    #[test]
+    fn close_position_and_close_all() {
+        let mut a = acct();
+        let btc1 = a.place_market(BTC, Side::Buy, 2.0, 100.0, 1, None, None).expect("btc1");
+        a.place_market(ETH, Side::Sell, 1.0, 200.0, 1, None, None).expect("eth");
+        a.place_market(BTC, Side::Buy, 1.0, 110.0, 1, None, None).expect("btc2");
+        assert!(a.close_position(btc1, 120.0, 2));
+        assert_eq!(a.balance, 10_040.0);
+        let last = a.history.last().expect("close fill");
+        assert_eq!(last.kind, "close");
+        assert_eq!(last.pnl, 40.0);
+        assert_eq!(last.price, 120.0);
+        assert_eq!(a.positions.len(), 2);
+        assert!(!a.close_position(btc1, 120.0, 3));
+        assert!(!a.close_position(9_999, 120.0, 3));
+        assert!(!a.close_position(a.positions[0].id, f64::NAN, 3));
+
+        a.close_all(BTC, 130.0, 4);
+        assert_eq!(a.positions.len(), 1);
+        assert_eq!(a.positions[0].symbol, ETH);
+        assert_eq!(a.balance, 10_060.0);
+        assert_eq!(a.realized_pnl(), 60.0);
+        a.close_all("NOPE", 1.0, 5);
+        assert_eq!(a.positions.len(), 1);
+    }
+
+    #[test]
+    fn on_price_ignores_other_symbols() {
+        let mut a = acct();
+        a.place_market(BTC, Side::Buy, 1.0, 100.0, 1, Some(95.0), Some(110.0)).expect("open");
+        a.place_pending(BTC, Side::Buy, OrderType::Limit, 1.0, 90.0, 1, None, None).expect("order");
+        a.on_price(ETH, 200.0, 50.0, 150.0, 2);
+        assert_eq!(a.positions.len(), 1);
+        assert_eq!(a.orders.len(), 1);
+        assert_eq!(a.balance, 10_000.0);
+    }
+
+    #[test]
+    fn triggered_order_can_hit_stop_on_same_candle() {
+        let mut a = acct();
+        a.place_pending(BTC, Side::Buy, OrderType::Limit, 1.0, 95.0, 1, Some(90.0), Some(120.0)).expect("order");
+        a.on_price(BTC, 96.0, 89.0, 91.0, 2);
+        // Step 1 fills the limit at 95; step 2 checks SL/TP and stops out at 90.
+        assert!(a.orders.is_empty());
+        assert!(a.positions.is_empty());
+        assert_eq!(a.history.len(), 2);
+        assert_eq!(a.history[0].kind, "order");
+        assert_eq!(a.history[1].kind, "sl");
+        assert_eq!(a.history[1].price, 90.0);
+        assert_eq!(a.history[1].pnl, -5.0);
+        assert_eq!(a.balance, 9_995.0);
+    }
+
+    #[test]
+    fn non_finite_price_update_is_ignored() {
+        let mut a = acct();
+        a.place_market(BTC, Side::Buy, 1.0, 100.0, 1, Some(95.0), Some(110.0)).expect("open");
+        a.on_price(BTC, 120.0, 90.0, f64::NAN, 2);
+        assert_eq!(a.positions.len(), 1);
+        assert_eq!(a.balance, 10_000.0);
+        // Non-finite high/low fall back to the price without panicking.
+        a.on_price(BTC, f64::NAN, f64::NAN, 100.0, 3);
+        assert_eq!(a.positions.len(), 1);
+    }
+
+    #[test]
+    fn account_serde_roundtrip() {
+        let mut a = acct();
+        a.place_market(BTC, Side::Buy, 1.0, 100.0, 1, Some(95.0), Some(110.0)).expect("open");
+        a.place_pending(ETH, Side::Sell, OrderType::Stop, 2.0, 190.0, 5, None, None).expect("order");
+        let json = serde_json::to_string(&a).expect("serialize");
+        let back: PaperAccount = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(back, a);
+    }
+}
