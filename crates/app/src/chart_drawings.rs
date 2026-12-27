@@ -403,7 +403,12 @@ pub fn draw_drawing(
         DrawingKind::LongPosition | DrawingKind::ShortPosition => {
             if sp.len() >= 2 {
                 let (p0, p1) = (d.points[0], d.points[1]);
-                let (risk_ps, reward_ps) = position_risk_reward(p0, p1);
+                let (risk_ps, _) = position_risk_reward(p0, p1);
+                let reward_ps = if d.points.len() >= 3 {
+                    (d.points[2].price - p0.price).abs()
+                } else {
+                    risk_ps * 2.0
+                };
                 let (x0, x1) = (sp[0].x, sp[1].x);
                 let (l, r0) = (x0.min(x1), x0.max(x1));
                 let r = if r0 - l < 24.0 {
@@ -490,7 +495,7 @@ pub fn draw_drawing(
                 p.text(
                     pos2((l + r) * 0.5, rr_y),
                     Align2::CENTER_CENTER,
-                    "Risk / Reward  1 : 2",
+                    format!("Risk / Reward  1 : {:.1}", reward_ps / risk_ps.max(1e-12)),
                     font(10.0, true),
                     th.p.text,
                 );

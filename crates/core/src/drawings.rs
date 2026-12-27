@@ -79,10 +79,10 @@ impl DrawingKind {
             | DrawingKind::Ellipse
             | DrawingKind::FibRetracement
             | DrawingKind::Arrow
-            | DrawingKind::Measure
-            | DrawingKind::LongPosition
-            | DrawingKind::ShortPosition
-            | DrawingKind::Brush => 2,
+            | DrawingKind::Measure => 2,
+            DrawingKind::LongPosition
+            | DrawingKind::ShortPosition => 3,
+            DrawingKind::Brush => 2,
         }
     }
 
@@ -294,8 +294,6 @@ mod tests {
             VerticalLine,
             Arrow,
             Measure,
-            LongPosition,
-            ShortPosition,
             Rectangle,
             Ellipse,
             FibRetracement,
@@ -305,6 +303,8 @@ mod tests {
             assert_eq!(k.anchor_count(), 2, "{:?}", k);
             assert!(!k.is_polyline());
         }
+        assert_eq!(LongPosition.anchor_count(), 3);
+        assert_eq!(ShortPosition.anchor_count(), 3);
         assert_eq!(ParallelChannel.anchor_count(), 3);
         assert!(!ParallelChannel.is_polyline());
         assert_eq!(TextNote.anchor_count(), 1);
