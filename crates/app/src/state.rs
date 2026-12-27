@@ -1645,8 +1645,9 @@ impl App {
             }
         }
         self.drawing_alert_states.retain(|id, _| seen.contains(id));
+        let alert_color = self.th.p.warning;
         for notice in notices {
-            self.toast_colored(notice, self.th.p.warning);
+            self.toast_colored(notice, alert_color);
             self.mark_dirty();
         }
     }
