@@ -43,7 +43,7 @@ pub fn finalize(
                 entry.price - risk * 2.0
             };
             if target_price.is_finite() && target_price > 0.0 {
-                points.push(ChartPoint { ts: entry.ts, price: target_price });
+                points.push(ChartPoint { ts: points[1].ts, price: target_price });
             }
         }
     }
