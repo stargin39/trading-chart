@@ -1474,62 +1474,6 @@ pub fn left_toolbar(ctx: &Context, app: &mut App) {
 
                         }
 
-                        ui.add_space(6.0);
-
-                        let (rect, _) = ui.allocate_exact_size(vec2(26.0, 1.0), Sense::hover());
-
-                        ui.painter().rect_filled(rect, CornerRadius::same(0), th.p.border);
-
-                        ui.add_space(4.0);
-
-                        if icon_btn(ui, Icon::Plus, "New workspace", false, true, &th, 34.0).clicked(){
-
-                            app.new_workspace_open = true;
-
-                            app.new_workspace_name = app.symbol.clone();
-
-                            app.dialog = Dialog::Workspace;
-
-                        }
-
-                        let ws_infos: Vec<(String, String, bool)> = (0..app.workspaces.len())
-
-                            .map(|i| {
-
-                                let ws = &app.workspaces[i];
-
-                                let active = app.active_workspace == Some(i);
-
-                                let name = if ws.name.len() > 10 { &ws.name[..10] } else { &ws.name };
-
-                                (format!("{} ({})", name, ws.kind.label()), format!("{} ({})", ws.name, ws.kind.label()), active)
-
-                            })
-
-                            .collect();
-
-                        for (i, (label, tip, active)) in ws_infos.into_iter().enumerate(){
-
-                            let resp = icon_btn(ui, if active { Icon::Target } else { Icon::Dot }, &label, active, true, &th, 34.0);
-
-                            if resp.clicked(){
-
-                                app.switch_workspace(i);
-
-                            }
-
-                            if resp.hovered(){
-
-                                resp.on_hover_text(&tip);
-
-                            }
-
-                        }
-
-
-
-
-
     });
 
                 });
