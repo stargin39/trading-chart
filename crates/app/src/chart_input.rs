@@ -30,6 +30,23 @@ pub fn finalize(
         app.draft = None;
         return;
     }
+    let mut points = points;
+    // Position tools expose three independently draggable anchors: entry, stop and target.
+    // The target starts at a 2R distance and can be adjusted immediately after placement.
+    if matches!(kind, DrawingKind::LongPosition | DrawingKind::ShortPosition) && points.len() == 2 {
+        let entry = points[0];
+        let risk = (points[0].price - points[1].price).abs();
+        if risk.is_finite() && risk > 0.0 {
+            let target_price = if kind == DrawingKind::LongPosition {
+                entry.price + risk * 2.0
+            } else {
+                entry.price - risk * 2.0
+            };
+            if target_price.is_finite() && target_price > 0.0 {
+                points.push(ChartPoint { ts: entry.ts, price: target_price });
+            }
+        }
+    }
     app.push_undo();
     let mut d = Drawing::new(0, kind, points, color);
     d.text = text;
