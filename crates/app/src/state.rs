@@ -1224,12 +1224,16 @@ impl App {
         self.backtest_ui.range_candles.clear();
         self.backtest_ui.range_symbol.clear();
         self.backtest_ui.report = None;
-        let _ = std::thread::Builder::new()
+        if let Err(error) = std::thread::Builder::new()
             .name("rchart-backtest-range".into())
             .spawn(move || {
                 let result = fetch_klines_range(&symbol, tf, start_ms, end_ms, 100_000);
                 let _ = tx.send(FetchMsg::BacktestRange { request_id, symbol, tf, result });
-            });
+            })
+        {
+            self.backtest_ui.range_loading = false;
+            self.backtest_ui.range_error = Some(format!("Could not start historical download: {error}"));
+        }
     }
 
     pub fn refetch_tickers(&mut self) {
@@ -2429,6 +2433,15 @@ mod tests {
         assert_eq!(future.qty_label(), "Quantity (contracts)");
         assert!(validate_contract_qty(future.spec.as_ref(), 150.0).is_ok());
         assert!(validate_contract_qty(future.spec.as_ref(), 99.0).is_err());
+    }
+
+    #[test]
+    fn utc_date_parser_accepts_leap_days_and_rejects_invalid_calendar_dates() {
+        assert_eq!(parse_utc_date_ms("2024-02-29"), Some(rchart_core::ymd_to_ts(2024, 2, 29)));
+        assert!(parse_utc_date_ms("2023-02-29").is_none());
+        assert!(parse_utc_date_ms("2024-02-30").is_none());
+        assert!(parse_utc_date_ms("2024-13-01").is_none());
+        assert!(parse_utc_date_ms("2024-02-29-extra").is_none());
     }
 
     #[test]
