@@ -1924,7 +1924,10 @@ version = "0.1.0"
 dependencies = [
  "rchart-core",
  "rchart-data",
+ "serde",
+ "serde_json",
  "thiserror 1.0.69",
+ "ureq",
 ]
 
 [[package]]

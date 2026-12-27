@@ -91,3 +91,21 @@ impl BrokerAdapter for NullBroker {
 pub fn _ensure_hashmap() -> HashMap<String, f64> {
     HashMap::new()
 }
+pub mod oanda;
+pub use oanda::OandaBroker;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn null_broker_connects() {
+        let mut b = NullBroker;
+        assert!(b.connect().is_ok());
+        assert_eq!(b.name(), "null");
+    }
+    #[test]
+    fn oanda_broker_constructs() {
+        let b = OandaBroker::new("tok".into(), "acc".into(), true);
+        assert_eq!(b.name(), "oanda");
+    }
+}
