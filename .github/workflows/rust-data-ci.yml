@@ -1,4 +1,4 @@
-name: Rust data checks
+name: Rust workspace checks
 
 on:
   push:
@@ -11,5 +11,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - name: Test core and market data crates
-        run: cargo test --locked -p rchart-core -p rchart-data
+      - name: Install native GUI build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libx11-dev libxcursor-dev libxrandr-dev libxi-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev
+      - name: Test entire Rust workspace
+        run: cargo test --locked --workspace
