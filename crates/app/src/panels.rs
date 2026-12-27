@@ -1,374 +1,490 @@
 //! Top bar, left drawing toolbar, status bar, replay controls and toast notifications.
+//! The single top bar follows the TradingView layout: symbol selector, add button,
+//! timeframe strip, chart type / indicators / alert / replay, undo-redo and the
+//! right-aligned save / snapshot / fullscreen / theme / settings controls.
 
 use crate::chart::next_chart_type;
 use crate::dialogs::Dialog;
 use crate::icons::{paint_icon, paint_logo, Icon};
-use crate::state::{App, ChartType, SpanPreset};
+use crate::state::{App, SpanPreset};
 use crate::theme::{font, with_alpha, Theme, ThemeMode};
-use crate::tools::Tool;
+use crate::tools::{Tool, ToolGroup};
 use crate::widgets::*;
 pub use crate::sidebar::drawing_toolbar;
 use egui::{
-    pos2, vec2, Align, Align2, Color32, Context, CornerRadius, Frame, Layout, Margin, Order, Rect,
-    Sense, Stroke, StrokeKind, TopBottomPanel, ViewportCommand,
+    pos2, vec2, Align, Align2, Color32, Context, CornerRadius, CursorIcon, Frame, Layout, Margin,
+    Order, Painter, Rect, Response, Sense, Stroke, TopBottomPanel, ViewportCommand,
 };
-use rchart_core::{fmt_utc_datetime, Timeframe};
+use rchart_core::{fmt_price, fmt_utc_datetime, AlertCondition, Timeframe};
 use rchart_data::symbol_info;
+
+pub const TOP_BAR_H: f32 = 46.0;
 
 fn bar_frame(th: &Theme) -> Frame {
     Frame::new()
         .fill(th.p.panel)
-        .stroke(Stroke::new(1.0, th.p.border))
-        .inner_margin(Margin::symmetric(10, 0))
+        .inner_margin(Margin::symmetric(8, 0))
+}
+
+/// Flat icon-only button that never gets a border (top bar / toolbar style).
+fn flat_icon_btn(ui: &mut egui::Ui, th: &Theme, icon: Icon, tip: &str, active: bool, enabled: bool, size: f32) -> Response {
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (rect, resp) = ui.allocate_exact_size(vec2(size, size), sense);
+    let hovered = enabled && resp.hovered();
+    let (bg, fg) = if !enabled {
+        (Color32::TRANSPARENT, th.p.text_faint)
+    } else if active {
+        (th.p.accent, Color32::WHITE)
+    } else if hovered {
+        (th.p.hover, th.p.text)
+    } else {
+        (Color32::TRANSPARENT, th.p.text_muted)
+    };
+    if bg != Color32::TRANSPARENT {
+        ui.painter().rect_filled(rect, CornerRadius::same(5), bg);
+    }
+    let knock = if bg == Color32::TRANSPARENT { th.p.panel } else { bg };
+    paint_icon(ui.painter(), icon, Rect::from_center_size(rect.center(), vec2(size * 0.52, size * 0.52)), fg, knock, 1.45);
+    let resp = if enabled { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp };
+    if tip.is_empty() { resp } else { resp.on_hover_text(tip) }
+}
+
+/// Borderless button with a custom-painted 15px glyph, optional text label, optional caret.
+fn glyph_button(
+    ui: &mut egui::Ui,
+    th: &Theme,
+    label: &str,
+    active: bool,
+    caret: bool,
+    show_label: bool,
+    glyph: impl FnOnce(&Painter, Rect, Color32, Color32),
+) -> Response {
+    let lf = font(12.5, active);
+    let galley = ui.painter().layout_no_wrap(label.to_owned(), lf.clone(), th.p.text);
+    let label_w = if show_label { galley.size().x } else { 0.0 };
+    let full_w = 18.0 + 17.0 + if show_label { 5.0 + label_w } else { 0.0 } + if caret { 13.0 } else { 0.0 };
+    let w = full_w.max(32.0);
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, 30.0), Sense::click());
+    let hovered = resp.hovered();
+    let bg = if active {
+        th.p.selected
+    } else if hovered {
+        th.p.hover
+    } else {
+        Color32::TRANSPARENT
+    };
+    if bg != Color32::TRANSPARENT {
+        ui.painter().rect_filled(rect, CornerRadius::same(5), bg);
+    }
+    let fg = if active { th.p.sel_text } else if hovered { th.p.text } else { th.p.text_muted };
+    let knock = if bg == Color32::TRANSPARENT { th.p.panel } else { bg };
+    let mut x = rect.left() + 9.0;
+    glyph(ui.painter(), Rect::from_center_size(pos2(x + 7.5, rect.center().y), vec2(15.0, 15.0)), fg, knock);
+    x += 17.0 + if show_label { 5.0 } else { 0.0 };
+    if show_label {
+        ui.painter().text(pos2(x, rect.center().y), Align2::LEFT_CENTER, label, lf, fg);
+        x += label_w + 4.0;
+    }
+    if caret {
+        paint_chevron_down(
+            ui.painter(),
+            pos2(x + 5.0, rect.center().y + 0.5),
+            3.6,
+            if hovered || active { fg } else { th.p.text_faint },
+            1.3,
+        );
+    }
+    resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(label)
+}
+
+fn paint_candles_glyph(p: &Painter, rect: Rect, color: Color32, _bg: Color32) {
+    let w = rect.width();
+    let h = rect.height();
+    for (i, (cx, wl, wh, bl, bh)) in [
+        (0.20f32, 0.22f32, 0.84f32, 0.40f32, 0.66f32),
+        (0.50f32, 0.08f32, 0.66f32, 0.22f32, 0.48f32),
+        (0.80f32, 0.36f32, 0.96f32, 0.52f32, 0.80f32),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let x = rect.left() + cx * w;
+        p.line_segment(
+            [pos2(x, rect.top() + wl * h), pos2(x, rect.top() + wh * h)],
+            Stroke::new(1.25, color),
+        );
+        let body = Rect::from_min_max(
+            pos2(x - 2.3, rect.top() + bl * h),
+            pos2(x + 2.3, rect.top() + bh * h),
+        );
+        if i == 0 {
+            p.rect_filled(body, CornerRadius::same(1), color);
+        } else {
+            p.rect_stroke(body, CornerRadius::same(1), Stroke::new(1.2, color), egui::StrokeKind::Inside);
+        }
+    }
+}
+
+fn paint_sliders_glyph(p: &Painter, rect: Rect, color: Color32, _bg: Color32) {
+    let w = rect.width();
+    let h = rect.height();
+    for (y, kx) in [(0.20f32, 0.70f32), (0.50f32, 0.32f32), (0.80f32, 0.60f32)] {
+        let yy = rect.top() + y * h;
+        p.line_segment([pos2(rect.left(), yy), pos2(rect.right(), yy)], Stroke::new(1.25, color));
+        let c = pos2(rect.left() + kx * w, yy);
+        p.circle_filled(c, 2.3, color);
+    }
 }
 
 pub fn top_bar(ctx: &Context, app: &mut App) {
     let th = app.th.clone();
     TopBottomPanel::top("rchart_top")
-        .exact_height(44.0)
+        .exact_height(TOP_BAR_H)
         .frame(bar_frame(&th))
         .show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
+            // bottom hairline
+            let full = ui.max_rect();
+            ui.painter().line_segment(
+                [pos2(full.left(), full.bottom() - 0.5), pos2(full.right(), full.bottom() - 0.5)],
+                Stroke::new(1.0, th.p.border),
+            );
+            let compact = ctx.screen_rect().width() < 1120.0;
+            ui.horizontal_centered(|ui| {
+                ui.spacing_mut().item_spacing.x = 3.0;
 
-                // brand
-                let (lrect, _) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::hover());
-                paint_logo(ui.painter(), lrect, th.p.accent, th.p.up, th.p.down);
+                // ---- brand mark (click opens shortcuts / about)
+                let (lr, lresp) = ui.allocate_exact_size(vec2(32.0, 30.0), Sense::click());
+                if lresp.hovered() {
+                    ui.painter().rect_filled(lr, CornerRadius::same(6), th.p.hover);
+                }
+                paint_logo(
+                    ui.painter(),
+                    Rect::from_center_size(lr.center(), vec2(23.0, 23.0)),
+                    th.p.accent,
+                    th.p.up,
+                    th.p.down,
+                );
+                if lresp.on_hover_text("RustChart — keyboard shortcuts (?)").clicked() {
+                    app.dialog = Dialog::Shortcuts;
+                }
                 ui.add_space(4.0);
-                label(ui, "RustChart", 13.0, true, th.p.text_muted);
-                ui.add_space(2.0);
-                vsep(ui, &th, 44.0);
 
-                // symbol (big, bold)
+                // ---- symbol selector (ticker + description + caret)
                 let info = symbol_info(&app.symbol);
-                let sym_label = info.pair_label();
-                let g = ui.painter().layout_no_wrap(sym_label.clone(), font(13.5, true), th.p.text);
-                ui.painter().text(
-                    ui.cursor().min + vec2(0.0, 12.0),
-                    Align2::LEFT_CENTER,
-                    sym_label,
-                    font(13.5, true),
-                    th.p.text,
-                );
-                let sy = ui.painter().layout_no_wrap(
-                    format!("/{}", info.quote),
-                    font(9.0, false),
-                    th.p.text_faint,
-                );
-                ui.painter().text(
-                    ui.cursor().min + vec2(g.size().x + 3.0, 12.0),
-                    Align2::LEFT_CENTER,
-                    format!("/{}", info.quote),
-                    font(9.0, false),
-                    th.p.text_faint,
-                );
-                ui.add_space(g.size().x + sy.size().x + 12.0);
-
-                // status pill (LIVE / OFFLINE)
-                let (st, col) = if app.live_connected {
-                    ("LIVE", th.p.up)
+                let ticker = info.ticker().to_string();
+                let desc_full = info.description.clone();
+                let tg = ui.painter().layout_no_wrap(ticker.clone(), font(13.5, true), th.p.text);
+                let desc_max = if compact { 0.0 } else { 122.0 };
+                let desc_txt = if desc_max > 0.0 {
+                    truncate_to_width(ui.painter(), &desc_full, font(11.0, false), desc_max)
                 } else {
-                    ("OFFLINE", th.p.text_faint)
+                    String::new()
                 };
-                let gs = ui.painter().layout_no_wrap(st.to_string(), font(9.0, true), col);
-                let pill_w = gs.size().x + 10.0;
-                let pill_x = ui.cursor().min.x;
-                let pill_bg = with_alpha(col, 0.10);
-                ui.painter().rect_filled(
-                    egui::Rect::from_min_size(ui.cursor().min, vec2(pill_w, 20.0)),
-                    CornerRadius::same(3),
-                    pill_bg,
-                );
-                ui.painter().rect_stroke(
-                    egui::Rect::from_min_size(ui.cursor().min, vec2(pill_w, 20.0)),
-                    CornerRadius::same(3),
-                    Stroke::new(1.0, col),
-                    StrokeKind::Inside,
-                );
-                ui.painter().text(
-                    ui.cursor().min + vec2(5.0, 12.0),
-                    Align2::LEFT_CENTER,
-                    st,
-                    font(9.0, true),
-                    col,
-                );
-                ui.add_space(pill_w + 6.0);
-
-                // timeframes
-                let tfw = 32.0;
-                for tf in Timeframe::ALL {
-                    let active = app.timeframe == tf;
-                    let (rect, resp) = ui.allocate_exact_size(vec2(tfw, 24.0), Sense::click());
-                    let hover_r = resp.hovered();
-                    let active_bg = if active {
-                        th.p.selected
-                    } else if hover_r {
-                        th.p.hover
-                    } else {
-                        Color32::TRANSPARENT
-                    };
-                    if active_bg != Color32::TRANSPARENT {
-                        ui.painter().rect_filled(rect, CornerRadius::same(4), active_bg);
-                    }
-                    ui.painter().rect_stroke(
-                        rect,
-                        CornerRadius::same(4),
-                        Stroke::new(1.0, th.p.border),
-                        StrokeKind::Inside,
-                    );
-                    let fg = if active { th.p.text } else { th.p.text_muted };
-                    ui.painter().text(rect.center(), Align2::CENTER_CENTER, tf.label(), font(11.0, active), fg);
-                    if resp.clicked() && !active {
-                        let s = app.symbol.clone();
-                        app.apply_symbol(s, tf);
-                    }
-                    ui.add_space(2.0);
-                }
-
-                ui.add_space(4.0);
-                vsep(ui, &th, 44.0);
-                ui.add_space(4.0);
-
-                // chart type
-                let ct_w = 104.0;
-                let (ct_r, ct_resp) = ui.allocate_exact_size(vec2(ct_w, 24.0), Sense::click());
-                let ct_hover = ct_resp.hovered();
-                ui.painter().rect_stroke(
-                    ct_r,
-                    CornerRadius::same(4),
-                    Stroke::new(1.0, th.p.border),
-                    StrokeKind::Inside,
-                );
-                if ct_hover {
-                    ui.painter().rect_filled(ct_r, CornerRadius::same(4), th.p.hover);
-                }
-                ui.painter().text(
-                    pos2(ct_r.left() + 8.0, ct_r.center().y),
-                    Align2::LEFT_CENTER,
-                    app.chart_type.label(),
-                    font(11.0, false),
-                    th.p.text,
-                );
-                let carrot = ui
-                    .painter()
-                    .layout_no_wrap(" ▾".to_string(), font(10.0, false), th.p.text_muted);
-                ui.painter().text(
-                    pos2(ct_r.right() - carrot.size().x - 6.0, ct_r.center().y),
-                    Align2::LEFT_CENTER,
-                    " ▾",
-                    font(10.0, false),
-                    th.p.text_muted,
-                );
-                if ct_resp.clicked() {
-                    app.chart_type = next_chart_type(app.chart_type);
-                    app.mark_dirty();
-                }
-
-                ui.add_space(8.0);
-
-                // indicators
-                let ind_w = 104.0;
-                let (ind_r, ind_resp) = ui.allocate_exact_size(vec2(ind_w, 24.0), Sense::click());
-                let ind_hover = ind_resp.hovered();
-                ui.painter().rect_stroke(
-                    ind_r,
-                    CornerRadius::same(4),
-                    Stroke::new(1.0, th.p.border),
-                    StrokeKind::Inside,
-                );
-                if ind_hover {
-                    ui.painter().rect_filled(ind_r, CornerRadius::same(4), th.p.hover);
-                }
-                ui.painter().text(
-                    pos2(ind_r.left() + 8.0, ind_r.center().y),
-                    Align2::LEFT_CENTER,
-                    "Indicators",
-                    font(11.0, false),
-                    th.p.text,
-                );
-                let ind_carrot = ui
-                    .painter()
-                    .layout_no_wrap(" ▾".to_string(), font(10.0, false), th.p.text_muted);
-                ui.painter().text(
-                    pos2(ind_r.right() - ind_carrot.size().x - 6.0, ind_r.center().y),
-                    Align2::LEFT_CENTER,
-                    " ▾",
-                    font(10.0, false),
-                    th.p.text_muted,
-                );
-                if ind_resp.clicked() {
-                    app.dialog = Dialog::Indicators;
-                    app.ind_query.clear();
-                }
-
-                ui.add_space(4.0);
-
-                // volume
-                let vol_w = 72.0;
-                let vol_active = app.indicators.iter().any(|i| i.def.id == "volume");
-                let (vol_r, vol_resp) = ui.allocate_exact_size(vec2(vol_w, 24.0), Sense::click());
-                let vol_hover = vol_resp.hovered();
-                let vol_bg = if vol_active {
+                let dg = ui.painter().layout_no_wrap(desc_txt.clone(), font(11.0, false), th.p.text_muted);
+                let sw = 11.0 + tg.size().x + if desc_max > 0.0 { 8.0 + dg.size().x } else { 0.0 } + 20.0;
+                let (srect, sresp) = ui.allocate_exact_size(vec2(sw, 32.0), Sense::click());
+                let shov = sresp.hovered();
+                let sactive = app.dialog == Dialog::Search;
+                let sbg = if sactive {
                     th.p.selected
-                } else if vol_hover {
+                } else if shov {
                     th.p.hover
                 } else {
                     Color32::TRANSPARENT
                 };
-                if vol_bg != Color32::TRANSPARENT {
-                    ui.painter().rect_filled(vol_r, CornerRadius::same(4), vol_bg);
+                if sbg != Color32::TRANSPARENT {
+                    ui.painter().rect_filled(srect, CornerRadius::same(6), sbg);
                 }
-                ui.painter().rect_stroke(
-                    vol_r,
-                    CornerRadius::same(4),
-                    Stroke::new(1.0, th.p.border),
-                    StrokeKind::Inside,
+                let sfg = if sactive { th.p.sel_text } else { th.p.text };
+                ui.painter().text(pos2(srect.left() + 11.0, srect.center().y), Align2::LEFT_CENTER, ticker.clone(), font(13.5, true), sfg);
+                let dx = srect.left() + 11.0 + tg.size().x + 8.0;
+                if desc_max > 0.0 {
+                    ui.painter().text(pos2(dx, srect.center().y), Align2::LEFT_CENTER, desc_txt, font(11.0, false), th.p.text_muted);
+                }
+                paint_chevron_down(
+                    ui.painter(),
+                    pos2(srect.right() - 13.0, srect.center().y + 0.5),
+                    3.8,
+                    if shov || sactive { sfg } else { th.p.text_muted },
+                    1.3,
                 );
-                let vol_fg = if vol_active { th.p.text } else { th.p.text_muted };
-                ui.painter().text(
-                    vol_r.center(),
-                    Align2::CENTER_CENTER,
-                    "Volume",
-                    font(11.0, vol_active),
-                    vol_fg,
-                );
-                if vol_resp.clicked() {
-                    app.toggle_volume();
+                if sresp.on_hover_text("Open symbol search (Ctrl+K)").clicked() {
+                    app.dialog = Dialog::Search;
+                    app.search_autofocus = true;
+                    app.search_query.clear();
+                    app.search_class = "all".to_string();
                 }
 
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    // fullscreen
-                    let fs_w = 28.0;
-                    let (fs_r, fs_resp) = ui.allocate_exact_size(vec2(fs_w, 24.0), Sense::click());
-                    let fs_hover = fs_resp.hovered();
-                    let fs_bg = if fs_hover { th.p.hover } else { Color32::TRANSPARENT };
-                    if fs_bg != Color32::TRANSPARENT {
-                        ui.painter().rect_filled(fs_r, CornerRadius::same(3), fs_bg);
-                    }
-                    ui.painter().rect_stroke(
-                        fs_r,
-                        CornerRadius::same(3),
-                        Stroke::new(1.0, th.p.border),
-                        StrokeKind::Inside,
-                    );
-                    paint_icon(
-                        ui.painter(),
-                        Icon::Fullscreen,
-                        fs_r.shrink(5.0),
-                        if fs_hover { th.p.text } else { th.p.text_muted },
-                        th.p.panel,
-                        1.3,
-                    );
-                    if fs_resp.clicked() {
-                        app.fullscreen = !app.fullscreen;
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(app.fullscreen));
-                    }
-
-                    ui.add_space(6.0);
-
-                    // theme toggle
-                    let thm_w = 28.0;
-                    let (thm_r, thm_resp) = ui.allocate_exact_size(vec2(thm_w, 24.0), Sense::click());
-                    let thm_hover = thm_resp.hovered();
-                    let thm_bg = if thm_hover { th.p.hover } else { Color32::TRANSPARENT };
-                    if thm_bg != Color32::TRANSPARENT {
-                        ui.painter().rect_filled(thm_r, CornerRadius::same(3), thm_bg);
-                    }
-                    ui.painter().rect_stroke(
-                        thm_r,
-                        CornerRadius::same(3),
-                        Stroke::new(1.0, th.p.border),
-                        StrokeKind::Inside,
-                    );
-                    let icon = if app.th.mode == ThemeMode::Dark {
-                        Icon::Sun
+                // ---- add / remove current symbol from watchlist
+                let watched = app.in_watchlist(&app.symbol);
+                let (prect, presp) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
+                let phov = presp.hovered();
+                ui.painter().circle_stroke(
+                    prect.center(),
+                    13.0,
+                    Stroke::new(1.2, if watched { th.p.accent } else if phov { th.p.text } else { th.p.text_muted }),
+                );
+                paint_icon(
+                    ui.painter(),
+                    Icon::Plus,
+                    Rect::from_center_size(prect.center(), vec2(13.0, 13.0)),
+                    if watched { th.p.accent } else if phov { th.p.text } else { th.p.text_muted },
+                    th.p.panel,
+                    1.5,
+                );
+                if presp
+                    .on_hover_cursor(CursorIcon::PointingHand)
+                    .on_hover_text(if watched { "Remove from watchlist" } else { "Add symbol to watchlist" })
+                    .clicked()
+                {
+                    let sym = app.symbol.clone();
+                    app.toggle_watch(&sym);
+                    app.toast(if watched {
+                        format!("{ticker} removed from watchlist")
                     } else {
-                        Icon::Moon
+                        format!("{ticker} added to watchlist")
+                    });
+                }
+                ui.add_space(3.0);
+                divider(ui, &th, 30.0, 9.0);
+                ui.add_space(2.0);
+
+                // ---- timeframes
+                for tf in Timeframe::ALL {
+                    let active = app.timeframe == tf;
+                    let (r, resp) = ui.allocate_exact_size(vec2(30.0, 28.0), Sense::click());
+                    let hov = resp.hovered();
+                    let bg = if active {
+                        th.p.selected
+                    } else if hov {
+                        th.p.hover
+                    } else {
+                        Color32::TRANSPARENT
                     };
-                    paint_icon(
-                        ui.painter(),
-                        icon,
-                        thm_r.shrink(5.0),
-                        if thm_hover { th.p.text } else { th.p.text_muted },
-                        th.p.panel,
-                        1.3,
-                    );
-                    if thm_resp.clicked() {
+                    if bg != Color32::TRANSPARENT {
+                        ui.painter().rect_filled(r, CornerRadius::same(4), bg);
+                    }
+                    let fg = if active {
+                        th.p.sel_text
+                    } else if hov {
+                        th.p.text
+                    } else {
+                        th.p.text_muted
+                    };
+                    ui.painter().text(r.center(), Align2::CENTER_CENTER, tf.label(), font(12.0, active), fg);
+                    if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() && !active {
+                        let s = app.symbol.clone();
+                        app.apply_symbol(s, tf);
+                    }
+                }
+                ui.add_space(3.0);
+                divider(ui, &th, 30.0, 9.0);
+                ui.add_space(3.0);
+
+                // ---- chart type
+                if glyph_button(ui, &th, app.chart_type.label(), false, true, !compact, paint_candles_glyph)
+                    .on_hover_text("Chart type — click to cycle")
+                    .clicked()
+                {
+                    app.chart_type = next_chart_type(app.chart_type);
+                    app.mark_dirty();
+                }
+                // ---- indicators
+                if glyph_button(ui, &th, "Indicators", false, true, !compact, paint_sliders_glyph)
+                    .on_hover_text("Add indicators")
+                    .clicked()
+                {
+                    app.dialog = Dialog::Indicators;
+                    app.ind_query.clear();
+                }
+                // ---- alert
+                let alert_resp = glyph_button(ui, &th, "Alert", false, false, !compact, |p, r, fg, bg| {
+                    paint_icon(p, Icon::Bell, r, fg, bg, 1.4);
+                });
+                if alert_resp.clicked() {
+                    if let Some(p) = app.current_price() {
+                        let dec = symbol_info(&app.symbol).price_decimals();
+                        app.alert_price_input = fmt_price(p, dec).replace(',', "");
+                    } else {
+                        app.alert_price_input.clear();
+                    }
+                    app.alert_message_input.clear();
+                    app.alert_condition = AlertCondition::Crossing;
+                    app.dialog = Dialog::Alert;
+                }
+                // ---- replay
+                let replay_active = app.replay.active;
+                if glyph_button(ui, &th, "Replay", replay_active, false, !compact, |p, r, fg, bg| {
+                    paint_icon(p, Icon::Replay, r, fg, bg, 1.4);
+                })
+                .on_hover_text("Bar replay — step through historical candles")
+                .clicked()
+                {
+                    if replay_active {
+                        app.exit_replay();
+                    } else {
+                        app.enter_replay();
+                    }
+                }
+                ui.add_space(2.0);
+
+                // ---- undo / redo
+                let can_undo = !app.undo.is_empty();
+                let can_redo = !app.redo.is_empty();
+                if flat_icon_btn(ui, &th, Icon::Undo, "Undo (Ctrl+Z)", false, can_undo, 30.0).clicked() {
+                    app.undo();
+                }
+                if flat_icon_btn(ui, &th, Icon::Redo, "Redo (Ctrl+Shift+Z)", false, can_redo, 30.0).clicked() {
+                    app.redo();
+                }
+
+                // ---- right-aligned cluster
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    if flat_icon_btn(ui, &th, Icon::Settings, "Shortcuts & help (?)", false, true, 32.0).clicked() {
+                        app.dialog = Dialog::Shortcuts;
+                    }
+                    let theme_icon = if app.th.mode == ThemeMode::Dark { Icon::Sun } else { Icon::Moon };
+                    if flat_icon_btn(ui, &th, theme_icon, "Toggle light / dark theme", false, true, 32.0).clicked() {
                         app.th.toggle();
                         app.th.apply(ctx);
+                        app.mark_dirty();
                     }
-
-                    ui.add_space(6.0);
-
-                    // settings
-                    let set_w = 28.0;
-                    let (set_r, set_resp) = ui.allocate_exact_size(vec2(set_w, 24.0), Sense::click());
-                    let set_hover = set_resp.hovered();
-                    let set_bg = if set_hover { th.p.hover } else { Color32::TRANSPARENT };
-                    if set_bg != Color32::TRANSPARENT {
-                        ui.painter().rect_filled(set_r, CornerRadius::same(3), set_bg);
+                    if flat_icon_btn(ui, &th, Icon::Fullscreen, "Fullscreen (F11)", app.fullscreen, true, 32.0).clicked() {
+                        app.fullscreen = !app.fullscreen;
+                        ctx.send_viewport_cmd(ViewportCommand::Fullscreen(app.fullscreen));
                     }
-                    ui.painter().rect_stroke(
-                        set_r,
-                        CornerRadius::same(3),
-                        Stroke::new(1.0, th.p.border),
-                        StrokeKind::Inside,
-                    );
-                    paint_icon(
-                        ui.painter(),
-                        Icon::Settings,
-                        set_r.shrink(5.0),
-                        if set_hover { th.p.text } else { th.p.text_muted },
-                        th.p.panel,
-                        1.3,
-                    );
-                    if set_resp.clicked() {
-                        app.dialog = Dialog::Shortcuts;
+                    if flat_icon_btn(ui, &th, Icon::Camera, "Take a snapshot (PNG)", false, true, 32.0).clicked() {
+                        app.pending_shot = true;
+                    }
+                    if !compact {
+                        if text_btn(ui, "Save", false, true, &th)
+                            .on_hover_text("Save layout (Ctrl+S)")
+                            .clicked()
+                        {
+                            app.persist();
+                            app.toast("Layout saved");
+                        }
                     }
                 });
             });
         });
 }
 
+fn tool_button(
+    ui: &mut egui::Ui,
+    th: &Theme,
+    icon: Icon,
+    active: bool,
+    enabled: bool,
+    has_more: bool,
+    size: f32,
+) -> (Response, bool) {
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (rect, resp) = ui.allocate_exact_size(vec2(size, size), sense);
+    let hovered = enabled && resp.hovered();
+    let (bg, fg) = if !enabled {
+        (Color32::TRANSPARENT, th.p.text_faint)
+    } else if active {
+        (th.p.selected, th.p.accent)
+    } else if hovered {
+        (th.p.hover, th.p.text)
+    } else {
+        (Color32::TRANSPARENT, th.p.text_muted)
+    };
+    if bg != Color32::TRANSPARENT {
+        ui.painter().rect_filled(rect, CornerRadius::same(5), bg);
+    }
+    let icon_rect = Rect::from_center_size(rect.center(), vec2(size * 0.64, size * 0.64));
+    let knock = if bg == Color32::TRANSPARENT { th.p.chart_bg } else { bg };
+    paint_icon(ui.painter(), icon, icon_rect, fg, knock, 1.9);
+    let mut corner = false;
+    if has_more {
+        let c = pos2(rect.right() - 5.0, rect.bottom() - 4.5);
+        let col = if active || hovered { fg } else { th.p.text_faint };
+        ui.painter().add(egui::Shape::convex_polygon(
+            vec![pos2(c.x - 4.0, c.y + 2.5), pos2(c.x + 2.5, c.y + 2.5), pos2(c.x + 2.5, c.y - 4.0)],
+            col,
+            Stroke::NONE,
+        ));
+        if let Some(p) = resp.interact_pointer_pos() {
+            if resp.clicked() && p.x > rect.right() - 16.0 && p.y > rect.bottom() - 16.0 {
+                corner = true;
+            }
+        }
+    }
+    (resp, corner)
+}
+
 pub fn left_toolbar(ctx: &Context, app: &mut App) {
     let th = app.th.clone();
+    let flyout_before = app.tool_flyout;
     let frame = Frame::new()
-        .fill(th.p.panel)
-        .stroke(Stroke::new(1.0, th.p.border))
-        .inner_margin(Margin::symmetric(6, 6));
+        .fill(th.p.chart_bg)
+        .inner_margin(Margin::symmetric(5, 6));
     egui::SidePanel::left("rchart_tools")
         .exact_width(48.0)
         .resizable(false)
         .frame(frame)
         .show(ctx, |ui| {
+            // hairline divider on the right edge
+            let r = ui.max_rect();
+            ui.painter().line_segment(
+                [pos2(r.right() - 0.5, r.top()), pos2(r.right() - 0.5, r.bottom())],
+                Stroke::new(1.0, th.p.border),
+            );
+            let bar_sep = |ui: &mut egui::Ui| {
+                ui.add_space(3.0);
+                let (rect, _) = ui.allocate_exact_size(vec2(26.0, 1.0), Sense::hover());
+                ui.painter().rect_filled(rect, CornerRadius::same(0), th.p.border);
+                ui.add_space(3.0);
+            };
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                 .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.spacing_mut().item_spacing.y = 1.0;
                     ui.vertical_centered(|ui| {
-                        for tool in Tool::BAR {
-                            let active = app.tool == tool;
-                            let enabled = tool == Tool::Cursor || !app.lock_drawings;
-                            let r = icon_btn(ui, tool.icon(), tool.tooltip(), active, enabled, &th, 32.0);
-                            if r.clicked() {
-                                app.tool = tool;
-                                app.draft = None;
-                                if tool == Tool::Cursor {
-                                    // keep selection
-                                } else {
-                                    app.selected = None;
+                        for g in ToolGroup::ALL {
+                            let tools = g.tools();
+                            let has_more = tools.len() > 1;
+                            let shown = app.group_tool(g);
+                            let active = if g == ToolGroup::Cursor {
+                                app.tool == Tool::Cursor
+                            } else {
+                                ToolGroup::of(app.tool) == g
+                            };
+                            let is_open = app.tool_flyout.is_some_and(|(fg, _)| fg == g);
+                            let (resp, corner) = tool_button(ui, &th, shown.icon(), active || is_open, !app.lock_drawings || g == ToolGroup::Cursor, has_more, 38.0);
+                            let tip = if has_more {
+                                format!("{}\nMore {} tools: click again, the corner arrow, or right-click", shown.tooltip(), g.label())
+                            } else {
+                                shown.tooltip().to_string()
+                            };
+                            let resp = resp.on_hover_text(tip);
+                            if !app.lock_drawings || g == ToolGroup::Cursor {
+                                if has_more && (corner || resp.secondary_clicked()) {
+                                    app.tool_flyout = if is_open {
+                                        None
+                                    } else {
+                                        Some((g, pos2(50.0, resp.rect.top())))
+                                    };
+                                } else if resp.clicked() {
+                                    if is_open {
+                                        app.tool_flyout = None;
+                                    } else if active {
+                                        app.tool_flyout = Some((g, pos2(50.0, resp.rect.top())));
+                                    } else {
+                                        app.set_tool(app.group_tool(g));
+                                    }
                                 }
                             }
-                            if tool == Tool::Cursor {
-                                ui.add_space(4.0);
-                                let (rect, _) = ui.allocate_exact_size(vec2(28.0, 1.0), Sense::hover());
-                                ui.painter().rect_filled(rect, CornerRadius::same(0), th.p.border);
-                                ui.add_space(4.0);
+                            if g == ToolGroup::Cursor || g == ToolGroup::Arrow {
+                                bar_sep(ui);
                             }
                         }
-                        ui.add_space(4.0);
-                        let (rect, _) = ui.allocate_exact_size(vec2(28.0, 1.0), Sense::hover());
+                        ui.add_space(2.0);
+                        let (rect, _) = ui.allocate_exact_size(vec2(26.0, 1.0), Sense::hover());
                         ui.painter().rect_filled(rect, CornerRadius::same(0), th.p.border);
                         ui.add_space(4.0);
 
@@ -380,7 +496,7 @@ pub fn left_toolbar(ctx: &Context, app: &mut App) {
                             app.magnet,
                             true,
                             &th,
-                            32.0,
+                            36.0,
                         )
                         .clicked()
                         {
@@ -394,7 +510,7 @@ pub fn left_toolbar(ctx: &Context, app: &mut App) {
                             app.lock_drawings,
                             true,
                             &th,
-                            32.0,
+                            36.0,
                         )
                         .clicked()
                         {
@@ -413,7 +529,7 @@ pub fn left_toolbar(ctx: &Context, app: &mut App) {
                             app.hide_drawings,
                             true,
                             &th,
-                            32.0,
+                            36.0,
                         )
                         .clicked()
                         {
@@ -421,16 +537,106 @@ pub fn left_toolbar(ctx: &Context, app: &mut App) {
                         }
                         ui.add_space(4.0);
                         let has_sel = app.selected.is_some();
-                        if icon_btn(ui, Icon::Trash, "Delete selected drawing (Del)", false, has_sel, &th, 32.0).clicked() {
+                        if icon_btn(ui, Icon::Trash, "Delete selected drawing (Del)", false, has_sel, &th, 36.0).clicked() {
                             app.delete_selected();
                         }
                         let has_any = !app.drawings.drawings.is_empty();
-                        if icon_btn(ui, Icon::TrashAll, "Remove all drawings", false, has_any, &th, 32.0).clicked() {
+                        if icon_btn(ui, Icon::TrashAll, "Remove all drawings on this symbol", false, has_any, &th, 36.0).clicked() {
                             app.clear_drawings();
                         }
                     });
                 });
         });
+
+    // ---- tool-section flyout (TV-style list of tools inside the section)
+    let Some((group, anchor)) = app.tool_flyout else { return };
+    if group.tools().len() <= 1 {
+        app.tool_flyout = None;
+        return;
+    }
+    let row_h = 30.0;
+    let width = 214.0;
+    let header_h = 26.0;
+    let height = header_h + group.tools().len() as f32 * row_h + 10.0;
+    let screen = ctx.screen_rect();
+    let y = anchor.y.min((screen.bottom() - height - 8.0).max(screen.top() + 8.0));
+    let mut chosen: Option<Tool> = None;
+    let area = egui::Area::new(egui::Id::new("rchart-tool-flyout"))
+        .order(Order::Foreground)
+        .fixed_pos(pos2(anchor.x, y))
+        .show(ctx, |ui| {
+            Frame::new()
+                .fill(th.p.elevated)
+                .stroke(Stroke::new(1.0, th.p.border))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::symmetric(6, 6))
+                .shadow(egui::epaint::Shadow { offset: [2, 8], blur: 20, spread: 0, color: Color32::from_black_alpha(110) })
+                .show(ui, |ui| {
+                    ui.set_width(width - 12.0);
+                    ui.horizontal(|ui| {
+                        label(ui, group.label().to_uppercase().as_str(), 9.5, true, th.p.text_faint);
+                    });
+                    ui.add_space(3.0);
+                    for &t in group.tools() {
+                        let active = app.tool == t;
+                        let bg_col = if active { th.p.selected } else { th.p.hover };
+                        let (rect, resp) = ui.allocate_exact_size(vec2(width - 12.0, row_h - 2.0), Sense::click());
+                        let hov = resp.hovered();
+                        if active || hov {
+                            ui.painter().rect_filled(rect, CornerRadius::same(5), if active { th.p.selected } else { with_alpha(bg_col, 0.9) });
+                        }
+                        let fg = if active { th.p.sel_text } else if hov { th.p.text } else { th.p.text_muted };
+                        let knock = if active { th.p.selected } else if hov { th.p.hover } else { th.p.elevated };
+                        paint_icon(ui.painter(), t.icon(), Rect::from_center_size(pos2(rect.left() + 20.0, rect.center().y), vec2(20.0, 20.0)), fg, knock, 1.7);
+                        ui.painter().text(pos2(rect.left() + 38.0, rect.center().y), Align2::LEFT_CENTER, t.tooltip(), font(12.0, active), if active { th.p.sel_text } else { fg });
+                        if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                            chosen = Some(t);
+                        }
+                    }
+                });
+        });
+    if let Some(t) = chosen {
+        app.set_tool(t);
+    } else if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        app.tool_flyout = None;
+    } else if app.tool_flyout == flyout_before {
+        let clicked_out = ctx.input(|i| {
+            i.pointer.any_click()
+                && i.pointer
+                    .interact_pos()
+                    .is_some_and(|p| !area.response.rect.contains(p) && p.x > 50.0)
+        });
+        if clicked_out {
+            app.tool_flyout = None;
+        }
+    }
+}
+
+/// Compact borderless text button for the bottom status bar.
+fn status_btn(ui: &mut egui::Ui, label: &str, active: bool, th: &Theme) -> Response {
+    let galley = ui.painter().layout_no_wrap(label.to_owned(), font(11.0, active), th.p.text_muted);
+    let w = galley.size().x + 12.0;
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, 20.0), Sense::click());
+    let hov = resp.hovered();
+    let bg = if active {
+        th.p.selected
+    } else if hov {
+        th.p.hover
+    } else {
+        Color32::TRANSPARENT
+    };
+    if bg != Color32::TRANSPARENT {
+        ui.painter().rect_filled(rect, CornerRadius::same(3), bg);
+    }
+    let fg = if active {
+        th.p.sel_text
+    } else if hov {
+        th.p.text
+    } else {
+        th.p.text_muted
+    };
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, label, font(11.0, active), fg);
+    resp.on_hover_cursor(CursorIcon::PointingHand)
 }
 
 pub fn status_bar(ctx: &Context, app: &mut App) {
@@ -447,7 +653,7 @@ pub fn status_bar(ctx: &Context, app: &mut App) {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 // range presets
                 for p in SpanPreset::ALL {
-                    let r = btn_ex(ui, p.label(), 0.0, 20.0, 11.0, false, true, &th);
+                    let r = status_btn(ui, p.label(), false, &th);
                     if r.on_hover_text("Zoom chart to this range").clicked() {
                         app.pending_span = Some(p);
                         if p == SpanPreset::All {
@@ -456,15 +662,15 @@ pub fn status_bar(ctx: &Context, app: &mut App) {
                         app.frozen_range = None;
                     }
                 }
-                vsep(ui, &th, 28.0);
-                if btn_ex(ui, "%", 0.0, 20.0, 11.0, app.pct_scale, true, &th)
+                divider(ui, &th, 24.0, 9.0);
+                if status_btn(ui, "%", app.pct_scale, &th)
                     .on_hover_text("Percent scale (relative to first visible candle)")
                     .clicked()
                 {
                     app.pct_scale = !app.pct_scale;
                     app.mark_dirty();
                 }
-                if btn_ex(ui, "log", 0.0, 20.0, 11.0, app.log_scale, true, &th)
+                if status_btn(ui, "log", app.log_scale, &th)
                     .on_hover_text("Logarithmic price scale")
                     .clicked()
                 {
@@ -473,7 +679,7 @@ pub fn status_bar(ctx: &Context, app: &mut App) {
                     app.mark_dirty();
                 }
                 let auto_on = app.frozen_range.is_none();
-                if btn_ex(ui, "auto", 0.0, 20.0, 11.0, auto_on, true, &th)
+                if status_btn(ui, "auto", auto_on, &th)
                     .on_hover_text("Auto-scale price axis and reset view")
                     .clicked()
                 {
@@ -483,26 +689,26 @@ pub fn status_bar(ctx: &Context, app: &mut App) {
                 }
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.spacing_mut().item_spacing.x = 6.0;
                     let now = crate::state::now_ms();
                     label(ui, &format!("{} UTC", fmt_utc_datetime(now)), 11.0, false, th.p.text_muted);
-                    vsep(ui, &th, 28.0);
+                    divider(ui, &th, 24.0, 9.0);
                     let (txt, col) = if app.replay.active {
                         ("Replay mode".to_string(), th.p.accent)
                     } else if app.live_connected {
-                        ("Live · Binance Spot".to_string(), th.p.up)
+                        (app.live_source_label(), th.p.up)
                     } else if app.loading {
                         ("Connecting…".to_string(), th.p.warning)
                     } else {
                         ("Offline".to_string(), th.p.down)
                     };
                     let (dot, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
-                    ui.painter().circle_filled(dot.center(), 3.5, col);
+                    ui.painter().circle_filled(dot.center(), 3.2, col);
                     label(ui, &txt, 11.0, true, col);
-                    vsep(ui, &th, 28.0);
+                    divider(ui, &th, 24.0, 9.0);
                     label(ui, &format!("{} bars", app.effective_candles_slice().len()), 11.0, false, th.p.text_muted);
-                    vsep(ui, &th, 28.0);
-                    let desc = if app.replay.active { "REPLAY".to_string() } else { format!("{}", app.chart_type.label()) };
+                    divider(ui, &th, 24.0, 9.0);
+                    let desc = if app.replay.active { "REPLAY".to_string() } else { app.chart_type.label().to_string() };
                     label(ui, &desc, 11.0, false, th.p.text_faint);
                 });
             });
@@ -535,11 +741,11 @@ pub fn replay_bar(ctx: &Context, app: &mut App, geom: &crate::chart_geo::Geom) {
                             app.replay.playing = !playing;
                             app.replay.last_step = app.now();
                         }
-                        if icon_btn(ui, Icon::StepForward, "Step forward one candle (→)", false, app.replay.pos + 1 < n, &th, 28.0).clicked() {
+                        if icon_btn(ui, Icon::StepForward, "Step forward one candle (Right arrow)", false, app.replay.pos + 1 < n, &th, 28.0).clicked() {
                             app.replay.playing = false;
                             app.replay_step(true);
                         }
-                        if btn_small(ui, "−1", false, app.replay.pos > 0, &th).on_hover_text("Step back one candle (←)").clicked() {
+                        if btn_small(ui, "−1", false, app.replay.pos > 0, &th).on_hover_text("Step back one candle (Left arrow)").clicked() {
                             app.replay.playing = false;
                             app.replay_step(false);
                         }

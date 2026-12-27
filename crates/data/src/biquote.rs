@@ -1,0 +1,481 @@
+//! Biquote public market data (no API key): forex, indices, commodities and stocks.
+//! REST: `/api/latest?symbols=…` (batch quotes) and `/api/{SYMBOL}/ohlc?interval=…&limit=…`.
+//! The free API has no WebSocket, so a lightweight polling stream keeps the active
+//! candle and watchlist quotes fresh while markets are open.
+
+use crate::Ticker;
+use rchart_core::{Candle, Timeframe};
+use serde_json::Value;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Sender;
+use std::sync::Arc;
+use std::time::Duration;
+
+const HOST: &str = "https://biquote.io";
+
+fn agent() -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(8))
+        .timeout(Duration::from_secs(25))
+        .user_agent("Mozilla/5.0 (X11; Linux x86_64) RustChart/1.0")
+        .build()
+}
+
+fn get_json(path: &str) -> Result<Value, String> {
+    let url = format!("{HOST}{path}");
+    let resp = agent().get(&url).call().map_err(|e| match e {
+        ureq::Error::Status(code, _) => format!("biquote HTTP {code} for {path}"),
+        other => format!("biquote: {other}"),
+    })?;
+    resp.into_json::<Value>().map_err(|e| format!("biquote: invalid JSON: {e}"))
+}
+
+fn num(v: Option<&Value>) -> Option<f64> {
+    match v? {
+        Value::Number(n) => n.as_f64(),
+        Value::String(s) => s.trim().parse::<f64>().ok(),
+        _ => None,
+    }
+    .filter(|x| x.is_finite())
+}
+
+/// Convert a calendar date to days since 1970-01-01 (Howard Hinnant's algorithm).
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+fn civil_from_days(z: i64) -> (i64, i64, i64) {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = mp + if mp < 10 { 3 } else { -9 };
+    (y + if m <= 2 { 1 } else { 0 }, m, d)
+}
+
+/// Parse an ISO-8601 timestamp like `2026-12-24T21:00:00Z` (fractional seconds and
+/// numeric offsets accepted) into milliseconds since the Unix epoch.
+pub fn parse_iso_ms(s: &str) -> Option<i64> {
+    let s = s.trim();
+    let b = s.as_bytes();
+    if b.len() < 19 {
+        return None;
+    }
+    let y: i64 = s.get(0..4)?.parse().ok()?;
+    let mo: i64 = s.get(5..7)?.parse().ok()?;
+    let d: i64 = s.get(8..10)?.parse().ok()?;
+    let h: i64 = s.get(11..13)?.parse().ok()?;
+    let mi: i64 = s.get(14..16)?.parse().ok()?;
+    let sec: i64 = s.get(17..19)?.parse().ok()?;
+    let mut ms: i64 = 0;
+    let mut rest = s.get(19..).unwrap_or("");
+    if let Some(stripped) = rest.strip_prefix('.') {
+        let digits: String = stripped.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if !digits.is_empty() {
+            let mut frac = digits.clone();
+            while frac.len() < 3 {
+                frac.push('0');
+            }
+            ms = frac[..3].parse().unwrap_or(0);
+            rest = &stripped[digits.len()..];
+        }
+    }
+    let mut offset_secs: i64 = 0;
+    let rest = rest.trim();
+    if rest.starts_with('+') || rest.starts_with('-') {
+        let sign = if rest.starts_with('-') { -1 } else { 1 };
+        let t = &rest[1..];
+        let oh: i64 = t.get(0..2).and_then(|x| x.parse().ok()).unwrap_or(0);
+        let om: i64 = t.get(3..5).and_then(|x| x.parse().ok()).unwrap_or(0);
+        offset_secs = sign * (oh * 3600 + om * 60);
+    }
+    let days = days_from_civil(y, mo, d);
+    Some((days * 86_400 + h * 3600 + mi * 60 + sec - offset_secs) * 1000 + ms)
+}
+
+fn parse_bar(v: &Value) -> Option<Candle> {
+    let ts = parse_iso_ms(v.get("openTime")?.as_str()?)?;
+    let open = num(v.get("open"))?;
+    let high = num(v.get("high"))?;
+    let low = num(v.get("low"))?;
+    let close = num(v.get("close"))?;
+    // FX / CFD feeds report 0 traded volume; tick volume is the useful proxy.
+    let vol = num(v.get("volume")).unwrap_or(0.0);
+    let tick_vol = num(v.get("tickVolume")).unwrap_or(0.0);
+    let volume = if vol > 0.0 { vol } else { tick_vol };
+    Some(Candle { ts, open, high, low, close, volume })
+}
+
+fn interval_for(tf: Timeframe) -> &'static str {
+    match tf {
+        Timeframe::M1 => "1m",
+        Timeframe::M5 => "5m",
+        Timeframe::M15 => "15m",
+        Timeframe::M30 => "30m",
+        Timeframe::H1 => "1h",
+        Timeframe::H4 => "4h",
+        Timeframe::D1 | Timeframe::W1 | Timeframe::MN1 => "1d",
+    }
+}
+
+/// Group daily candles into calendar weeks (Monday open) or months.
+fn aggregate_calendar(daily: &[Candle], tf: Timeframe) -> Vec<Candle> {
+    let mut out: Vec<Candle> = Vec::new();
+    let mut cur_key: Option<(i64, i64)> = None;
+    for c in daily {
+        let day = c.ts.div_euclid(86_400_000);
+        let key = match tf {
+            Timeframe::W1 => {
+                // 1970-01-01 was a Thursday: Monday = day - ((day + 3) mod 7)
+                let wd = (day + 3).rem_euclid(7);
+                (0, day - wd)
+            }
+            Timeframe::MN1 => {
+                let (y, m, _) = civil_from_days(day);
+                (y, m)
+            }
+            _ => (0, day),
+        };
+        if cur_key == Some(key) {
+            if let Some(last) = out.last_mut() {
+                last.high = last.high.max(c.high);
+                last.low = last.low.min(c.low);
+                last.close = c.close;
+                last.volume += c.volume;
+            }
+        } else {
+            cur_key = Some(key);
+            out.push(*c);
+        }
+    }
+    out
+}
+
+fn trim_tail(mut v: Vec<Candle>, limit: usize) -> Vec<Candle> {
+    if v.len() > limit {
+        let skip = v.len() - limit;
+        v.drain(0..skip);
+    }
+    v
+}
+
+/// Klines for a biquote symbol, oldest-first, at most `limit` candles.
+pub fn fetch_klines(symbol: &str, tf: Timeframe, limit: usize) -> Result<Vec<Candle>, String> {
+    let limit = limit.clamp(1, 5000);
+    let sym = symbol.to_ascii_uppercase();
+    let interval = interval_for(tf);
+    // Daily history is capped at 500 bars by the provider.
+    let want = match tf {
+        Timeframe::W1 | Timeframe::MN1 => 500,
+        _ => limit.min(1000),
+    };
+    let v = get_json(&format!("/api/{sym}/ohlc?interval={interval}&limit={want}"))?;
+    let arr = v
+        .get("bars")
+        .and_then(|b| b.as_array())
+        .ok_or_else(|| v.get("message").and_then(|m| m.as_str()).unwrap_or("unexpected OHLC response").to_string())?;
+    let mut bars: Vec<Candle> = arr.iter().filter_map(parse_bar).collect();
+    bars.sort_by_key(|c| c.ts);
+    bars.dedup_by_key(|c| c.ts);
+    let out = match tf {
+        Timeframe::W1 | Timeframe::MN1 => aggregate_calendar(&bars, tf),
+        _ => bars,
+    };
+    Ok(trim_tail(out, limit))
+}
+
+fn parse_latest_ticker(symbol: &str, v: &Value) -> Option<Ticker> {
+    let last = num(v.get("mid"))
+        .filter(|x| *x > 0.0)
+        .or_else(|| {
+            let bid = num(v.get("bid")).unwrap_or(0.0);
+            let ask = num(v.get("ask")).unwrap_or(0.0);
+            if bid > 0.0 && ask > 0.0 { Some((bid + ask) * 0.5) } else if bid > 0.0 { Some(bid) } else if ask > 0.0 { Some(ask) } else { None }
+        })
+        .or_else(|| num(v.get("last")).filter(|x| *x > 0.0))?;
+    Some(Ticker {
+        symbol: symbol.to_string(),
+        last,
+        change_pct: f64::NAN, // filled in from daily bars when available
+        high: num(v.get("high")).unwrap_or(0.0),
+        low: num(v.get("low")).unwrap_or(0.0),
+        volume: num(v.get("volume")).unwrap_or(0.0),
+        quote_volume: num(v.get("tickVolume")).unwrap_or(0.0),
+    })
+}
+
+/// Signed percent change of `last` versus the previous daily close. Falls back to
+/// `fallback` when the symbol has fewer than two daily bars.
+fn daily_change_pct(symbol: &str, last: f64, fallback: f64) -> f64 {
+    let Ok(v) = get_json(&format!("/api/{symbol}/ohlc?interval=1d&limit=3")) else { return fallback };
+    let Some(arr) = v.get("bars").and_then(|b| b.as_array()) else { return fallback };
+    let mut bars: Vec<Candle> = arr.iter().filter_map(parse_bar).collect();
+    bars.sort_by_key(|c| c.ts);
+    bars.dedup_by_key(|c| c.ts);
+    if bars.len() < 2 {
+        return fallback;
+    }
+    let prev = bars[bars.len() - 2].close;
+    if prev > 0.0 && last > 0.0 {
+        ((last - prev) / prev * 100.0).clamp(-99.0, 500.0)
+    } else {
+        fallback
+    }
+}
+
+fn latest_map(symbols: &[String]) -> Result<HashMap<String, Value>, String> {
+    let mut out = HashMap::new();
+    for chunk in symbols.chunks(40) {
+        let q = chunk
+            .iter()
+            .map(|s| format!("symbols={}", s.to_ascii_uppercase()))
+            .collect::<Vec<_>>()
+            .join("&");
+        let v = get_json(&format!("/api/latest?{q}"))?;
+        let obj = v.as_object().ok_or_else(|| "unexpected latest response".to_string())?;
+        for (k, val) in obj {
+            out.insert(k.to_ascii_uppercase(), val.clone());
+        }
+    }
+    Ok(out)
+}
+
+/// Fetch quotes and daily-change statistics for a batch of biquote symbols.
+pub fn fetch_tickers(symbols: &[String]) -> Result<Vec<Ticker>, String> {
+    if symbols.is_empty() {
+        return Ok(Vec::new());
+    }
+    let syms: Vec<String> = symbols.iter().map(|s| s.to_ascii_uppercase()).collect();
+    let map = latest_map(&syms)?;
+    let n = syms.len();
+    let threads = n.clamp(1, 8);
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let (tick_tx, tick_rx) = std::sync::mpsc::channel::<(usize, Ticker)>();
+    let next_ref = &next;
+    let syms_ref = &syms;
+    let map_ref = &map;
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            let tick_tx = tick_tx.clone();
+            scope.spawn(move || loop {
+                let i = next_ref.fetch_add(1, Ordering::Relaxed);
+                if i >= n {
+                    break;
+                }
+                let sym = &syms_ref[i];
+                let Some(val) = map_ref.get(sym) else { continue };
+                let Some(mut t) = parse_latest_ticker(sym, val) else { continue };
+                let pct = daily_change_pct(sym, t.last, 0.0);
+                t.change_pct = if pct.is_finite() { pct } else { 0.0 };
+                let _ = tick_tx.send((i, t));
+            });
+        }
+        drop(tick_tx);
+    });
+    let mut tickers: Vec<Option<Ticker>> = vec![None; n];
+    for (i, t) in tick_rx {
+        tickers[i] = Some(t);
+    }
+    Ok(tickers.into_iter().flatten().collect())
+}
+
+fn sleep_interruptible(stop: &AtomicBool, total: Duration) {
+    let step = Duration::from_millis(100);
+    let mut left = total;
+    while !stop.load(Ordering::SeqCst) && !left.is_zero() {
+        let s = left.min(step);
+        std::thread::sleep(s);
+        left = left.saturating_sub(s);
+    }
+}
+
+/// Spawn a background polling task for biquote symbols.
+/// `active`: optional `(symbol, timeframe)` whose current candle is refreshed by `Kline` events.
+/// `watch`: symbols whose quotes are pushed as `Ticker` events.
+/// Market state is read from the quote payload: closed markets are polled lazily, open
+/// markets every few seconds.
+pub fn spawn_stream(
+    active: Option<(String, Timeframe)>,
+    watch: Vec<String>,
+    tx: Sender<crate::StreamEvent>,
+) -> crate::binance::StreamHandle {
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_thread = stop.clone();
+    let join = std::thread::Builder::new()
+        .name("rchart-biquote-poll".to_string())
+        .spawn(move || {
+            let mut syms: Vec<String> = Vec::new();
+            if let Some((s, _)) = &active {
+                syms.push(s.to_ascii_uppercase());
+            }
+            for w in &watch {
+                let w = w.to_ascii_uppercase();
+                if !syms.contains(&w) {
+                    syms.push(w);
+                }
+            }
+            if syms.is_empty() {
+                return;
+            }
+            let mut connected = false;
+            while !stop_thread.load(Ordering::SeqCst) {
+                let mut open_market = false;
+                match latest_map(&syms) {
+                    Ok(map) => {
+                        if !connected {
+                            connected = true;
+                            let _ = tx.send(crate::StreamEvent::Connected);
+                        }
+                        let mut tickers: Vec<Ticker> = Vec::new();
+                        for sym in &syms {
+                            let Some(val) = map.get(sym) else { continue };
+                            let state = val.get("marketState").and_then(|x| x.as_str()).unwrap_or("");
+                            if state == "open" {
+                                open_market = true;
+                            }
+                            if let Some(mut t) = parse_latest_ticker(sym, val) {
+                                // Keep the last known change (from the REST fetch) when the
+                                // market is closed; recompute cheaply while it is open.
+                                t.change_pct = f64::NAN;
+                                tickers.push(t);
+                            }
+                        }
+                        // Previous-close change is computed from daily bars for each symbol
+                        // in parallel so watchlist rows and the details panel agree with
+                        // the daily candle history.
+                        let n = tickers.len();
+                        let computed: Vec<Option<f64>> = {
+                            let next = std::sync::atomic::AtomicUsize::new(0);
+                            let slots: Vec<std::sync::Mutex<Option<f64>>> =
+                                (0..n).map(|_| std::sync::Mutex::new(None)).collect();
+                            std::thread::scope(|scope| {
+                                for _ in 0..n.clamp(1, 6) {
+                                    scope.spawn(|| loop {
+                                        let i = next.fetch_add(1, Ordering::Relaxed);
+                                        if i >= n {
+                                            break;
+                                        }
+                                        let pct = daily_change_pct(&tickers[i].symbol, tickers[i].last, 0.0);
+                                        if pct.is_finite() {
+                                            *slots[i].lock().unwrap() = Some(pct);
+                                        }
+                                    });
+                                }
+                            });
+                            slots.into_iter().map(|m| *m.lock().unwrap()).collect()
+                        };
+                        for (mut t, pct) in tickers.into_iter().zip(computed) {
+                            t.change_pct = pct.unwrap_or(0.0);
+                            let _ = tx.send(crate::StreamEvent::Ticker(t));
+                        }
+                        if let Some((sym, tf)) = &active {
+                            if open_market {
+                                // refresh current candle (limit 2 returns the forming bar last)
+                                if let Ok(bars) = fetch_klines(sym, *tf, 2) {
+                                    if let Some(c) = bars.last().copied() {
+                                        let _ = tx.send(crate::StreamEvent::Kline {
+                                            symbol: sym.clone(),
+                                            candle: c,
+                                            closed: false,
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        if connected {
+                            connected = false;
+                            let _ = tx.send(crate::StreamEvent::Disconnected(e));
+                        }
+                    }
+                }
+                let wait = if open_market { 5 } else { 20 };
+                sleep_interruptible(&stop_thread, Duration::from_secs(wait));
+            }
+        })
+        .ok();
+    crate::binance::StreamHandle::from_parts(stop, join)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_iso_timestamps() {
+        assert_eq!(parse_iso_ms("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(parse_iso_ms("2026-12-24T21:00:00Z"), Some(1_798_146_000_000));
+        assert_eq!(parse_iso_ms("2026-12-24T21:00:00.250Z"), Some(1_798_146_000_250));
+        assert_eq!(parse_iso_ms("2026-12-24T23:00:00+02:00"), Some(1_798_146_000_000));
+        assert_eq!(parse_iso_ms("garbage"), None);
+    }
+
+    #[test]
+    fn parses_bar_payload_and_falls_back_to_tick_volume() {
+        let v: Value = serde_json::from_str(
+            r#"{"openTime":"2026-12-24T21:00:00Z","open":1.07,"high":1.08,"low":1.06,"close":1.075,"volume":0,"tickVolume":1066,"isOpen":true}"#,
+        )
+        .unwrap();
+        let c = parse_bar(&v).unwrap();
+        assert_eq!(c.ts, 1_798_146_000_000);
+        assert_eq!(c.volume, 1066.0);
+        assert!((c.close - 1.075).abs() < 1e-12);
+    }
+
+    #[test]
+    fn aggregates_weeks_and_months() {
+        let day = 86_400_000;
+        // Mon 2026-12-21 .. Fri 2026-12-25, then Mon 2026-12-28
+        let base = parse_iso_ms("2026-12-21T00:00:00Z").unwrap();
+        let mk = |d: i64, o: f64, h: f64, l: f64, c: f64| Candle { ts: base + d * day, open: o, high: h, low: l, close: c, volume: 1.0 };
+        let daily = vec![
+            mk(0, 10.0, 11.0, 9.0, 10.5),
+            mk(1, 10.5, 12.0, 10.0, 11.5),
+            mk(4, 11.5, 13.0, 11.0, 12.0),
+            mk(7, 12.0, 12.5, 11.5, 12.2),
+        ];
+        let w = aggregate_calendar(&daily, Timeframe::W1);
+        assert_eq!(w.len(), 2);
+        assert_eq!(w[0].ts, base);
+        assert_eq!(w[0].open, 10.0);
+        assert_eq!(w[0].high, 13.0);
+        assert_eq!(w[0].low, 9.0);
+        assert_eq!(w[0].close, 12.0);
+        let m = aggregate_calendar(&daily, Timeframe::MN1);
+        assert_eq!(m.len(), 1);
+        assert_eq!(m[0].close, 12.2);
+    }
+
+    #[test]
+    #[ignore]
+    fn live_fetch_smoke() {
+        let c = fetch_klines("EURUSD", Timeframe::D1, 5).unwrap();
+        assert!(!c.is_empty());
+        let w = fetch_klines("EURUSD", Timeframe::W1, 5).unwrap();
+        assert!(!w.is_empty());
+        let t = fetch_tickers(&["EURUSD".to_string(), "AAPL".to_string()]).unwrap();
+        assert_eq!(t.len(), 2, "{t:?}");
+        for x in &t {
+            assert!(x.last > 0.0 && x.change_pct.is_finite(), "{x:?}");
+        }
+    }
+
+    #[test]
+    fn interval_mapping_is_stable() {
+        assert_eq!(interval_for(Timeframe::M15), "15m");
+        assert_eq!(interval_for(Timeframe::H4), "4h");
+        assert_eq!(interval_for(Timeframe::D1), "1d");
+        assert_eq!(interval_for(Timeframe::W1), "1d");
+    }
+}

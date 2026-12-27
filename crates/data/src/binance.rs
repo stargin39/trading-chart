@@ -193,6 +193,16 @@ pub struct StreamHandle {
 }
 
 impl StreamHandle {
+    /// Build a handle from a stop flag and worker thread (used by other polling providers).
+    pub fn from_parts(stop: Arc<AtomicBool>, join: Option<std::thread::JoinHandle<()>>) -> Self {
+        Self { stop, join }
+    }
+
+    /// Ask the worker to finish without joining (safe to call from the UI thread).
+    pub fn signal_stop(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+    }
+
     pub fn stop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
         if let Some(j) = self.join.take() {

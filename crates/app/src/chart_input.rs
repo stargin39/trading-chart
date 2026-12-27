@@ -65,7 +65,7 @@ fn handle_tool_click(
 ) {
     let a = anchor_from_screen(geom, data, tf, app.magnet, hp);
     match kind {
-        DrawingKind::HorizontalLine | DrawingKind::VerticalLine => {
+        DrawingKind::HorizontalLine | DrawingKind::HorizontalRay | DrawingKind::VerticalLine => {
             finalize(app, kind, vec![a], DRAW_DEFAULT_COLOR, String::new());
         }
         DrawingKind::TextNote => {
@@ -185,7 +185,7 @@ pub fn handle(ui: &Ui, app: &mut App, resp: &Response, geom: &Geom, data: &[Cand
         let Some(kind) = app.tool.drawing_kind() else {
             return;
         };
-        let press_draggable = !matches!(kind, DrawingKind::HorizontalLine | DrawingKind::VerticalLine);
+        let press_draggable = !matches!(kind, DrawingKind::HorizontalLine | DrawingKind::HorizontalRay | DrawingKind::VerticalLine);
 
         if resp.drag_started_by(PointerButton::Primary) {
             let press = ptr - resp.drag_delta();
@@ -234,7 +234,7 @@ pub fn handle(ui: &Ui, app: &mut App, resp: &Response, geom: &Geom, data: &[Cand
                     DrawingKind::TextNote => {
                         app.draft = Some(dr);
                     }
-                    DrawingKind::HorizontalLine | DrawingKind::VerticalLine => {
+                    DrawingKind::HorizontalLine | DrawingKind::HorizontalRay | DrawingKind::VerticalLine => {
                         app.draft = Some(dr);
                     }
                     _ => {

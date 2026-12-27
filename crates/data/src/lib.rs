@@ -1,18 +1,37 @@
 //! Market data layer for RustChart.
-//! Free public providers only: Binance Spot REST + WebSocket (no API key required).
+//! Free public providers only:
+//!   * Binance Spot REST + WebSocket for crypto (no API key required)
+//!   * Biquote REST + polling for forex, indices, commodities and stocks (no API key)
 //! Clean-room implementation; no code or assets from any commercial terminal.
 
 use rchart_core::{Candle, Timeframe};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use std::sync::mpsc::Sender;
+use std::sync::OnceLock;
 
 pub mod binance;
-pub use binance::{fetch_klines, fetch_tickers, spawn_stream, StreamEvent, StreamHandle};
+pub mod biquote;
+pub use binance::StreamEvent;
+
+/// Raw catalog embedded at compile time (symbol, ticker, names, tick size, provider…).
+const CATALOG_JSON: &str = include_str!("catalog.json");
+
+fn default_provider() -> String {
+    "binance".to_string()
+}
+fn default_class() -> String {
+    "crypto".to_string()
+}
 
 /// Basic instrument metadata used by search, the legend and the watchlist.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct SymbolInfo {
+    /// Canonical provider symbol (e.g. "BTCUSDT", "EURUSD", "AAPL").
     pub symbol: String,
+    /// Short ticker shown in the UI (e.g. "BTCUSDT", "EURUSD", "AAPL").
+    #[serde(default)]
+    pub ticker: String,
     pub base: String,
     pub quote: String,
     /// Human readable asset name, e.g. "Bitcoin".
@@ -20,9 +39,20 @@ pub struct SymbolInfo {
     /// "Bitcoin / TetherUS"-style description.
     pub description: String,
     /// Minimum price increment quoted by the venue (used for decimals).
+    #[serde(alias = "tick")]
     pub tick_size: f64,
     /// Minimum quantity increment quoted by the venue.
+    #[serde(alias = "step")]
     pub step_size: f64,
+    /// Market-data provider: "binance" or "biquote".
+    #[serde(default = "default_provider")]
+    pub provider: String,
+    /// Asset class: "crypto", "forex", "indices", "stocks", "commodities".
+    #[serde(default = "default_class")]
+    pub class: String,
+    /// Venue / exchange label ("Binance", "FX", "NASDAQ", "NYSE", "INDEX", "COMEX"…).
+    #[serde(default)]
+    pub exchange: String,
 }
 
 impl SymbolInfo {
@@ -33,6 +63,67 @@ impl SymbolInfo {
     /// Number of decimals implied by the tick size (e.g. 0.01 -> 2, 0.00000001 -> 8).
     pub fn price_decimals(&self) -> usize {
         decimals_from_tick(self.tick_size)
+    }
+    /// Ticker shown in tabs, watchlist and search (falls back to the canonical symbol).
+    pub fn ticker(&self) -> &str {
+        if self.ticker.is_empty() { &self.symbol } else { &self.ticker }
+    }
+    pub fn is_crypto(&self) -> bool {
+        self.provider == "binance"
+    }
+    /// Display label for the venue (e.g. "Binance Spot", "Biquote · FX").
+    pub fn venue_label(&self) -> String {
+        if self.is_crypto() {
+            "Binance Spot".to_string()
+        } else {
+            let ex = match self.class.as_str() {
+                "forex" => "FX".to_string(),
+                "indices" => "Indices".to_string(),
+                "stocks" => {
+                    if self.exchange.is_empty() { "Stocks".to_string() } else { self.exchange.clone() }
+                }
+                "commodities" => "Commodities".to_string(),
+                _ => self.exchange.clone(),
+            };
+            format!("Biquote · {ex}")
+        }
+    }
+    /// Short exchange tag for the chart legend ("Binance", "FX", "NASDAQ"…).
+    pub fn exchange_tag(&self) -> String {
+        if self.is_crypto() {
+            "Binance".to_string()
+        } else if self.exchange.is_empty() {
+            match self.class.as_str() {
+                "forex" => "FX".to_string(),
+                "indices" => "INDEX".to_string(),
+                "commodities" => "FUTURES".to_string(),
+                _ => "STOCKS".to_string(),
+            }
+        } else {
+            self.exchange.clone()
+        }
+    }
+    /// Uppercase section title used by the watchlist and search dialog.
+    pub fn class_heading(&self) -> &'static str {
+        match self.class.as_str() {
+            "stocks" => "STOCKS",
+            "indices" => "INDICES",
+            "commodities" => "FUTURES",
+            "forex" => "FOREX",
+            "crypto" => "CRYPTO",
+            _ => "OTHER",
+        }
+    }
+    /// Human readable class name for filter chips.
+    pub fn class_name(&self) -> &'static str {
+        match self.class.as_str() {
+            "stocks" => "Stocks",
+            "indices" => "Indices",
+            "commodities" => "Futures",
+            "forex" => "Forex",
+            "crypto" => "Crypto",
+            _ => "Other",
+        }
     }
 }
 
@@ -54,13 +145,13 @@ pub fn decimals_from_tick(tick: f64) -> usize {
 pub struct Ticker {
     pub symbol: String,
     pub last: f64,
-    /// Percent change over 24h (e.g. -1.85 means -1.85%).
+    /// Percent change over the session/day (e.g. -1.85 means -1.85%).
     pub change_pct: f64,
     pub high: f64,
     pub low: f64,
     /// Base asset volume.
     pub volume: f64,
-    /// Quote asset volume (USDT).
+    /// Quote asset volume.
     pub quote_volume: f64,
 }
 
@@ -123,174 +214,245 @@ pub fn load_cached_klines(symbol: &str, tf: Timeframe) -> Option<Vec<Candle>> {
     if candles.is_empty() { None } else { Some(candles) }
 }
 
-/// Curated catalogue of liquid Binance Spot USDT pairs. Kept offline so symbol
-/// search and the default watchlist work without hitting the network.
-pub fn catalog() -> Vec<SymbolInfo> {
-    // (symbol, base, display name, tick size)
-    const RAW: &[(&str, &str, &str, f64)] = &[
-        ("BTCUSDT", "BTC", "Bitcoin", 0.01),
-        ("ETHUSDT", "ETH", "Ethereum", 0.01),
-        ("SOLUSDT", "SOL", "Solana", 0.01),
-        ("BNBUSDT", "BNB", "BNB", 0.01),
-        ("XRPUSDT", "XRP", "XRP", 0.0001),
-        ("DOGEUSDT", "DOGE", "Dogecoin", 0.00001),
-        ("ADAUSDT", "ADA", "Cardano", 0.0001),
-        ("AVAXUSDT", "AVAX", "Avalanche", 0.01),
-        ("DOTUSDT", "DOT", "Polkadot", 0.001),
-        ("LINKUSDT", "LINK", "Chainlink", 0.001),
-        ("LTCUSDT", "LTC", "Litecoin", 0.01),
-        ("TRXUSDT", "TRX", "TRON", 0.00001),
-        ("ATOMUSDT", "ATOM", "Cosmos", 0.001),
-        ("UNIUSDT", "UNI", "Uniswap", 0.001),
-        ("NEARUSDT", "NEAR", "NEAR Protocol", 0.001),
-        ("APTUSDT", "APT", "Aptos", 0.001),
-        ("ARBUSDT", "ARB", "Arbitrum", 0.0001),
-        ("OPUSDT", "OP", "Optimism", 0.001),
-        ("SUIUSDT", "SUI", "Sui", 0.0001),
-        ("TONUSDT", "TON", "Toncoin", 0.001),
-        ("PEPEUSDT", "PEPE", "Pepe", 0.00000001),
-        ("SHIBUSDT", "SHIB", "Shiba Inu", 0.00000001),
-        ("FILUSDT", "FIL", "Filecoin", 0.001),
-        ("ICPUSDT", "ICP", "Internet Computer", 0.001),
-        ("INJUSDT", "INJ", "Injective", 0.001),
-        ("XLMUSDT", "XLM", "Stellar", 0.00001),
-        ("ETCUSDT", "ETC", "Ethereum Classic", 0.01),
-        ("BCHUSDT", "BCH", "Bitcoin Cash", 0.1),
-        ("HBARUSDT", "HBAR", "Hedera", 0.00001),
-        ("VETUSDT", "VET", "VeChain", 0.00001),
-        ("ALGOUSDT", "ALGO", "Algorand", 0.0001),
-        ("RENDERUSDT", "RENDER", "Render", 0.001),
-        ("AAVEUSDT", "AAVE", "Aave", 0.01),
-        ("MKRUSDT", "MKR", "Maker", 0.1),
-        ("EOSUSDT", "EOS", "EOS", 0.0001),
-        ("AXSUSDT", "AXS", "Axie Infinity", 0.001),
-        ("SANDUSDT", "SAND", "The Sandbox", 0.0001),
-        ("MANAUSDT", "MANA", "Decentraland", 0.0001),
-        ("GALAUSDT", "GALA", "Gala", 0.00001),
-        ("THETAUSDT", "THETA", "Theta Network", 0.0001),
-        ("RUNEUSDT", "RUNE", "THORChain", 0.001),
-        ("SEIUSDT", "SEI", "Sei", 0.0001),
-        ("TIAUSDT", "TIA", "Celestia", 0.001),
-        ("WIFUSDT", "WIF", "dogwifhat", 0.0001),
-        ("BONKUSDT", "BONK", "Bonk", 0.00000001),
-        ("WLDUSDT", "WLD", "Worldcoin", 0.001),
-        ("ENAUSDT", "ENA", "Ethena", 0.0001),
-        ("JUPUSDT", "JUP", "Jupiter", 0.0001),
-        ("ONDOUSDT", "ONDO", "Ondo", 0.0001),
-        ("FETUSDT", "FET", "Artificial Superintelligence Alliance", 0.0001),
-        ("POLUSDT", "POL", "Polygon", 0.0001),
-        ("STXUSDT", "STX", "Stacks", 0.0001),
-        ("IMXUSDT", "IMX", "Immutable", 0.0001),
-        ("LDOUSDT", "LDO", "Lido DAO", 0.001),
-        ("CRVUSDT", "CRV", "Curve DAO", 0.0001),
-        ("SNXUSDT", "SNX", "Synthetix", 0.001),
-        ("COMPUSDT", "COMP", "Compound", 0.01),
-        ("DYDXUSDT", "DYDX", "dYdX", 0.001),
-        ("GRTUSDT", "GRT", "The Graph", 0.0001),
-        ("EGLDUSDT", "EGLD", "MultiversX", 0.01),
-        ("FLOWUSDT", "FLOW", "Flow", 0.001),
-        ("CHZUSDT", "CHZ", "Chiliz", 0.00001),
-        ("APEUSDT", "APE", "ApeCoin", 0.001),
-        ("QNTUSDT", "QNT", "Quant", 0.1),
-        ("HYPEUSDT", "HYPE", "Hyperliquid", 0.001),
-        ("MATICUSDT", "MATIC", "Polygon", 0.0001),
-        ("NEOUSDT", "NEO", "Neo", 0.001),
-        ("IOTAUSDT", "IOTA", "IOTA", 0.0001),
-        ("DASHUSDT", "DASH", "Dash", 0.0001),
-        ("ZECUSDT", "ZEC", "Zcash", 0.0001),
-        ("XMRUSDT", "XMR", "Monero", 0.0001),
-        ("BSVUSDT", "BSV", "Bitcoin SV", 0.0001),
-        ("ZILUSDT", "ZIL", "Zilliqa", 0.00001),
-        ("ZRXUSDT", "ZRX", "0x", 0.0001),
-        ("BALUSDT", "BAL", "Balancer", 0.001),
-        ("UMAUSDT", "UMA", "UMA", 0.001),
-        ("YFIUSDT", "YFI", "Yearn Finance", 0.01),
-        ("SUSHIUSDT", "SUSHI", "SushiSwap", 0.001),
-        ("CTKUSDT", "CTK", "CertiK", 0.001),
-        ("OCEANUSDT", "OCEAN", "Ocean Protocol", 0.0001),
-        ("ALPHAUSDT", "ALPHA", "Alpha Venture DAO", 0.0001),
-        ("ENJUSDT", "ENJ", "Enjin Coin", 0.0001),
-        ("ILVUSDT", "ILV", "Illuvium", 0.01),
-        ("FLOKIUSDT", "FLOKI", "FLOKI", 0.00000001),
-        ("BRETTUSDT", "BRETT", "Brett", 0.00000001),
-        ("POPUSDT", "POP", "Popcat", 0.00000001),
-        ("MOGUSDT", "MOG", "MOG Coin", 0.00000001),
-        ("LRCUSDT", "LRC", "Loopring", 0.00001),
-        ("METISUSDT", "METIS", "Metis", 0.001),
-        ("BOBAUSDT", "BOBA", "Boba Network", 0.0001),
-        ("PAXGUSDT", "PAXG", "PAX Gold", 0.01),
-        ("TGBPUSDT", "TGBP", "Tokenized British Pound", 0.0001),
-        ("BRNUSDT", "BRN", "Brent Crude Oil", 0.01),
-        ("WTICOUSDT", "WTICO", "WTI Crude Oil", 0.01),
-    ];
-    RAW.iter()
-        .map(|(symbol, base, name, tick)| SymbolInfo {
-            symbol: (*symbol).to_string(),
-            base: (*base).to_string(),
-            quote: "USDT".to_string(),
-            display: (*name).to_string(),
-            description: format!("{} / TetherUS", name),
-            tick_size: *tick,
-            step_size: 0.00001,
-        })
-        .collect()
+static CATALOG: OnceLock<Vec<SymbolInfo>> = OnceLock::new();
+
+fn inner_catalog() -> &'static Vec<SymbolInfo> {
+    CATALOG.get_or_init(|| serde_json::from_str::<Vec<SymbolInfo>>(CATALOG_JSON).unwrap_or_default())
 }
 
-/// Default right-hand watchlist.
+/// Offline instrument catalogue: crypto (Binance Spot) + forex, indices,
+/// commodities and stocks (Biquote). Order: curated popular first per class.
+pub fn catalog() -> &'static [SymbolInfo] {
+    inner_catalog().as_slice()
+}
+
+/// Default watchlist, TradingView-style: a spread across stocks, indices,
+/// futures, forex and crypto.
 pub fn default_watchlist() -> Vec<SymbolInfo> {
-    let all = catalog();
-    ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT", "DOGEUSDT", "ADAUSDT", "AVAXUSDT"]
-        .iter()
-        .filter_map(|s| all.iter().find(|x| x.symbol == *s).cloned())
-        .collect()
+    [
+        "AAPL", "NVDA", "TSLA", "USTEC", "US500", "XAUUSD", "USOIL", "EURUSD", "GBPUSD", "USDJPY",
+        "BTCUSDT", "ETHUSDT",
+    ]
+    .iter()
+    .filter_map(|s| catalog().iter().find(|x| x.symbol == *s).cloned())
+    .collect()
 }
 
-/// Find a symbol's metadata. Falls back to a generic "BASE / USDT" entry for unknown
-/// but well-formed symbols (e.g. "PEPEUSDT" not in the curated list).
+/// Find a symbol's metadata. Falls back to a generic entry for unknown but
+/// well-formed symbols (e.g. a new Binance listing not yet in the catalogue).
 pub fn symbol_info(symbol: &str) -> SymbolInfo {
     let up = symbol.to_ascii_uppercase();
-    if let Some(s) = catalog().into_iter().find(|s| s.symbol == up) {
-        return s;
+    if let Some(s) = catalog().iter().find(|s| s.symbol == up) {
+        return s.clone();
     }
-    let base = up.strip_suffix("USDT").unwrap_or(&up).to_string();
+    if up.ends_with("USDT") || up.ends_with("USDC") {
+        let base = up.strip_suffix("USDT").unwrap_or(&up).to_string();
+        let quote = if up.ends_with("USDT") { "USDT" } else { "USDC" };
+        return SymbolInfo {
+            symbol: up.clone(),
+            ticker: up,
+            base: base.clone(),
+            quote: quote.to_string(),
+            display: base.clone(),
+            description: format!("{} / TetherUS", base),
+            tick_size: 0.01,
+            step_size: 0.00001,
+            provider: "binance".into(),
+            class: "crypto".into(),
+            exchange: "Binance".into(),
+        };
+    }
+    // Unknown non-crypto ticker: route to the broad-market provider.
+    let quote = if up.len() == 6 && up.chars().all(|c| c.is_ascii_alphabetic()) {
+        up[3..].to_string()
+    } else {
+        "USD".to_string()
+    };
+    let base = if up.len() == 6 && quote.len() == 3 { up[..3].to_string() } else { up.clone() };
     SymbolInfo {
         symbol: up.clone(),
+        ticker: up,
         base: base.clone(),
-        quote: "USDT".to_string(),
+        quote: quote.clone(),
         display: base.clone(),
-        description: format!("{} / TetherUS", base),
+        description: format!("{base} / {quote}"),
         tick_size: 0.01,
-        step_size: 0.00001,
+        step_size: 0.01,
+        provider: "biquote".into(),
+        class: "forex".into(),
+        exchange: "FX".into(),
     }
 }
 
-/// Search the catalogue by symbol, base asset or display name (case-insensitive).
+/// Search the catalogue by ticker, symbol, display name or description (case-insensitive).
 pub fn search_symbols(query: &str) -> Vec<SymbolInfo> {
     let q = query.trim().to_ascii_uppercase();
     let all = catalog();
     if q.is_empty() {
-        return all;
+        return all.to_vec();
     }
     let mut scored: Vec<(u8, SymbolInfo)> = Vec::new();
     for s in all {
         let sym_up = s.symbol.to_ascii_uppercase();
+        let tick_up = s.ticker().to_ascii_uppercase();
         let base_up = s.base.to_ascii_uppercase();
         let name_up = s.display.to_ascii_uppercase();
-        let score = if sym_up == q || base_up == q {
+        let desc_up = s.description.to_ascii_uppercase();
+        let score = if sym_up == q || tick_up == q || base_up == q {
             0
-        } else if sym_up.starts_with(&q) || base_up.starts_with(&q) {
+        } else if sym_up.starts_with(&q) || tick_up.starts_with(&q) || base_up.starts_with(&q) {
             1
-        } else if name_up.starts_with(&q) {
+        } else if name_up.starts_with(&q) || desc_up.starts_with(&q) {
             2
-        } else if sym_up.contains(&q) || name_up.contains(&q) {
+        } else if sym_up.contains(&q) || name_up.contains(&q) || desc_up.contains(&q) {
             3
         } else {
             continue;
         };
-        scored.push((score, s));
+        scored.push((score, s.clone()));
     }
-    scored.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.symbol.cmp(&b.1.symbol)));
+    scored.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| class_rank(&a.1.class).cmp(&class_rank(&b.1.class)))
+            .then_with(|| a.1.symbol.cmp(&b.1.symbol))
+    });
     scored.into_iter().map(|(_, s)| s).collect()
+}
+
+fn class_rank(c: &str) -> u8 {
+    match c {
+        "stocks" => 0,
+        "indices" => 1,
+        "commodities" => 2,
+        "forex" => 3,
+        "crypto" => 4,
+        _ => 5,
+    }
+}
+
+/// Rank used for section ordering in the watchlist and quick search.
+pub fn class_order(c: &str) -> u8 {
+    class_rank(c)
+}
+
+// ---------------------------------------------------------------------------
+// Provider routing
+// ---------------------------------------------------------------------------
+
+/// Fetch candles from the provider that serves `symbol`.
+pub fn fetch_klines(symbol: &str, tf: Timeframe, limit: usize) -> Result<Vec<Candle>, String> {
+    if symbol_info(symbol).is_crypto() {
+        binance::fetch_klines(symbol, tf, limit)
+    } else {
+        biquote::fetch_klines(symbol, tf, limit)
+    }
+}
+
+/// Fetch rolling tickers, routing each symbol to the right provider.
+pub fn fetch_tickers(symbols: &[String]) -> Result<Vec<Ticker>, String> {
+    if symbols.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (crypto, other): (Vec<String>, Vec<String>) =
+        symbols.iter().cloned().partition(|s| symbol_info(s).is_crypto());
+    let mut out: Vec<Ticker> = Vec::new();
+    let mut first_err: Option<String> = None;
+    if !crypto.is_empty() {
+        match binance::fetch_tickers(&crypto) {
+            Ok(v) => out.extend(v),
+            Err(e) => first_err = Some(e),
+        }
+    }
+    if !other.is_empty() {
+        match biquote::fetch_tickers(&other) {
+            Ok(v) => out.extend(v),
+            Err(e) => {
+                if first_err.is_none() {
+                    first_err = Some(e);
+                }
+            }
+        }
+    }
+    if out.is_empty() {
+        if let Some(e) = first_err {
+            return Err(e);
+        }
+    }
+    Ok(out)
+}
+
+/// Handle to one or more background market-data streams. Dropping it signals all
+/// workers to stop without blocking the UI thread.
+pub struct StreamHandle {
+    inner: Vec<binance::StreamHandle>,
+}
+
+impl StreamHandle {
+    pub fn stop(&mut self) {
+        for h in &mut self.inner {
+            h.stop();
+        }
+    }
+}
+
+impl Drop for StreamHandle {
+    fn drop(&mut self) {
+        for h in &mut self.inner {
+            h.signal_stop();
+        }
+    }
+}
+
+/// Spawn streaming for the active symbol plus watchlist quotes. Crypto symbols go
+/// through Binance's WebSocket; everything else uses the Biquote polling stream.
+pub fn spawn_stream(
+    symbol: String,
+    tf: Timeframe,
+    watch: Vec<String>,
+    tx: Sender<StreamEvent>,
+) -> StreamHandle {
+    let active_info = symbol_info(&symbol);
+    let mut handles: Vec<binance::StreamHandle> = Vec::new();
+    let crypto_watch: Vec<String> = watch.iter().filter(|s| symbol_info(s).is_crypto()).cloned().collect();
+    let bq_watch: Vec<String> = watch.iter().filter(|s| !symbol_info(s).is_crypto()).cloned().collect();
+
+    if active_info.is_crypto() {
+        let mut w = crypto_watch.clone();
+        w.retain(|s| !s.eq_ignore_ascii_case(&symbol));
+        handles.push(binance::spawn_stream(symbol.clone(), tf, w, tx.clone()));
+        if !bq_watch.is_empty() {
+            handles.push(biquote::spawn_stream(None, bq_watch, tx.clone()));
+        }
+    } else {
+        let mut all_bq = bq_watch.clone();
+        if !all_bq.iter().any(|s| s.eq_ignore_ascii_case(&symbol)) {
+            all_bq.insert(0, symbol.clone());
+        }
+        handles.push(biquote::spawn_stream(Some((symbol.clone(), tf)), all_bq, tx.clone()));
+        // Still stream crypto watchlist quotes over the Binance WebSocket.
+        if let Some(first) = crypto_watch.first() {
+            let mut w = crypto_watch.clone();
+            w.retain(|s| s != first);
+            handles.push(binance::spawn_stream(first.clone(), tf, w, tx.clone()));
+        }
+    }
+    StreamHandle { inner: handles }
+}
+
+/// Formats a symbol's display name for the chart legend, e.g. "Bitcoin / TetherUS".
+pub fn legend_subtitle(symbol: &str) -> String {
+    symbol_info(symbol).description
+}
+
+/// All distinct asset classes present in the catalogue, in display order.
+pub fn asset_classes() -> Vec<(&'static str, &'static str)> {
+    vec![
+        ("stocks", "Stocks"),
+        ("indices", "Indices"),
+        ("commodities", "Futures"),
+        ("forex", "Forex"),
+        ("crypto", "Crypto"),
+    ]
 }
 
 #[cfg(test)]
@@ -308,10 +470,39 @@ mod tests {
     }
 
     #[test]
+    fn catalog_covers_forex_nasdaq_and_indices() {
+        let all = catalog();
+        for s in ["EURUSD", "GBPUSD", "USDJPY", "AAPL", "NVDA", "MSFT", "TSLA", "USTEC", "US500", "XAUUSD", "USOIL", "BTCUSDT"] {
+            let info = all.iter().find(|x| x.symbol == s).unwrap_or_else(|| panic!("missing {s}"));
+            assert!(!info.ticker().is_empty());
+        }
+        let n_forex = all.iter().filter(|s| s.class == "forex").count();
+        assert!(n_forex > 100, "forex count {n_forex}");
+        let n_stocks = all.iter().filter(|s| s.class == "stocks").count();
+        assert!(n_stocks > 200, "stock count {n_stocks}");
+    }
+
+    #[test]
+    fn routing_picks_provider_by_class() {
+        assert!(symbol_info("BTCUSDT").is_crypto());
+        assert!(symbol_info("ETHUSDT").is_crypto());
+        assert!(!symbol_info("EURUSD").is_crypto());
+        assert!(!symbol_info("AAPL").is_crypto());
+        assert_eq!(symbol_info("EURUSD").provider, "biquote");
+        assert_eq!(symbol_info("USTEC").class, "indices");
+        assert_eq!(symbol_info("nvda").symbol, "NVDA");
+        assert_eq!(symbol_info("NVDA").ticker(), "NVDA");
+    }
+
+    #[test]
     fn search_ranks_exact_first() {
         let r = search_symbols("btc");
         assert_eq!(r.first().map(|s| s.symbol.as_str()), Some("BTCUSDT"));
-        assert!(!search_symbols("zzzznot").len() > 0);
+        let r = search_symbols("eurusd");
+        assert_eq!(r.first().map(|s| s.symbol.as_str()), Some("EURUSD"));
+        let r = search_symbols("apple");
+        assert_eq!(r.first().map(|s| s.symbol.as_str()), Some("AAPL"));
+        assert!(search_symbols("zzzznot").is_empty());
     }
 
     #[test]
@@ -326,5 +517,18 @@ mod tests {
         let s = symbol_info("foousdt");
         assert_eq!(s.symbol, "FOOUSDT");
         assert_eq!(s.base, "FOO");
+        let fx = symbol_info("zzzeur");
+        assert_eq!(fx.provider, "biquote");
+        assert_eq!(fx.base, "ZZZ");
+        assert_eq!(fx.quote, "EUR");
+    }
+
+    #[test]
+    fn default_watchlist_spans_asset_classes() {
+        let wl = default_watchlist();
+        assert!(wl.iter().any(|s| s.class == "forex"));
+        assert!(wl.iter().any(|s| s.class == "stocks"));
+        assert!(wl.iter().any(|s| s.class == "indices"));
+        assert!(wl.iter().any(|s| s.class == "crypto"));
     }
 }

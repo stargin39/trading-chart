@@ -363,6 +363,16 @@ impl PaperAccount {
     pub fn realized_pnl(&self) -> f64 {
         self.balance - self.initial_balance
     }
+
+    /// Capital locked as margin by open positions, valued at their entry price.
+    pub fn margin_used(&self) -> f64 {
+        self.positions.iter().map(|p| (p.entry * p.qty).abs()).sum()
+    }
+
+    /// Buying power still available for new orders (equity minus used margin).
+    pub fn available_funds(&self, prices: &HashMap<String, f64>) -> f64 {
+        self.equity(prices) - self.margin_used()
+    }
 }
 
 #[cfg(test)]

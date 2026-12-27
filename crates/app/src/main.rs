@@ -1,9 +1,9 @@
 //! RustChart — a free, native trading chart desktop app (clean-room implementation).
 
+mod backdrop;
 mod chart;
 mod chart_drawings;
 mod chart_geo;
-mod chart_header;
 mod chart_input;
 mod chart_paint;
 mod chart_series;
@@ -19,7 +19,7 @@ mod widgets;
 
 use eframe::egui;
 use egui::{Color32, Event, Frame, Key, UserData, ViewportCommand};
-use rchart_core::{fmt_utc_datetime, Timeframe};
+use rchart_core::fmt_utc_datetime;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -28,11 +28,6 @@ use std::time::Duration;
 pub enum ChartZone {
     IndSettings(usize),
     IndRemove(usize),
-    HeaderTf(Timeframe),
-    HeaderChartType,
-    HeaderIndicators,
-    HeaderVolume,
-    HeaderFullscreen,
 }
 
 struct RustChartApp {
@@ -133,6 +128,7 @@ impl eframe::App for RustChartApp {
                 app.dialog = dialogs::Dialog::Search;
                 app.search_autofocus = true;
                 app.search_query.clear();
+                app.search_class = "all".to_string();
             }
         }
 

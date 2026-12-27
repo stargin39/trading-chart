@@ -4,8 +4,8 @@ use crate::chart_geo::{dashed_line, extend_line, point_seg_dist, tag, ts_to_inde
 use crate::theme::{font, parse_color, with_alpha, Theme};
 use egui::{pos2, vec2, Align2, Color32, CornerRadius, Painter, Pos2, Rect, Shape, Stroke, StrokeKind};
 use rchart_core::{
-    fib_label, fib_price, fmt_pct, fmt_price, fmt_signed, measure_info, position_risk_reward,
-    Candle, Drawing, DrawingKind, Timeframe, FIB_LEVELS,
+    fib_extension_price, fib_label, fib_price, fmt_pct, fmt_price, fmt_signed, measure_info,
+    position_risk_reward, gann_price, Candle, Drawing, DrawingKind, Timeframe, GANN_RATIOS, FIB_EXT_LEVELS, FIB_LEVELS,
 };
 
 pub fn screen_pts(geom: &Geom, data: &[Candle], tf: Timeframe, d: &Drawing) -> Vec<Pos2> {
@@ -77,12 +77,54 @@ pub fn draw_drawing(
                 tag(&p, pos2(plot.right() - 6.0, y - 12.0), Align2::RIGHT_CENTER, &txt, 10.5, true, th.p.chart_bg, color, vec2(5.0, 2.0));
             }
         }
+        DrawingKind::HorizontalRay => {
+            let y = sp[0].y;
+            let x0 = sp[0].x.max(plot.left() - 2.0);
+            p.line_segment([pos2(x0, y), pos2(plot.right() + 2.0, y)], stroke);
+            if y >= plot.top() && y <= plot.bottom() && sp[0].x >= plot.left() - 2.0 && sp[0].x <= plot.right() {
+                p.circle_filled(pos2(sp[0].x, y), 3.6, color);
+                let txt = fmt_price(d.points[0].price, dec);
+                tag(&p, pos2(plot.right() - 6.0, y - 12.0), Align2::RIGHT_CENTER, &txt, 10.5, true, th.p.chart_bg, color, vec2(5.0, 2.0));
+            }
+        }
         DrawingKind::VerticalLine => {
             let x = sp[0].x;
             p.line_segment([pos2(x, plot.top()), pos2(x, plot.bottom())], stroke);
             if x >= plot.left() && x <= plot.right() {
                 let txt = rchart_core::fmt_utc_datetime(d.points[0].ts as i64);
                 tag(&p, pos2(x + 5.0, plot.top() + 12.0), Align2::LEFT_CENTER, &txt, 10.0, false, th.p.text, th.p.tooltip_bg, vec2(5.0, 2.0));
+            }
+        }
+        DrawingKind::Triangle => {
+            if sp.len() >= 3 {
+                p.add(Shape::convex_polygon(vec![sp[0], sp[1], sp[2]], fill, Stroke::NONE));
+                p.add(Shape::closed_line(vec![sp[0], sp[1], sp[2]], stroke));
+            }
+        }
+        DrawingKind::FibExtension => {
+            if sp.len() >= 3 {
+                let (p0, p1, p2) = (d.points[0], d.points[1], d.points[2]);
+                let l = sp[0].x.min(sp[1].x).min(sp[2].x);
+                let r = sp[0].x.max(sp[1].x).max(sp[2].x);
+                let ys: Vec<(f64, f32)> = FIB_EXT_LEVELS
+                    .iter()
+                    .map(|lv| (*lv, geom.y(fib_extension_price(p0.price, p1.price, p2.price, *lv))))
+                    .collect();
+                for win in ys.windows(2) {
+                    p.rect_filled(
+                        Rect::from_min_max(pos2(l, win[0].1.min(win[1].1)), pos2(r, win[0].1.max(win[1].1))),
+                        CornerRadius::same(0),
+                        with_alpha(color, 0.05),
+                    );
+                }
+                // projection legs p0 -> p1 -> p2
+                p.line_segment([sp[0], sp[1]], Stroke::new(1.0, with_alpha(color, 0.6)));
+                p.line_segment([sp[1], sp[2]], Stroke::new(1.0, with_alpha(color, 0.6)));
+                for (lv, y) in &ys {
+                    p.line_segment([pos2(l, *y), pos2(r, *y)], Stroke::new(1.0, color));
+                    let txt = format!("{}  {}", fib_label(*lv), fmt_price(fib_extension_price(p0.price, p1.price, p2.price, *lv), dec));
+                    p.text(pos2(l + 4.0, y - 2.0), Align2::LEFT_BOTTOM, txt, font(10.5, false), color);
+                }
             }
         }
         DrawingKind::ParallelChannel => {
@@ -109,6 +151,59 @@ pub fn draw_drawing(
                     p.line_segment([u0, u1], stroke);
                     p.line_segment([l0, l1], stroke);
                 }
+            }
+        }
+        DrawingKind::FibChannel => {
+            if sp.len() >= 2 {
+                let (p0, p1) = (d.points[0], d.points[1]);
+                let (x0, x1) = (sp[0].x, sp[1].x);
+                let dx = p1.price - p0.price;
+                let (l, r) = (x0.min(x1), x0.max(x1));
+                // filled band between the 0 and 1 retracement lines
+                let y0a = geom.y(p0.price);
+                let y1a = geom.y(p1.price);
+                let y0b = geom.y(p0.price + dx);
+                let y1b = geom.y(p1.price + dx);
+                p.rect_filled(
+                    Rect::from_min_max(pos2(l, y0a.min(y0b)), pos2(r, y1a.max(y1b))),
+                    CornerRadius::same(0),
+                    fill,
+                );
+                // parallel retracement lines offset from the p0->p1 baseline
+                for lvl in FIB_LEVELS {
+                    let off = dx * lvl;
+                    let ya = geom.y(p0.price + off);
+                    let yb = geom.y(p1.price + off);
+                    p.line_segment([pos2(l, ya), pos2(r, yb)], Stroke::new(1.0, color));
+                    let price = p0.price + off;
+                    let txt = format!("{}  {}", fib_label(lvl), fmt_price(price, dec));
+                    p.text(pos2(l + 4.0, ya.min(yb) - 2.0), Align2::LEFT_BOTTOM, txt, font(10.5, false), color);
+                }
+                // baseline
+                p.line_segment([sp[0], sp[1]], Stroke::new(w * 0.9, color));
+            }
+        }
+        DrawingKind::GannFan => {
+            if sp.len() >= 2 {
+                let (p0, p1) = (d.points[0], d.points[1]);
+                let origin = sp[0];
+                let end_x = sp[1].x + (sp[1].x - sp[0].x) * 0.5;
+                for (i, &ratio) in GANN_RATIOS.iter().enumerate() {
+                    let price = gann_price(p0.price, p1.price, ratio);
+                    let y = geom.y(price);
+                    let is_main = i == 0;
+                    p.line_segment(
+                        [origin, pos2(end_x, y)],
+                        Stroke::new(if is_main { w * 0.9 } else { 1.0 }, if is_main { color } else { with_alpha(color, 0.75) }),
+                    );
+                    if is_main {
+                        let txt = format!("1x1  {}", fmt_price(price, dec));
+                        p.text(pos2(origin.x + 5.0, y - 2.0), Align2::LEFT_BOTTOM, txt, font(10.0, true), color);
+                    }
+                }
+                p.circle_filled(origin, 3.2, color);
+                let txt = format!("{}\n1x1", fmt_price(p0.price, dec));
+                p.text(pos2(origin.x + 6.0, origin.y - 4.0), Align2::LEFT_TOP, txt, font(10.0, false), color);
             }
         }
         DrawingKind::Rectangle => {
@@ -280,7 +375,39 @@ pub fn hit_drawing(
                 }
             }
             DrawingKind::HorizontalLine => (p.y - sp[0].y).abs() <= 6.0 && plot.x_range().contains(p.x),
+            DrawingKind::HorizontalRay => (p.y - sp[0].y).abs() <= 6.0 && p.x >= sp[0].x - 4.0 && p.x <= plot.right() + 2.0,
             DrawingKind::VerticalLine => (p.x - sp[0].x).abs() <= 6.0 && plot.y_range().contains(p.y),
+            DrawingKind::Triangle => {
+                if sp.len() >= 3 {
+                    let (a, b, c) = (sp[0], sp[1], sp[2]);
+                    let edge = point_seg_dist(p, a, b) <= 7.0 || point_seg_dist(p, b, c) <= 7.0 || point_seg_dist(p, c, a) <= 7.0;
+                    let s1 = (p.x - b.x) * (a.y - b.y) - (a.x - b.x) * (p.y - b.y);
+                    let s2 = (p.x - c.x) * (b.y - c.y) - (b.x - c.x) * (p.y - c.y);
+                    let s3 = (p.x - a.x) * (c.y - a.y) - (c.x - a.x) * (p.y - a.y);
+                    let inside = (s1 >= 0.0 && s2 >= 0.0 && s3 >= 0.0) || (s1 <= 0.0 && s2 <= 0.0 && s3 <= 0.0);
+                    edge || inside
+                } else {
+                    false
+                }
+            }
+            DrawingKind::FibExtension => {
+                if sp.len() >= 3 {
+                    let (p0, p1, p2) = (d.points[0], d.points[1], d.points[2]);
+                    let xs = [sp[0].x, sp[1].x, sp[2].x];
+                    let l = xs.iter().cloned().fold(f32::INFINITY, f32::min);
+                    let r = xs.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+                    let mut top = f32::INFINITY;
+                    let mut bot = f32::NEG_INFINITY;
+                    for lv in FIB_EXT_LEVELS {
+                        let y = geom.y(fib_extension_price(p0.price, p1.price, p2.price, lv));
+                        top = top.min(y);
+                        bot = bot.max(y);
+                    }
+                    Rect::from_min_max(pos2(l, top), pos2(r, bot)).expand(6.0).contains(p)
+                } else {
+                    false
+                }
+            }
             DrawingKind::ParallelChannel => {
                 if sp.len() >= 3 {
                     let dy = geom.y(d.points[2].price) - geom.y(d.points[0].price);
@@ -314,6 +441,19 @@ pub fn hit_drawing(
             }
             DrawingKind::FibRetracement => {
                 sp.len() >= 2 && Rect::from_two_pos(sp[0], sp[1]).expand(6.0).contains(p)
+            }
+            DrawingKind::FibChannel | DrawingKind::GannFan => {
+                if sp.len() >= 2 {
+                    let (l, r) = (sp[0].x.min(sp[1].x), sp[0].x.max(sp[1].x));
+                    let (t, b) = (sp[0].y.min(sp[1].y), sp[0].y.max(sp[1].y));
+                    let near_anchor = sp.iter().any(|q| (*q - p).length() <= 9.0);
+                    // GannFan rays extend rightward past p1; include that extent.
+                    let extend = if d.kind == DrawingKind::GannFan { (r - l) * 0.6 } else { 0.0 };
+                    (near_anchor
+                        || (p.x >= l - 6.0 && p.x <= r + extend + 6.0 && p.y >= t - 6.0 && p.y <= b + 6.0))
+                } else {
+                    false
+                }
             }
             DrawingKind::TextNote => {
                 let w = (d.text.chars().count().max(4) as f32) * 7.6 + 10.0;

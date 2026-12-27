@@ -1,4 +1,5 @@
-//! Drawing tools available in the left toolbar.
+//! Drawing tools available in the left toolbar, grouped TradingView-style:
+//! each bar button is a tool section whose extra tools open in a flyout.
 
 use crate::icons::Icon;
 use rchart_core::DrawingKind;
@@ -10,12 +11,17 @@ pub enum Tool {
     Ray,
     ExtendedLine,
     HorizontalLine,
+    HorizontalRay,
     VerticalLine,
     ParallelChannel,
     Pitchfork,
     Rectangle,
     Ellipse,
+    Triangle,
     FibRetracement,
+    FibExtension,
+    FibChannel,
+    GannFan,
     TextNote,
     Arrow,
     Measure,
@@ -24,26 +30,115 @@ pub enum Tool {
     Brush,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum ToolGroup {
+    Cursor,
+    TrendLine,
+    Channel,
+    Fib,
+    Pattern,
+    Brush,
+    Text,
+    Arrow,
+    Position,
+}
+
+impl ToolGroup {
+    pub const ALL: [ToolGroup; 9] = [
+        ToolGroup::Cursor,
+        ToolGroup::TrendLine,
+        ToolGroup::Channel,
+        ToolGroup::Fib,
+        ToolGroup::Pattern,
+        ToolGroup::Brush,
+        ToolGroup::Text,
+        ToolGroup::Arrow,
+        ToolGroup::Position,
+    ];
+
+    pub fn index(self) -> usize {
+        Self::ALL.iter().position(|g| *g == self).unwrap_or(0)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ToolGroup::Cursor => "Cursor",
+            ToolGroup::TrendLine => "Trend Line Tools",
+            ToolGroup::Channel => "Channels & Pitchforks",
+            ToolGroup::Fib => "Fibonacci",
+            ToolGroup::Pattern => "Patterns",
+            ToolGroup::Brush => "Brush",
+            ToolGroup::Text => "Text",
+            ToolGroup::Arrow => "Arrows",
+            ToolGroup::Position => "Positions & Measure",
+        }
+    }
+
+    pub fn tools(self) -> &'static [Tool] {
+        match self {
+            ToolGroup::Cursor => &[Tool::Cursor],
+            ToolGroup::TrendLine => &[
+                Tool::TrendLine,
+                Tool::Ray,
+                Tool::ExtendedLine,
+                Tool::HorizontalLine,
+                Tool::HorizontalRay,
+                Tool::VerticalLine,
+            ],
+            ToolGroup::Channel => &[Tool::ParallelChannel, Tool::Pitchfork, Tool::GannFan],
+            ToolGroup::Fib => &[Tool::FibRetracement, Tool::FibExtension, Tool::FibChannel],
+            ToolGroup::Pattern => &[Tool::Rectangle, Tool::Ellipse, Tool::Triangle],
+            ToolGroup::Brush => &[Tool::Brush],
+            ToolGroup::Text => &[Tool::TextNote],
+            ToolGroup::Arrow => &[Tool::Arrow],
+            ToolGroup::Position => &[Tool::LongPosition, Tool::ShortPosition, Tool::Measure],
+        }
+    }
+
+    pub fn default_tool(self) -> Tool {
+        self.tools()[0]
+    }
+
+    pub fn of(tool: Tool) -> ToolGroup {
+        match tool {
+            Tool::Cursor => ToolGroup::Cursor,
+            Tool::TrendLine | Tool::Ray | Tool::ExtendedLine | Tool::HorizontalLine | Tool::HorizontalRay | Tool::VerticalLine => ToolGroup::TrendLine,
+            Tool::ParallelChannel | Tool::Pitchfork | Tool::GannFan => ToolGroup::Channel,
+            Tool::FibRetracement | Tool::FibExtension | Tool::FibChannel => ToolGroup::Fib,
+            Tool::Rectangle | Tool::Ellipse | Tool::Triangle => ToolGroup::Pattern,
+            Tool::Brush => ToolGroup::Brush,
+            Tool::TextNote => ToolGroup::Text,
+            Tool::Arrow => ToolGroup::Arrow,
+            Tool::LongPosition | Tool::ShortPosition | Tool::Measure => ToolGroup::Position,
+        }
+    }
+}
+
 impl Tool {
-    /// Tools shown in the left toolbar, in order.
-    pub const BAR: [Tool; 17] = [
+    /// All selectable tools in flyout order.
+    pub const ALL: [Tool; 22] = [
         Tool::Cursor,
         Tool::TrendLine,
         Tool::Ray,
         Tool::ExtendedLine,
         Tool::HorizontalLine,
+        Tool::HorizontalRay,
         Tool::VerticalLine,
         Tool::ParallelChannel,
         Tool::Pitchfork,
+        Tool::GannFan,
+        Tool::FibRetracement,
+        Tool::FibExtension,
+        Tool::FibChannel,
         Tool::Rectangle,
         Tool::Ellipse,
-        Tool::FibRetracement,
+        Tool::Triangle,
+        Tool::Brush,
         Tool::TextNote,
         Tool::Arrow,
-        Tool::Measure,
         Tool::LongPosition,
         Tool::ShortPosition,
-        Tool::Brush,
+        Tool::Measure,
     ];
 
     pub fn drawing_kind(self) -> Option<DrawingKind> {
@@ -53,12 +148,17 @@ impl Tool {
             Tool::Ray => Some(DrawingKind::Ray),
             Tool::ExtendedLine => Some(DrawingKind::ExtendedLine),
             Tool::HorizontalLine => Some(DrawingKind::HorizontalLine),
+            Tool::HorizontalRay => Some(DrawingKind::HorizontalRay),
             Tool::VerticalLine => Some(DrawingKind::VerticalLine),
             Tool::ParallelChannel => Some(DrawingKind::ParallelChannel),
             Tool::Pitchfork => Some(DrawingKind::Pitchfork),
             Tool::Rectangle => Some(DrawingKind::Rectangle),
             Tool::Ellipse => Some(DrawingKind::Ellipse),
+            Tool::Triangle => Some(DrawingKind::Triangle),
             Tool::FibRetracement => Some(DrawingKind::FibRetracement),
+            Tool::FibExtension => Some(DrawingKind::FibExtension),
+            Tool::FibChannel => Some(DrawingKind::FibChannel),
+            Tool::GannFan => Some(DrawingKind::GannFan),
             Tool::TextNote => Some(DrawingKind::TextNote),
             Tool::Arrow => Some(DrawingKind::Arrow),
             Tool::Measure => Some(DrawingKind::Measure),
@@ -75,12 +175,17 @@ impl Tool {
             Tool::Ray => Icon::Ray,
             Tool::ExtendedLine => Icon::ExtendedLine,
             Tool::HorizontalLine => Icon::HorizontalLine,
+            Tool::HorizontalRay => Icon::HorizontalRay,
             Tool::VerticalLine => Icon::VerticalLine,
             Tool::ParallelChannel => Icon::Channel,
             Tool::Pitchfork => Icon::Pitchfork,
             Tool::Rectangle => Icon::Rectangle,
             Tool::Ellipse => Icon::Ellipse,
+            Tool::Triangle => Icon::Triangle,
             Tool::FibRetracement => Icon::Fib,
+            Tool::FibExtension => Icon::FibExtension,
+            Tool::FibChannel => Icon::FibChannel,
+            Tool::GannFan => Icon::GannFan,
             Tool::TextNote => Icon::Text,
             Tool::Arrow => Icon::Arrow,
             Tool::Measure => Icon::Measure,
@@ -93,21 +198,26 @@ impl Tool {
     pub fn tooltip(self) -> &'static str {
         match self {
             Tool::Cursor => "Crosshair / cursor (Esc)",
-            Tool::TrendLine => "Trend line",
+            Tool::TrendLine => "Trend Line",
             Tool::Ray => "Ray",
-            Tool::ExtendedLine => "Extended line",
-            Tool::HorizontalLine => "Horizontal line",
-            Tool::VerticalLine => "Vertical line",
-            Tool::ParallelChannel => "Parallel channel (3 points)",
+            Tool::ExtendedLine => "Extended Line",
+            Tool::HorizontalLine => "Horizontal Line",
+            Tool::HorizontalRay => "Horizontal Ray",
+            Tool::VerticalLine => "Vertical Line",
+            Tool::ParallelChannel => "Parallel Channel (3 points)",
             Tool::Pitchfork => "Andrews Pitchfork (3 points)",
             Tool::Rectangle => "Rectangle",
             Tool::Ellipse => "Ellipse",
-            Tool::FibRetracement => "Fib retracement",
-            Tool::TextNote => "Text note",
+            Tool::Triangle => "Triangle pattern (3 points)",
+            Tool::FibRetracement => "Fib Retracement",
+            Tool::FibExtension => "Fib Extension (3 points)",
+            Tool::FibChannel => "Fib Channel (2 points)",
+            Tool::GannFan => "Gann Fan (origin + length)",
+            Tool::TextNote => "Text Note",
             Tool::Arrow => "Arrow",
             Tool::Measure => "Measure (price & percent change)",
-            Tool::LongPosition => "Long position (entry, stop)",
-            Tool::ShortPosition => "Short position (entry, stop)",
+            Tool::LongPosition => "Long Position (entry, stop)",
+            Tool::ShortPosition => "Short Position (entry, stop)",
             Tool::Brush => "Brush (freehand)",
         }
     }

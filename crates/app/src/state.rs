@@ -2,15 +2,15 @@
 
 use crate::dialogs::Dialog;
 use crate::theme::{Theme, ThemeMode};
-use crate::tools::Tool;
+use crate::tools::{Tool, ToolGroup};
 use rchart_core::{
-    evaluate_alerts, fmt_price_auto, merge_live_candle, Alert, AlertCondition, Candle, ChartPoint,
+    evaluate_alerts, fmt_price, fmt_price_auto, merge_live_candle, Alert, AlertCondition, Candle, ChartPoint,
     Drawing, DrawingKind, DrawingStore, Fill, IndicatorDef, OrderType, PaperAccount, PendingOrder,
     Plot, Position, Side, Timeframe, Ts,
 };
 use rchart_data::{
     config_dir, default_watchlist, fetch_klines, fetch_tickers, load_cached_klines, save_cached_klines,
-    spawn_stream, StreamEvent, StreamHandle, Ticker,
+    spawn_stream, symbol_info, StreamEvent, StreamHandle, Ticker,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -226,7 +226,11 @@ pub struct PersistedLayout {
     pub chart_type: ChartType,
     pub watchlist: Vec<String>,
     pub indicators: Vec<PersistedIndicator>,
+    /// Drawings of the active symbol (kept for backwards compatibility).
     pub drawings: Vec<Drawing>,
+    /// Auto-saved drawings per symbol.
+    #[serde(default)]
+    pub drawings_by_symbol: HashMap<String, DrawingStore>,
     pub alerts: Vec<Alert>,
     pub paper: Option<PaperAccount>,
     pub right_tab: RightTab,
@@ -243,7 +247,7 @@ pub struct PersistedLayout {
 impl Default for PersistedLayout {
     fn default() -> Self {
         Self {
-            version: 1,
+            version: 3,
             theme: ThemeMode::Dark,
             symbol: "BTCUSDT".to_string(),
             timeframe: Timeframe::H1,
@@ -256,6 +260,7 @@ impl Default for PersistedLayout {
                 visible: true,
             }],
             drawings: Vec::new(),
+            drawings_by_symbol: HashMap::new(),
             alerts: Vec::new(),
             paper: None,
             right_tab: RightTab::Details,
@@ -274,6 +279,7 @@ impl Default for PersistedLayout {
 pub struct App {
     // theme & chrome
     pub th: Theme,
+    pub backdrop: crate::backdrop::Backdrop,
     pub right_tab: RightTab,
     pub right_open: bool,
     pub dialog: Dialog,
@@ -316,7 +322,13 @@ pub struct App {
     pub sub_pane_drag: Option<(usize, f32, Vec<f32>)>,
     // drawings / tools
     pub tool: Tool,
+    /// Open tool-section flyout: (group, top-left anchor position).
+    pub tool_flyout: Option<(ToolGroup, egui::Pos2)>,
+    /// Last tool used inside each toolbar section (shown as the section icon).
+    pub group_last: [Tool; ToolGroup::ALL.len()],
     pub drawings: DrawingStore,
+    /// Saved drawing books for other symbols (active symbol lives in `drawings`).
+    pub drawing_books: HashMap<String, DrawingStore>,
     pub undo: Vec<Vec<Drawing>>,
     pub redo: Vec<Vec<Drawing>>,
     pub selected: Option<u64>,
@@ -350,8 +362,14 @@ pub struct App {
     pub paper_sl: String,
     pub paper_tp: String,
     pub paper_msg: Option<(String, bool)>,
+    /// Starting-balance input for the paper account reset/budget control.
+    pub paper_balance_input: String,
+    /// Two-step confirmation for resetting a non-empty paper account.
+    pub paper_confirm_reset: bool,
     // dialog form state
     pub search_query: String,
+    /// Asset-class filter in the quick-search dialog ("all", "stocks", "forex", …).
+    pub search_class: String,
     pub search_autofocus: bool,
     pub ind_query: String,
     pub alert_condition: AlertCondition,
@@ -380,6 +398,7 @@ impl App {
         let def = PersistedLayout::default();
         let mut app = Self {
             th: Theme::from_mode(def.theme),
+            backdrop: crate::backdrop::Backdrop::new(),
             right_tab: def.right_tab,
             right_open: def.right_open,
             dialog: Dialog::None,
@@ -415,7 +434,10 @@ impl App {
             frozen_range: None,
             sub_pane_drag: None,
             tool: Tool::Cursor,
+            tool_flyout: None,
+            group_last: ToolGroup::ALL.map(|g| g.default_tool()),
             drawings: DrawingStore::default(),
+            drawing_books: HashMap::new(),
             undo: Vec::new(),
             redo: Vec::new(),
             selected: None,
@@ -442,7 +464,10 @@ impl App {
             paper_sl: String::new(),
             paper_tp: String::new(),
             paper_msg: None,
+            paper_balance_input: fmt_balance_input(DEFAULT_BALANCE),
+            paper_confirm_reset: false,
             search_query: String::new(),
+            search_class: "all".to_string(),
             search_autofocus: false,
             ind_query: String::new(),
             alert_condition: AlertCondition::Crossing,
@@ -463,7 +488,6 @@ impl App {
         app.load_persisted();
         app.th.apply(&cc.egui_ctx);
         app.initial_load();
-        app.spawn_watch_spark();
         app
     }
 
@@ -483,12 +507,24 @@ impl App {
         let path = config_dir().join("layout.json");
         let Ok(s) = std::fs::read_to_string(&path) else { return };
         let Ok(l) = serde_json::from_str::<PersistedLayout>(&s) else { return };
-        self.th = Theme::from_mode(l.theme);
+        // Layout v1 shipped with a light theme and a crypto-only watchlist. Migrate to
+        // the dark terminal default and pull in the broad-market symbols so forex,
+        // indices and Nasdaq names are visible right away.
+        let legacy = l.version < 2;
+        self.th = Theme::from_mode(if legacy { ThemeMode::Dark } else { l.theme });
         self.symbol = if l.symbol.is_empty() { "BTCUSDT".into() } else { l.symbol };
         self.timeframe = l.timeframe;
         self.chart_type = l.chart_type;
         if !l.watchlist.is_empty() {
             self.watchlist = l.watchlist;
+        }
+        if legacy {
+            for d in default_watchlist() {
+                if !self.watchlist.contains(&d.symbol) {
+                    self.watchlist.push(d.symbol);
+                }
+            }
+            self.mark_dirty();
         }
         self.indicators = l
             .indicators
@@ -505,13 +541,31 @@ impl App {
                 Some(inst)
             })
             .collect();
-        self.drawings.restore(l.drawings);
-        let max_id = self.drawings.drawings.iter().map(|d| d.id).max().unwrap_or(0);
-        self.drawings.next_id = max_id;
+        // Per-symbol drawing books (v3). Older layouts stored a single global
+        // drawing list that belonged to the saved symbol — migrate it there.
+        let mut books = l.drawings_by_symbol;
+        if books.is_empty() && !l.drawings.is_empty() {
+            let mut ds = DrawingStore::default();
+            ds.restore(l.drawings);
+            books.insert(self.symbol.clone(), ds);
+        }
+        self.drawings = books.remove(&self.symbol).unwrap_or_default();
+        self.drawings.next_id = self
+            .drawings
+            .drawings
+            .iter()
+            .map(|d| d.id)
+            .max()
+            .map(|m| m + 1)
+            .unwrap_or(1);
+        self.drawing_books = books;
+        self.undo.clear();
+        self.redo.clear();
         self.alerts = l.alerts;
         if let Some(p) = l.paper {
             self.paper = p;
         }
+        self.paper_balance_input = fmt_balance_input(self.paper.initial_balance);
         self.right_tab = l.right_tab;
         self.right_open = l.right_open;
         self.magnet = l.magnet;
@@ -529,8 +583,15 @@ impl App {
     }
 
     pub fn persist(&mut self) {
+        // Auto-save drawings: keep every symbol's book plus the active one.
+        let active_snapshot = self.drawings.snapshot();
+        let mut books = self.drawing_books.clone();
+        books.insert(
+            self.symbol.clone(),
+            DrawingStore { drawings: active_snapshot.clone(), next_id: self.drawings.next_id },
+        );
         let layout = PersistedLayout {
-            version: 1,
+            version: 3,
             theme: self.th.mode,
             symbol: self.symbol.clone(),
             timeframe: self.timeframe,
@@ -546,7 +607,8 @@ impl App {
                     visible: i.visible,
                 })
                 .collect(),
-            drawings: self.drawings.snapshot(),
+            drawings: active_snapshot,
+            drawings_by_symbol: books,
             alerts: self.alerts.clone(),
             paper: Some(self.paper.clone()),
             right_tab: self.right_tab,
@@ -598,14 +660,50 @@ impl App {
 
     // ------------------------------------------------------------------ market data flow
 
+    /// Human readable live-data label for the active symbol's venue.
+    pub fn live_source_label(&self) -> String {
+        let info = symbol_info(&self.symbol);
+        if info.is_crypto() {
+            "Live · Binance Spot".to_string()
+        } else {
+            format!("Live · Biquote {}", info.exchange_tag())
+        }
+    }
+
     pub fn apply_symbol(&mut self, symbol: String, tf: Timeframe) {
         let sym = symbol.to_ascii_uppercase();
         let changed = sym != self.symbol || tf != self.timeframe;
+        let symbol_changed = sym != self.symbol;
+        if symbol_changed {
+            // Stash the current symbol's drawings and load the target symbol's book.
+            let old = self.symbol.clone();
+            let active = std::mem::take(&mut self.drawings);
+            if !active.drawings.is_empty() || active.next_id > 0 {
+                self.drawing_books.insert(old, active);
+            } else {
+                self.drawing_books.remove(&old);
+            }
+            self.drawings = self.drawing_books.remove(&sym).unwrap_or_default();
+            if self.drawings.next_id == 0 {
+                self.drawings.next_id = self
+                    .drawings
+                    .drawings
+                    .iter()
+                    .map(|d| d.id)
+                    .max()
+                    .map(|m| m + 1)
+                    .unwrap_or(1);
+            }
+            self.undo.clear();
+            self.redo.clear();
+            self.text_edit_id = None;
+        }
         self.symbol = sym.clone();
         self.timeframe = tf;
         self.replay.active = false;
         self.replay.playing = false;
         self.tool = Tool::Cursor;
+        self.tool_flyout = None;
         self.draft = None;
         self.drag = None;
         self.panning = false;
@@ -645,7 +743,20 @@ impl App {
         // Dropping the old handle signals its thread to exit; it is intentionally not joined
         // here so the UI never blocks on the network.
         self.stream = None;
-        let handle = spawn_stream(self.symbol.clone(), self.timeframe, self.watchlist.clone(), self.stream_tx.clone());
+        let mut syms = self.watchlist.clone();
+        let extras: Vec<String> = self
+            .paper
+            .positions
+            .iter()
+            .map(|p| p.symbol.clone())
+            .chain(self.paper.orders.iter().map(|o| o.symbol.clone()))
+            .collect();
+        for s in extras {
+            if !syms.iter().any(|w| w.eq_ignore_ascii_case(&s)) {
+                syms.push(s);
+            }
+        }
+        let handle = spawn_stream(self.symbol.clone(), self.timeframe, syms, self.stream_tx.clone());
         self.stream = Some(handle);
         self.live_connected = false;
         self.stream_status = "connecting".to_string();
@@ -786,7 +897,9 @@ FetchMsg::Tickers { result } => {
                 let real = t.high > 0.0 && t.low > 0.0;
                 if real {
                     self.tickers.insert(t.symbol.clone(), t.clone());
-                    self.on_price_event(&t.symbol, t.high, t.low, t.last, now_ms());
+                    // Tickers carry rolling 24h high/low — never feed those into
+                    // pending orders / SL / TP or they would trigger on old wicks.
+                    self.on_price_event(&t.symbol, t.last, t.last, t.last, now_ms());
                 } else {
                     let e = self.tickers.entry(t.symbol.clone()).or_default();
                     e.symbol = t.symbol.clone();
@@ -858,7 +971,6 @@ FetchMsg::Tickers { result } => {
             self.watch_candles.remove(&sym);
             self.watchlist.push(sym);
             self.refetch_tickers();
-            self.spawn_watch_spark();
             self.restart_stream();
         }
         self.mark_dirty();
@@ -916,6 +1028,31 @@ FetchMsg::Tickers { result } => {
     }
 
     // ------------------------------------------------------------------ drawings helpers
+
+    /// Select a drawing tool (or cursor), remembering the section's last tool.
+    pub fn set_tool(&mut self, tool: Tool) {
+        self.tool = tool;
+        self.draft = None;
+        if tool != Tool::Cursor {
+            self.selected = None;
+        }
+        let g = ToolGroup::of(tool);
+        self.group_last[g.index()] = tool;
+        self.tool_flyout = None;
+    }
+
+    /// Tool a section button should represent: the active tool when it belongs
+    /// to the section, otherwise the last tool chosen in that section.
+    pub fn group_tool(&self, g: ToolGroup) -> Tool {
+        if ToolGroup::of(self.tool) == g {
+            self.tool
+        } else if g == ToolGroup::Cursor {
+            Tool::Cursor
+        } else {
+            let t = self.group_last[g.index()];
+            if ToolGroup::of(t) == g { t } else { g.default_tool() }
+        }
+    }
 
     pub fn push_undo(&mut self) {
         self.undo.push(self.drawings.snapshot());
@@ -1072,6 +1209,25 @@ FetchMsg::Tickers { result } => {
 
     // ------------------------------------------------------------------ paper trading
 
+    /// Latest prices for every symbol with an open paper position.
+    pub fn paper_prices(&self) -> HashMap<String, f64> {
+        let mut prices: HashMap<String, f64> = HashMap::new();
+        for p in &self.paper.positions {
+            if let Some(px) = self.symbol_price(&p.symbol) {
+                prices.insert(p.symbol.clone(), px);
+            }
+        }
+        prices
+    }
+
+    /// Buying power available for a new order: equity minus margin locked by
+    /// open positions and minus the notional of resting pending orders.
+    pub fn paper_available(&self) -> f64 {
+        let prices = self.paper_prices();
+        let reserved: f64 = self.paper.orders.iter().map(|o| (o.qty * o.price).abs()).sum();
+        (self.paper.available_funds(&prices) - reserved).max(0.0)
+    }
+
     pub fn place_paper_order(&mut self) {
         let sym = self.symbol.clone();
         let Some(last) = self.current_price() else {
@@ -1095,8 +1251,53 @@ FetchMsg::Tickers { result } => {
                 }
             },
         };
+        if !price.is_finite() || price <= 0.0 {
+            self.paper_msg = Some(("No valid price for this order".into(), false));
+            return;
+        }
         let sl = optional_num(&self.paper_sl);
         let tp = optional_num(&self.paper_tp);
+        let long = self.paper_side == Side::Buy;
+        if let Some(sl) = sl {
+            if (long && sl >= price) || (!long && sl <= price) {
+                self.paper_msg = Some((
+                    if long {
+                        "Stop loss for a long must be below the entry / trigger price".into()
+                    } else {
+                        "Stop loss for a short must be above the entry / trigger price".into()
+                    },
+                    false,
+                ));
+                return;
+            }
+        }
+        if let Some(tp) = tp {
+            if (long && tp <= price) || (!long && tp >= price) {
+                self.paper_msg = Some((
+                    if long {
+                        "Take profit for a long must be above the entry / trigger price".into()
+                    } else {
+                        "Take profit for a short must be below the entry / trigger price".into()
+                    },
+                    false,
+                ));
+                return;
+            }
+        }
+        // Enforce the account budget: 1x, no free leverage.
+        let available = self.paper_available();
+        let notional = qty * price;
+        if notional > available + 1e-6 {
+            self.paper_msg = Some((
+                format!(
+                    "Not enough paper funds: order needs {} USD, available {} USD",
+                    fmt_price(notional, 2),
+                    fmt_price(available, 2)
+                ),
+                false,
+            ));
+            return;
+        }
         let ts = now_ms();
         let res = match self.paper_type {
             OrderType::Market => self
@@ -1106,13 +1307,24 @@ FetchMsg::Tickers { result } => {
             other => self
                 .paper
                 .place_pending(&sym, self.paper_side, other, qty, price, ts, sl, tp)
-                .map(|_| format!("Paper {} order placed at {}", if matches!(other, OrderType::Limit) { "limit" } else { "stop" }, fmt_price_auto(price))),
+                .map(|_| {
+                    format!(
+                        "Paper {} order placed at {}",
+                        if matches!(other, OrderType::Limit) { "limit" } else { "stop" },
+                        fmt_price_auto(price)
+                    )
+                }),
         };
         match res {
             Some(msg) => {
                 self.paper_msg = Some((msg.clone(), true));
                 self.toast(msg);
                 self.mark_dirty();
+                // Make sure price updates reach this symbol even if it is not
+                // on the watchlist (so pending orders / SL / TP can trigger).
+                if !self.watchlist.iter().any(|w| w.eq_ignore_ascii_case(&sym)) {
+                    self.restart_stream();
+                }
             }
             None => {
                 self.paper_msg = Some(("Order rejected — check the values".into(), false));
@@ -1129,11 +1341,74 @@ FetchMsg::Tickers { result } => {
         }
     }
 
-    pub fn reset_paper(&mut self) {
-        self.paper = PaperAccount::new(DEFAULT_BALANCE);
+    /// Close every open paper position at its latest known price.
+    pub fn close_all_paper(&mut self) {
+        let positions = self.paper.positions.clone();
+        let ts = now_ms();
+        let mut closed = 0usize;
+        for p in positions {
+            if let Some(price) = self.symbol_price(&p.symbol) {
+                if self.paper.close_position(p.id, price, ts) {
+                    closed += 1;
+                }
+            }
+        }
+        if closed > 0 {
+            self.mark_dirty();
+            self.toast(format!("Closed {closed} paper position{}", if closed == 1 { "" } else { "s" }));
+        } else {
+            self.toast("No live prices to close positions");
+        }
+    }
+
+    /// Cancel every pending paper order.
+    pub fn cancel_all_paper_orders(&mut self) {
+        let n = self.paper.orders.len();
+        if n > 0 {
+            self.paper.orders.clear();
+            self.mark_dirty();
+            self.toast(format!("Cancelled {n} pending order{}", if n == 1 { "" } else { "s" }));
+        }
+    }
+
+    /// Reset the paper account with an explicit starting balance.
+    pub fn reset_paper(&mut self, initial_balance: f64) {
+        if !initial_balance.is_finite() || initial_balance <= 0.0 {
+            self.paper_msg = Some(("Starting balance must be a positive number".into(), false));
+            return;
+        }
+        self.paper = PaperAccount::new(initial_balance);
         self.paper_msg = None;
+        self.paper_confirm_reset = false;
+        self.paper_balance_input = fmt_balance_input(initial_balance);
         self.mark_dirty();
-        self.toast("Paper account reset to 10,000.00 USDT");
+        self.toast(format!("Paper account reset · {} USD", fmt_price(initial_balance, 2)));
+    }
+
+    /// Reset using the starting-balance field; shows a validation message on bad input.
+    pub fn reset_paper_from_input(&mut self) {
+        match parse_num(&self.paper_balance_input) {
+            Some(v) if v.is_finite() && v > 0.0 => self.reset_paper(v),
+            _ => {
+                self.paper_confirm_reset = false;
+                let msg = "Enter a valid starting balance (e.g. 10000 or 50)".to_string();
+                self.paper_msg = Some((msg.clone(), false));
+                self.toast_colored(msg, self.th.p.down);
+            }
+        }
+    }
+}
+
+/// Format an account size for text inputs: no decimals for whole numbers.
+pub fn fmt_balance_input(v: f64) -> String {
+    if !v.is_finite() || v <= 0.0 {
+        return String::new();
+    }
+    if (v - v.round()).abs() < 1e-9 {
+        format!("{}", v.round() as i64)
+    } else {
+        let s = format!("{:.2}", v);
+        s.trim_end_matches('0').trim_end_matches('.').to_string()
     }
 }
 
@@ -1152,34 +1427,29 @@ pub fn optional_num(s: &str) -> Option<f64> {
 
 /// Register the bold family (DejaVu Sans Bold if present on the system, else egui default).
 pub fn setup_fonts(ctx: &egui::Context) {
+    const ROBOTO_REGULAR: &[u8] = include_bytes!("../assets/Roboto-Regular.ttf");
+    const ROBOTO_BOLD: &[u8] = include_bytes!("../assets/Roboto-Bold.ttf");
+
     let mut fonts = egui::FontDefinitions::default();
-    let bold_paths = [
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
-        "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
-    ];
-    let mut bold_key: Option<String> = None;
-    for p in bold_paths {
-        if let Ok(data) = std::fs::read(p) {
-            let key = "rchart-bold".to_string();
-            fonts.font_data.insert(key.clone(), std::sync::Arc::new(egui::FontData::from_owned(data)));
-            bold_key = Some(key);
-            break;
-        }
-    }
-    let fam = egui::FontFamily::Name("bold".into());
-    let defaults = fonts
-        .families
-        .get(&egui::FontFamily::Proportional)
-        .cloned()
-        .unwrap_or_default();
-    let list = fonts.families.entry(fam).or_default();
-    if let Some(k) = bold_key {
-        list.insert(0, k);
-    }
-    for d in defaults {
-        if !list.contains(&d) {
-            list.push(d);
+    fonts.font_data.insert(
+        "roboto".to_string(),
+        std::sync::Arc::new(egui::FontData::from_static(ROBOTO_REGULAR)),
+    );
+    fonts.font_data.insert(
+        "roboto-bold".to_string(),
+        std::sync::Arc::new(egui::FontData::from_static(ROBOTO_BOLD)),
+    );
+    // Regular UI text: Roboto first, egui defaults as glyph fallback (symbols/arrows).
+    let prop = fonts.families.entry(egui::FontFamily::Proportional).or_default();
+    prop.insert(0, "roboto".to_string());
+    // Bold family: Roboto Bold first, then Roboto Regular + defaults as fallback.
+    let fallbacks = prop.clone();
+    let bold = fonts.families.entry(egui::FontFamily::Name("bold".into())).or_default();
+    bold.clear();
+    bold.push("roboto-bold".to_string());
+    for f in fallbacks {
+        if !bold.contains(&f) {
+            bold.push(f);
         }
     }
     ctx.set_fonts(fonts);

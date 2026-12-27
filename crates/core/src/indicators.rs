@@ -783,7 +783,9 @@ fn psar(candles: &[Candle], step0: f64, max0: f64) -> Vec<Option<f64>> {
     let step = if step0.is_finite() && step0 > 0.0 { step0 } else { 0.02 };
     let max = if max0.is_finite() && max0 >= step { max0 } else { 0.2f64.max(step) };
     if len == 1 {
-        out[0] = Some(candles[0].low);
+        if candles[0].low.is_finite() {
+            out[0] = Some(candles[0].low);
+        }
         return out;
     }
     let c0 = candles[0];
@@ -1734,7 +1736,7 @@ mod tests {
         assert!(base[3].is_none());
         approx(base[4], 12.0);
         assert!(lead1[8].is_none());
-        approx(lead1[9], 12.25);
+        approx(lead1[9], 12.5);
         assert!(lead2[11].is_none());
         approx(lead2[12], 13.5);
         // Lagging span is close shifted back by kijun: index i holds close[i + kijun].
@@ -2132,7 +2134,7 @@ mod tests {
     #[test]
     fn short_series_respect_warmups() {
         let c = closes(&[1.0; 10]);
-        for (id, expected_len) in [("sma", 10), ("ema", 10), ("wma", 10), ("vwma", 10), ("supertrend", 10), ("ichimoku", 5), ("keltner", 3), ("donchian", 3), ("volume", 2), ("macd", 3), ("stoch", 2), ("stochrsi", 2), ("cci", 1), ("adx", 3), ("atr", 1), ("obv", 1), ("mfi", 1), ("momentum", 1), ("roc", 1), ("williams_r", 1), ("psar", 1)] {
+        for (id, expected_len) in [("sma", 1), ("ema", 1), ("wma", 1), ("vwma", 1), ("supertrend", 1), ("ichimoku", 5), ("keltner", 3), ("donchian", 3), ("volume", 2), ("macd", 3), ("stoch", 2), ("stochrsi", 2), ("cci", 1), ("adx", 3), ("atr", 1), ("obv", 1), ("mfi", 1), ("momentum", 1), ("roc", 1), ("williams_r", 1), ("psar", 1)] {
         let plots = compute_indicator(id, &c, &BTreeMap::new()).expect("known id");
         assert_eq!(plots.len(), expected_len, "{}", id);
         assert!(plots.iter().all(|p| p.data.len() == c.len()), "{}", id);

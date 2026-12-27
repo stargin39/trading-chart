@@ -5,8 +5,10 @@ use crate::chart_geo::*;
 use crate::chart_series::draw_plot;
 use crate::state::{App, ChartType};
 use crate::theme::{fill_from, font, parse_color, with_alpha, Theme};
+use crate::widgets::{paint_symbol_badge, truncate_to_width};
 use crate::ChartZone;
 use egui::{pos2, vec2, Align2, Color32, CornerRadius, Painter, Pos2, Rect, Shape, Stroke, StrokeKind};
+use rchart_core::Candle;
 use rchart_core::{
     fmt_pct, fmt_price, fmt_qty, fmt_signed, fmt_utc_datetime, fmt_volume, nice_ticks, ChartPoint,
     Drawing, DrawingKind, Plot, PlotKind, Timeframe, Ts,
@@ -40,6 +42,129 @@ fn indicator_legend(inst: &crate::state::IndicatorInstance, idx: usize, th: &The
     let slot = inst.plots.first().map(|p| p.color_slot).unwrap_or(0);
     let ci = inst.color_idx(0, slot);
     (text, th.indicator_color(ci))
+}
+
+fn fmt_signed_abs(v: f64, dec: usize) -> String {
+    if v > 0.0 {
+        format!("+{}", fmt_price(v, dec))
+    } else if v < 0.0 {
+        format!("-{}", fmt_price(-v, dec))
+    } else {
+        fmt_price(0.0, dec)
+    }
+}
+
+fn fmt_signed_pct(p: f64) -> String {
+    format!("{}{:.2}%", if p >= 0.0 { "+" } else { "-" }, p.abs())
+}
+
+/// TradingView-style legend anchored to the top-left of the main plot:
+/// badge + instrument description + timeframe + venue, then O H L C values of the
+/// hovered (or latest) candle and a row of overlay-indicator read-outs.
+fn draw_main_legend(
+    app: &App,
+    th: &Theme,
+    p: &Painter,
+    geom: &Geom,
+    data: &[Candle],
+    hover: Option<Pos2>,
+    zones: &mut Vec<(Rect, ChartZone)>,
+) {
+    let n = data.len();
+    if n == 0 {
+        return;
+    }
+    let plot = geom.plot;
+    let info = symbol_info(&app.symbol);
+    let dec = geom.dec;
+    let idx = hover
+        .filter(|hp| plot.contains(*hp) || geom.subs.iter().any(|sp| sp.rect.contains(*hp)))
+        .map(|hp| {
+            (geom.idx_at(hp.x.clamp(plot.left(), plot.right())).round() as isize)
+                .clamp(0, n as isize - 1) as usize
+        })
+        .unwrap_or(n - 1);
+    let c = data[idx];
+    let dir = if c.close >= c.open { th.p.up } else { th.p.down };
+    let change = c.close - c.open;
+    let pct = if c.open != 0.0 { change / c.open * 100.0 } else { 0.0 };
+
+    let x0 = plot.left() + 8.0;
+    let y1 = plot.top() + 14.0;
+
+    // badge + description + timeframe + venue
+    paint_symbol_badge(p, pos2(x0 + 9.0, y1), 9.0, &info);
+    let mut x = x0 + 24.0;
+    let title = truncate_to_width(p, &info.description, font(12.5, true), (plot.width() * 0.45).max(90.0));
+    let g = p.layout_no_wrap(title.clone(), font(12.5, true), th.p.text);
+    p.text(pos2(x, y1), Align2::LEFT_CENTER, title, font(12.5, true), th.p.text);
+    x += g.size().x + 6.0;
+    let suffix = format!("· {} · {}", app.timeframe.label(), info.exchange_tag());
+    let gs = p.layout_no_wrap(suffix.clone(), font(11.5, false), th.p.text_muted);
+    p.text(pos2(x, y1), Align2::LEFT_CENTER, suffix, font(11.5, false), th.p.text_muted);
+    x += gs.size().x + 12.0;
+
+    // OHLC read-out
+    let label_f = font(11.5, false);
+    let val_f = font(11.5, false);
+    let pieces: [(&str, String); 4] = [
+        ("O", fmt_price(c.open, dec)),
+        ("H", fmt_price(c.high, dec)),
+        ("L", fmt_price(c.low, dec)),
+        ("C", fmt_price(c.close, dec)),
+    ];
+    let chg_txt = format!("{} ({})", fmt_signed_abs(change, dec), fmt_signed_pct(pct));
+    let mut needed = 0.0f32;
+    for (l, v) in &pieces {
+        needed += p.layout_no_wrap((*l).to_string(), label_f.clone(), th.p.text).size().x
+            + 4.0
+            + p.layout_no_wrap(v.clone(), val_f.clone(), th.p.text).size().x
+            + 9.0;
+    }
+    needed += p.layout_no_wrap(chg_txt.clone(), val_f.clone(), th.p.text).size().x;
+    let inline = x + needed <= plot.right() - 8.0;
+    let (ox_start, ohlc_y) = if inline { (x, y1) } else { (x0 + 24.0, y1 + 17.0) };
+    let mut ox = ox_start;
+    for (l, v) in &pieces {
+        let gl = p.layout_no_wrap((*l).to_string(), label_f.clone(), th.p.text_muted);
+        let w = gl.size().x;
+        p.text(pos2(ox, ohlc_y), Align2::LEFT_CENTER, *l, label_f.clone(), th.p.text_muted);
+        ox += w + 4.0;
+        let gv = p.layout_no_wrap(v.clone(), val_f.clone(), dir);
+        let w = gv.size().x;
+        p.text(pos2(ox, ohlc_y), Align2::LEFT_CENTER, v.clone(), val_f.clone(), dir);
+        ox += w + 9.0;
+    }
+    p.text(pos2(ox, ohlc_y), Align2::LEFT_CENTER, chg_txt, val_f.clone(), dir);
+
+    // overlay indicator legends (one per row under the quote line)
+    let mut ly = if inline { y1 + 18.0 } else { ohlc_y + 18.0 };
+    for (ii, inst) in app.indicators.iter().enumerate() {
+        if !inst.visible || !inst.def.overlay {
+            continue;
+        }
+        let (text, col) = indicator_legend(inst, idx, th);
+        let gl = p.layout_no_wrap(text.clone(), font(11.5, false), col);
+        let origin = pos2(x0 + 24.0, ly);
+        p.text(origin, Align2::LEFT_CENTER, text, font(11.5, false), col);
+        let cy = origin.y;
+        let xc = origin.x + gl.size().x + 11.0;
+        let x_btn = Rect::from_center_size(pos2(xc, cy), vec2(16.0, 16.0));
+        let hov_x = hover.is_some_and(|hp| x_btn.contains(hp));
+        let hov_text = hover.is_some_and(|hp| Rect::from_min_size(pos2(origin.x, cy - 8.0), vec2(gl.size().x, 16.0)).contains(hp));
+        if hov_x || hov_text {
+            let hc = if hov_x { th.p.text } else { with_alpha(col, 0.9) };
+            if hov_text && !hov_x {
+                p.rect_filled(Rect::from_min_size(pos2(origin.x - 3.0, cy - 8.0), vec2(gl.size().x + 6.0, 16.0)), CornerRadius::same(3), with_alpha(th.p.hover, 0.7));
+            }
+        }
+        let xc_col = if hov_x { th.p.text } else { th.p.text_faint };
+        p.line_segment([pos2(xc - 3.0, cy - 3.0), pos2(xc + 3.0, cy + 3.0)], Stroke::new(1.2, xc_col));
+        p.line_segment([pos2(xc + 3.0, cy - 3.0), pos2(xc - 3.0, cy + 3.0)], Stroke::new(1.2, xc_col));
+        zones.push((Rect::from_min_size(pos2(origin.x - 4.0, cy - 9.0), vec2(gl.size().x + 8.0, 18.0)), ChartZone::IndSettings(ii)));
+        zones.push((x_btn, ChartZone::IndRemove(ii)));
+        ly += 17.0;
+    }
 }
 
 fn draw_crosshair_tooltip(
@@ -349,18 +474,39 @@ pub fn paint(
             .filter(|hp| plot.contains(*hp) || rect.contains(*hp))
             .map(|hp| (geom.idx_at(hp.x.clamp(plot.left(), plot.right())).round() as isize).clamp(0, n as isize - 1) as usize)
             .unwrap_or(i1);
-        let (text, col) = indicator_legend(inst, hovered_idx, th);
-        let g = p.layout_no_wrap(text.clone(), font(11.5, true), col);
-        let origin = pos2(rect.left() + 10.0, rect.top() + 7.0);
-        let bg_rect = Rect::from_min_size(origin - vec2(5.0, 2.0), g.size() + vec2(40.0, 4.0));
-        p.rect_filled(bg_rect, CornerRadius::same(4), with_alpha(th.p.chart_bg, 0.72));
-        p.galley(origin, g.clone(), col);
-        let x_btn = Rect::from_center_size(pos2(origin.x + g.size().x + 16.0, origin.y + g.size().y * 0.5), vec2(18.0, 18.0));
-        p.line_segment([pos2(x_btn.center().x - 3.5, x_btn.center().y - 3.5), pos2(x_btn.center().x + 3.5, x_btn.center().y + 3.5)], Stroke::new(1.3, th.p.text_muted));
-        p.line_segment([pos2(x_btn.center().x + 3.5, x_btn.center().y - 3.5), pos2(x_btn.center().x - 3.5, x_btn.center().y + 3.5)], Stroke::new(1.3, th.p.text_muted));
-        zones.push((Rect::from_min_size(origin - vec2(5.0, 2.0), g.size() + vec2(6.0, 4.0)), ChartZone::IndSettings(sp.idx)));
+        let is_vol = inst.def.id == "volume";
+        let vol_value = inst
+            .plots
+            .first()
+            .and_then(|pl| pl.data.get(hovered_idx).copied().flatten())
+            .unwrap_or(0.0);
+        let (text, col) = if is_vol {
+            let up = data.get(hovered_idx).map(|c| c.close >= c.open).unwrap_or(true);
+            (
+                format!("Vol · {}  {}", symbol_info(&app.symbol).base, fmt_volume(vol_value)),
+                if up { th.p.up } else { th.p.down },
+            )
+        } else {
+            indicator_legend(inst, hovered_idx, th)
+        };
+        let g = p.layout_no_wrap(text.clone(), font(11.5, false), col);
+        let origin = pos2(rect.left() + 12.0, rect.top() + 8.0);
+        let cy = origin.y + g.size().y * 0.5;
+        if is_vol {
+            // "Vol · BTC" in muted grey, the value in the candle's direction colour
+            let prefix = format!("Vol · {}  ", symbol_info(&app.symbol).base);
+            let gp = p.layout_no_wrap(prefix.clone(), font(11.5, false), th.p.text_muted);
+            p.text(origin, Align2::LEFT_CENTER, prefix, font(11.5, false), th.p.text_muted);
+            p.text(pos2(origin.x + gp.size().x, cy), Align2::LEFT_CENTER, fmt_volume(vol_value), font(11.5, false), col);
+        } else {
+            p.text(pos2(origin.x, cy), Align2::LEFT_CENTER, text.clone(), font(11.5, false), col);
+        }
+        let x_btn = Rect::from_center_size(pos2(origin.x + g.size().x + 12.0, cy), vec2(16.0, 16.0));
+        p.line_segment([pos2(x_btn.center().x - 3.2, x_btn.center().y - 3.2), pos2(x_btn.center().x + 3.2, x_btn.center().y + 3.2)], Stroke::new(1.2, th.p.text_faint));
+        p.line_segment([pos2(x_btn.center().x + 3.2, x_btn.center().y - 3.2), pos2(x_btn.center().x - 3.2, x_btn.center().y + 3.2)], Stroke::new(1.2, th.p.text_faint));
+        zones.push((Rect::from_min_size(pos2(origin.x - 4.0, cy - 9.0), vec2(g.size().x + 8.0, 18.0)), ChartZone::IndSettings(sp.idx)));
         zones.push((x_btn, ChartZone::IndRemove(sp.idx)));
-        sub_legend_rows.push((bg_rect, text, col, sp.idx));
+        sub_legend_rows.push((Rect::from_min_size(origin, g.size()), text, col, sp.idx));
     }
 
     // ---------------------------------------------------------------- sub-pane dividers (drag handles)
@@ -379,19 +525,6 @@ pub fn paint(
             (None, false) => format!("No data for {} {}", app.symbol, tf.label()),
         };
         p.text(plot.center(), Align2::CENTER_CENTER, msg, font(13.5, false), th.p.text_muted);
-    }
-
-    // ---------------------------------------------------------------- watermark
-    if n > 0 {
-        let info = symbol_info(&app.symbol);
-        let wm = format!("{}  ·  {}", info.pair_label(), tf.label());
-        p.text(
-            pos2((plot.left() + plot.right()) * 0.5, (plot.top() + plot.bottom()) * 0.5),
-            Align2::CENTER_CENTER,
-            &wm,
-            font(44.0, true),
-            with_alpha(th.p.text, 0.045),
-        );
     }
 
     // ---------------------------------------------------------------- drawings
@@ -515,13 +648,22 @@ pub fn paint(
             // countdown to candle close (only on intraday timeframes and when live)
             let step_ms = tf.as_secs() * 1000;
             let now = crate::state::now_ms();
-            if !app.replay.active && tf.as_secs() < 86_400 {
-                let close_at = lc.ts + step_ms;
-                let remain = (close_at - now).max(0);
+            let remain = if app.replay.active || tf.as_secs() >= 86_400 {
+                0
+            } else {
+                (lc.ts + step_ms - now).max(0)
+            };
+            if remain > 0 {
                 let secs = remain / 1000;
                 let cd = format!("{:02}:{:02}:{:02}", secs / 3600, (secs % 3600) / 60, secs % 60);
-                let g = p.layout_no_wrap(cd, font(11.0, false), th.p.text_muted);
-                p.galley(pos2(price_axis.right() - g.size().x - 8.0, plot.top() + 8.0), g, th.p.text_muted);
+                let g = p.layout_no_wrap(cd.clone(), font(10.5, false), th.p.text_muted);
+                // TradingView places the bar countdown in a small box right under the last-price tag.
+                let w = g.size().x + 10.0;
+                let h = 16.0;
+                let top = if y + 11.0 + h <= price_axis.bottom() { y + 11.0 } else { y - 11.0 - h };
+                let cr = Rect::from_min_max(pos2(price_axis.left() + 1.0, top), pos2(price_axis.left() + 1.0 + w, top + h));
+                p.rect_filled(cr, CornerRadius::same(2), with_alpha(col, 0.22));
+                p.text(cr.center(), Align2::CENTER_CENTER, cd, font(10.5, false), if th.p.is_dark() { th.p.text } else { with_alpha(col, 0.95) });
             }
         }
     }
@@ -531,12 +673,20 @@ pub fn paint(
     p.line_segment([pos2(area.left(), time_axis.top()), pos2(area.right(), time_axis.top())], Stroke::new(1.0, th.p.border));
     p.rect_filled(Rect::from_min_max(pos2(price_axis.left(), time_axis.top()), time_axis.max), CornerRadius::same(0), th.p.panel);
 
-    // time axis labels
+    // time axis labels (skip any label that would collide with the previous one,
+    // e.g. weekend gaps where two calendar ticks map onto the same candle)
+    let mut last_label_right = f32::NEG_INFINITY;
     for (ts, label) in &ticks {
         let x = geom.x(ts_to_index(data, *ts as f64, tf));
         if x < plot.left() + 4.0 || x > plot.right() - 4.0 {
             continue;
         }
+        let g = p.layout_no_wrap(label.clone(), font(11.0, false), th.p.axis_text);
+        let half = g.size().x * 0.5 + 7.0;
+        if x - half < last_label_right {
+            continue;
+        }
+        last_label_right = x + half;
         p.line_segment([pos2(x, time_axis.top()), pos2(x, time_axis.top() + 4.0)], Stroke::new(1.0, th.p.border));
         p.text(pos2(x, time_axis.center().y + 1.5), Align2::CENTER_CENTER, label, font(11.0, false), th.p.axis_text);
     }
@@ -548,6 +698,9 @@ pub fn paint(
             dashed_line(p, pos2(x, area.top()), pos2(x, area.bottom()), Stroke::new(1.2, with_alpha(th.p.accent, 0.8)), 5.0, 4.0);
         }
     }
+
+    // ---------------------------------------------------------------- main legend
+    draw_main_legend(app, th, p, geom, data, hover, zones);
 
     // ---------------------------------------------------------------- crosshair
     if let Some(hp) = hover.filter(|q| area.contains(*q)) {

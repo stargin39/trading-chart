@@ -1,15 +1,18 @@
-//! Left watchlist panel (TradingView-style) with sparklines and filtering.
+//! Left watchlist panel, laid out like a TradingView watchlist: sectioned by asset
+//! class with Symbol / Last / Chg / Chg% columns and round instrument badges.
 
 use crate::dialogs::Dialog;
 use crate::icons::{paint_icon, Icon};
 use crate::state::App;
-use crate::theme::{font, with_alpha, Theme};
-use crate::widgets::icon_btn;
-use egui::{
-    pos2, vec2, Align2, Color32, Context, CornerRadius, Frame, Margin, Rect, Sense, Shape, Stroke,
-};
-use rchart_core::{fmt_price, Candle};
-use rchart_data::symbol_info;
+use crate::theme::{font, Theme};
+use crate::widgets::{icon_btn, paint_symbol_badge, truncate_to_width};
+use egui::{pos2, vec2, Align2, Color32, Context, CornerRadius, Frame, Margin, Rect, Sense, Stroke};
+use rchart_core::fmt_price;
+use rchart_data::{class_order, symbol_info};
+
+const LAST_COL: f32 = 112.0;
+const CHG_COL: f32 = 58.0;
+const PCT_COL: f32 = 8.0;
 
 fn empty_note(ui: &mut egui::Ui, th: &Theme, text: &str) {
     ui.add_space(18.0);
@@ -23,95 +26,70 @@ fn empty_note(ui: &mut egui::Ui, th: &Theme, text: &str) {
     ui.add_space(12.0);
 }
 
-fn sparkline(p: &egui::Painter, rect: Rect, candles: &[Candle], color: Color32) {
-    if candles.len() < 2 {
-        let mid = rect.center();
-        p.line_segment(
-            [pos2(rect.left(), mid.y), pos2(rect.right(), mid.y)],
-            Stroke::new(1.0, color),
-        );
-        return;
-    }
-    let slice = if candles.len() > 100 {
-        &candles[candles.len() - 100..]
+fn fmt_change(v: f64, dec: usize) -> String {
+    let d = dec.min(6);
+    if v > 0.0 {
+        format!("+{}", fmt_price(v, d))
+    } else if v < 0.0 {
+        format!("-{}", fmt_price(-v, d))
     } else {
-        candles
-    };
-    let mut lo = f64::INFINITY;
-    let mut hi = f64::NEG_INFINITY;
-    for c in slice {
-        lo = lo.min(c.low);
-        hi = hi.max(c.high);
+        fmt_price(0.0, d)
     }
-    if !lo.is_finite() || !hi.is_finite() || hi <= lo {
-        let mid = rect.center();
-        p.line_segment(
-            [pos2(rect.left(), mid.y), pos2(rect.right(), mid.y)],
-            Stroke::new(1.0, color),
-        );
-        return;
-    }
-    let n = slice.len();
-    let pts: Vec<egui::Pos2> = slice
-        .iter()
-        .enumerate()
-        .map(|(i, c)| {
-            let x = rect.left() + (i as f32 / (n - 1) as f32) * rect.width();
-            let t = ((c.high - lo) / (hi - lo)).clamp(0.0, 1.0) as f32;
-            pos2(x, rect.bottom() - t * rect.height())
-        })
-        .collect();
-    p.add(Shape::line(pts, Stroke::new(1.1, color)));
 }
 
 pub fn watchlist(ctx: &Context, app: &mut App) {
     let th = app.th.clone();
     let frame = Frame::new()
         .fill(th.p.panel)
-        .stroke(Stroke::new(1.0, th.p.border))
         .inner_margin(Margin::same(0));
     egui::SidePanel::left("rchart_watchlist")
-        .exact_width(272.0)
+        .exact_width(292.0)
         .resizable(false)
         .frame(frame)
         .show(ctx, |ui| {
+            // right hairline
+            let full = ui.max_rect();
+            ui.painter().line_segment(
+                [pos2(full.right() - 0.5, full.top()), pos2(full.right() - 0.5, full.bottom())],
+                Stroke::new(1.0, th.p.border),
+            );
+
+            // ---- header
             let w = ui.available_width();
-            let (hr, _) = ui.allocate_exact_size(vec2(w, 38.0), Sense::hover());
+            let (hr, _) = ui.allocate_exact_size(vec2(w, 40.0), Sense::hover());
             ui.painter().text(
-                pos2(hr.left() + 10.0, hr.center().y),
+                pos2(hr.left() + 12.0, hr.center().y),
                 Align2::LEFT_CENTER,
                 "Watchlist",
-                font(13.0, true),
+                font(14.0, true),
                 th.p.text,
             );
-            let plus = Rect::from_center_size(pos2(hr.right() - 17.0, hr.center().y), vec2(24.0, 24.0));
-            let pres = ui.interact(plus, ui.id().with("wl_add"), Sense::click());
-            let bg = if pres.hovered() { th.p.hover } else { th.p.panel };
-            ui.painter().rect_filled(plus, CornerRadius::same(5), bg);
-            paint_icon(
-                ui.painter(),
-                Icon::Plus,
-                plus.shrink(6.0),
-                th.p.text_muted,
-                th.p.panel,
-                1.4,
-            );
-            if pres.clicked() {
-                app.dialog = Dialog::Search;
-                app.search_autofocus = true;
-                app.search_query.clear();
-            }
+            ui.scope_builder(egui::UiBuilder::new().max_rect(Rect::from_min_max(pos2(hr.right() - 36.0, hr.top() + 5.0), pos2(hr.right() - 4.0, hr.bottom() - 5.0))), |ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if icon_btn(ui, Icon::Plus, "Add symbol to watchlist (symbol search)", false, true, &th, 28.0)
+                        .on_hover_text("Add symbol — open symbol search")
+                        .clicked()
+                    {
+                        app.dialog = Dialog::Search;
+                        app.search_autofocus = true;
+                        app.search_query.clear();
+                        app.search_class = "all".to_string();
+                    }
+                });
+            });
 
-            ui.add_space(2.0);
-            let search = ui.add(
-                egui::TextEdit::singleline(&mut app.watch_filter)
-                    .hint_text("Search symbols")
-                    .font(font(12.0, false))
-                    .desired_width(w - 16.0),
-            );
-            let _ = search;
-            ui.add_space(4.0);
+            // ---- column header
+            let (cr, _) = ui.allocate_exact_size(vec2(w, 24.0), Sense::hover());
+            let cy = cr.center().y;
+            let hf = font(10.5, false);
+            ui.painter().text(pos2(cr.left() + 12.0, cy), Align2::LEFT_CENTER, "Symbol", hf.clone(), th.p.text_muted);
+            ui.painter().text(pos2(cr.right() - LAST_COL, cy), Align2::RIGHT_CENTER, "Last", hf.clone(), th.p.text_muted);
+            ui.painter().text(pos2(cr.right() - CHG_COL, cy), Align2::RIGHT_CENTER, "Chg", hf.clone(), th.p.text_muted);
+            ui.painter().text(pos2(cr.right() - PCT_COL, cy), Align2::RIGHT_CENTER, "Chg%", hf, th.p.text_muted);
+            let (sep, _) = ui.allocate_exact_size(vec2(w, 1.0), Sense::hover());
+            ui.painter().rect_filled(sep, CornerRadius::same(0), th.p.border);
 
+            // ---- filter
             let q = app.watch_filter.trim().to_lowercase();
             let items: Vec<String> = app
                 .watchlist
@@ -122,8 +100,10 @@ pub fn watchlist(ctx: &Context, app: &mut App) {
                     }
                     let info = symbol_info(s);
                     info.symbol.to_lowercase().contains(&q)
+                        || info.ticker().to_lowercase().contains(&q)
                         || info.base.to_lowercase().contains(&q)
                         || info.display.to_lowercase().contains(&q)
+                        || info.description.to_lowercase().contains(&q)
                 })
                 .cloned()
                 .collect();
@@ -133,6 +113,11 @@ pub fn watchlist(ctx: &Context, app: &mut App) {
                 return;
             }
 
+            // ---- group by asset class in terminal order
+            let mut classes: Vec<String> = items.iter().map(|s| symbol_info(s).class).collect();
+            classes.sort_by_key(|c| class_order(c));
+            classes.dedup();
+
             let mut open: Option<String> = None;
             let mut remove: Option<String> = None;
             let mut alert: Option<(String, f64)> = None;
@@ -141,106 +126,123 @@ pub fn watchlist(ctx: &Context, app: &mut App) {
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     let w = ui.available_width();
-                    for sym in &items {
-                        let info = symbol_info(sym);
-                        let t = app.tickers.get(sym);
-                        let last = t.map(|t| t.last).filter(|v| *v > 0.0);
-                        let change = t.map(|t| t.change_pct);
-                        let (rect, resp) = ui.allocate_exact_size(vec2(w, 36.0), Sense::click());
-                        let active = *sym == app.symbol;
-                        if active {
-                            ui.painter()
-                                .rect_filled(rect, CornerRadius::same(4), with_alpha(th.p.accent, 0.14));
-                            ui.painter().rect_filled(
-                                Rect::from_min_size(rect.min, vec2(2.5, rect.height())),
-                                CornerRadius::same(1),
-                                th.p.accent,
-                            );
-                        } else if resp.hovered() {
-                            ui.painter().rect_filled(rect, CornerRadius::same(4), th.p.hover);
-                        }
-
-                        let col = match change {
-                            Some(c) if c >= 0.0 => th.p.up,
-                            Some(_) => th.p.down,
-                            None => th.p.text_muted,
-                        };
-                        let candles = app.watch_candles.get(sym).cloned().unwrap_or_default();
-                        sparkline(
+                    for class in &classes {
+                        let members: Vec<&String> = items.iter().filter(|s| &symbol_info(s).class == class).collect();
+                        let heading = symbol_info(members[0]).class_heading();
+                        let (gr, _) = ui.allocate_exact_size(vec2(w, 28.0), Sense::hover());
+                        crate::widgets::paint_chevron_down(
                             ui.painter(),
-                            Rect::from_min_max(
-                                pos2(rect.left() + 96.0, rect.top() + 7.0),
-                                pos2(rect.left() + 154.0, rect.bottom() - 7.0),
-                            ),
-                            &candles,
-                            col,
+                            pos2(gr.left() + 13.0, gr.center().y + 1.0),
+                            3.6,
+                            th.p.text_muted,
+                            1.3,
                         );
-
-                        let base_g = ui
-                            .painter()
-                            .layout_no_wrap(info.base.clone(), font(12.5, active), th.p.text);
                         ui.painter().text(
-                            pos2(rect.left() + 8.0, rect.center().y),
+                            pos2(gr.left() + 22.0, gr.center().y + 1.0),
                             Align2::LEFT_CENTER,
-                            info.base.clone(),
-                            font(12.5, active),
-                            th.p.text,
-                        );
-                        ui.painter().text(
-                            pos2(rect.left() + 8.0 + base_g.size().x + 2.0, rect.center().y),
-                            Align2::LEFT_CENTER,
-                            format!("/{}", info.quote),
-                            font(9.0, false),
-                            th.p.text_faint,
+                            heading,
+                            font(10.5, true),
+                            th.p.text_muted,
                         );
 
-                        let price_txt = last
-                            .map(|v| fmt_price(v, info.price_decimals()))
-                            .unwrap_or_else(|| "—".to_string());
-                        ui.painter().text(
-                            pos2(rect.right() - 46.0, rect.center().y),
-                            Align2::RIGHT_CENTER,
-                            price_txt,
-                            font(11.5, false),
-                            th.p.text,
-                        );
-
-                        let (change_txt, change_col) = match change {
-                            Some(c) if t.is_some() => (
-                                format!("{}{:.2}%", if c >= 0.0 { "+" } else { "" }, c),
-                                if c >= 0.0 { th.p.up } else { th.p.down },
-                            ),
-                            _ => ("—".to_string(), th.p.text_faint),
-                        };
-                        ui.painter().text(
-                            pos2(rect.right() - 2.0, rect.center().y),
-                            Align2::RIGHT_CENTER,
-                            change_txt,
-                            font(11.0, false),
-                            change_col,
-                        );
-
-                        if resp.clicked() {
-                            open = Some(sym.clone());
-                        }
-                        let s2 = sym.clone();
-                        resp.context_menu(|ui| {
-                            if ui.button("Open chart").clicked() {
-                                open = Some(s2.clone());
-                                ui.close_menu();
+                        for sym in members {
+                            let info = symbol_info(sym);
+                            let t = app.tickers.get(sym);
+                            let last = t.map(|t| t.last).filter(|v| *v > 0.0);
+                            let change = t.map(|t| t.change_pct);
+                            let (rect, resp) = ui.allocate_exact_size(vec2(w, 40.0), Sense::click());
+                            let active = *sym == app.symbol;
+                            if active {
+                                ui.painter().rect_filled(rect, CornerRadius::same(0), th.p.selected);
+                            } else if resp.hovered() {
+                                ui.painter().rect_filled(rect, CornerRadius::same(0), th.p.hover);
                             }
-                            if ui.button("Add alert at last price").clicked() {
-                                if let Some(price) = last {
-                                    alert = Some((s2.clone(), price));
+
+                            // round instrument badge
+                            paint_symbol_badge(ui.painter(), pos2(rect.left() + 21.0, rect.center().y), 11.0, &info);
+
+                            // ticker + muted description
+                            let tick_col = if active { th.p.sel_text } else { th.p.text };
+                            ui.painter().text(
+                                pos2(rect.left() + 39.0, rect.top() + 14.0),
+                                Align2::LEFT_CENTER,
+                                info.ticker(),
+                                font(12.5, active),
+                                tick_col,
+                            );
+                            let desc_w = (rect.width() - LAST_COL - 39.0 - 8.0).max(30.0);
+                            let desc = truncate_to_width(ui.painter(), &info.description, font(10.0, false), desc_w);
+                            ui.painter().text(
+                                pos2(rect.left() + 39.0, rect.top() + 28.0),
+                                Align2::LEFT_CENTER,
+                                desc,
+                                font(10.0, false),
+                                if active { th.p.text_muted } else { th.p.text_faint },
+                            );
+
+                            // last price
+                            let price_txt = last
+                                .map(|v| fmt_price(v, info.price_decimals()))
+                                .unwrap_or_else(|| "—".to_string());
+                            ui.painter().text(
+                                pos2(rect.right() - LAST_COL, rect.center().y),
+                                Align2::RIGHT_CENTER,
+                                price_txt,
+                                font(12.0, false),
+                                if active { th.p.sel_text } else { th.p.text },
+                            );
+
+                            // change and change percent (coloured like the terminal candles)
+                            let (chg_txt, pct_txt, change_col) = match (last, change) {
+                                (Some(price), Some(c)) => {
+                                    let prev = if (1.0 + c / 100.0).abs() > 1e-9 { price / (1.0 + c / 100.0) } else { price };
+                                    let diff = price - prev;
+                                    (
+                                        fmt_change(diff, info.price_decimals()),
+                                        format!("{}{:.2}%", if c >= 0.0 { "+" } else { "-" }, c.abs()),
+                                        if c > 0.0 { th.p.up } else if c < 0.0 { th.p.down } else { th.p.text },
+                                    )
                                 }
-                                ui.close_menu();
+                                _ => ("—".to_string(), "—".to_string(), th.p.text_faint),
+                            };
+                            ui.painter().text(
+                                pos2(rect.right() - CHG_COL, rect.center().y),
+                                Align2::RIGHT_CENTER,
+                                chg_txt,
+                                font(11.5, false),
+                                change_col,
+                            );
+                            ui.painter().text(
+                                pos2(rect.right() - PCT_COL, rect.center().y),
+                                Align2::RIGHT_CENTER,
+                                pct_txt,
+                                font(11.5, false),
+                                change_col,
+                            );
+
+                            if resp.clicked() {
+                                open = Some(sym.clone());
                             }
-                            if ui.button("Remove from watchlist").clicked() {
-                                remove = Some(s2.clone());
-                                ui.close_menu();
-                            }
-                        });
+                            let s2 = sym.clone();
+                            resp.context_menu(|ui| {
+                                if ui.button("Open chart").clicked() {
+                                    open = Some(s2.clone());
+                                    ui.close_menu();
+                                }
+                                if ui.button("Add alert at last price").clicked() {
+                                    if let Some(price) = last {
+                                        alert = Some((s2.clone(), price));
+                                    }
+                                    ui.close_menu();
+                                }
+                                if ui.button("Remove from watchlist").clicked() {
+                                    remove = Some(s2.clone());
+                                    ui.close_menu();
+                                }
+                            });
+                        }
                     }
+                    ui.add_space(6.0);
                 });
 
             if let Some(s) = open {
@@ -256,17 +258,25 @@ pub fn watchlist(ctx: &Context, app: &mut App) {
                 app.alert_message_input.clear();
                 app.alert_condition = rchart_core::AlertCondition::Crossing;
                 app.dialog = Dialog::Alert;
-                let _ = s;
             }
 
-            ui.add_space(2.0);
-            let (fr, _) = ui.allocate_exact_size(vec2(w, 22.0), Sense::hover());
+            // ---- footer
+            let (fr, _) = ui.allocate_exact_size(vec2(w, 24.0), Sense::hover());
+            ui.painter().line_segment(
+                [pos2(fr.left(), fr.top() + 0.5), pos2(fr.right(), fr.top() + 0.5)],
+                Stroke::new(1.0, th.p.border),
+            );
             ui.painter().text(
-                pos2(fr.left() + 8.0, fr.center().y),
+                pos2(fr.left() + 11.0, fr.center().y + 1.0),
                 Align2::LEFT_CENTER,
-                "Binance Spot · 24h",
+                format!("Data by Biquote & Binance  ·  {} symbols", app.watchlist.len()),
                 font(10.0, false),
                 th.p.text_faint,
             );
         });
+}
+
+#[allow(dead_code)]
+fn unused_guard(_p: &egui::Painter, _c: Color32) {
+    let _ = paint_icon;
 }

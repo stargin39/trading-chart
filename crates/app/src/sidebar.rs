@@ -5,7 +5,7 @@ use crate::chart_drawings::screen_pts;
 use crate::chart_geo::Geom;
 use crate::dialogs::Dialog;
 use crate::icons::Icon;
-use crate::state::{App, RightTab};
+use crate::state::{fmt_balance_input, App, RightTab};
 use crate::theme::{font, parse_color, with_alpha, Theme};
 use crate::widgets::*;
 use egui::{
@@ -17,7 +17,6 @@ use rchart_core::{
     OrderType, Side,
 };
 use rchart_data::symbol_info;
-use std::collections::HashMap;
 
 pub fn right_sidebar(ctx: &Context, app: &mut App) {
     if !app.right_open {
@@ -96,50 +95,90 @@ fn details_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
     let dec = info.price_decimals();
     let ticker = app.tickers.get(&app.symbol).cloned();
     let last = app.current_price();
-    label(ui, &info.pair_label(), 17.0, true, th.p.text);
-    label(ui, &info.description, 11.5, false, th.p.text_muted);
-    ui.add_space(8.0);
+    let crypto = info.is_crypto();
+    let window = if crypto { "24h" } else { "day" };
+
+    // ---- instrument header: round badge + ticker + description
+    let w = ui.available_width();
+    let (hr, _) = ui.allocate_exact_size(vec2(w, 44.0), Sense::hover());
+    paint_symbol_badge(ui.painter(), pos2(hr.left() + 17.0, hr.center().y), 15.0, &info);
+    ui.painter().text(pos2(hr.left() + 42.0, hr.top() + 14.0), Align2::LEFT_CENTER, info.ticker(), font(15.0, true), th.p.text);
+    let desc = truncate_to_width(ui.painter(), &info.description, font(11.0, false), (w - 42.0).max(60.0));
+    ui.painter().text(pos2(hr.left() + 42.0, hr.top() + 31.0), Align2::LEFT_CENTER, desc, font(11.0, false), th.p.text_muted);
+
+    ui.add_space(6.0);
     match last {
         Some(p) => label(ui, &fmt_price(p, dec), 26.0, true, th.p.text),
         None => label(ui, "—", 26.0, true, th.p.text_faint),
     };
+    ui.add_space(2.0);
     if let Some(t) = &ticker {
         let col = if t.change_pct >= 0.0 { th.p.up } else { th.p.down };
-        label(ui, &format!("{}{:.2}%  over 24h", if t.change_pct >= 0.0 { "+" } else { "" }, t.change_pct), 12.5, true, col);
+        let sign = if t.change_pct >= 0.0 { "+" } else { "-" };
+        let prev = if (1.0 + t.change_pct / 100.0).abs() > 1e-9 { t.last / (1.0 + t.change_pct / 100.0) } else { t.last };
+        let diff = t.last - prev;
+        let diff_txt = if diff >= 0.0 { format!("+{}", fmt_price(diff, dec.min(6))) } else { format!("-{}", fmt_price(-diff, dec.min(6))) };
+        ui.horizontal(|ui| {
+            label(ui, &format!("{diff_txt}  ({sign}{:.2}%)", t.change_pct.abs()), 12.5, true, col);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                label(ui, window, 11.0, false, th.p.text_faint);
+            });
+        });
     }
     ui.add_space(10.0);
     hsep(ui, th);
-    ui.add_space(6.0);
+    ui.add_space(8.0);
+
     let t = ticker.as_ref();
     let valid = t.map(|t| t.high > 0.0).unwrap_or(false);
-    let rows: Vec<(&str, String)> = vec![
-        ("24h High", fmt_or_dash(t.map(|t| t.high).unwrap_or(0.0), dec, valid)),
-        ("24h Low", fmt_or_dash(t.map(|t| t.low).unwrap_or(0.0), dec, valid)),
-        ("24h Volume (base)", match t { Some(t) if t.volume > 0.0 => format!("{} {}", fmt_volume(t.volume), info.base), _ => "—".into() }),
-        ("24h Turnover (quote)", match t { Some(t) if t.quote_volume > 0.0 => format!("{} USDT", fmt_volume(t.quote_volume)), _ => "—".into() }),
-        ("24h Change", match t { Some(t) if valid => format!("{}{:.2}%", if t.change_pct >= 0.0 { "+" } else { "" }, t.change_pct), _ => "—".into() }),
-        ("Exchange", "Binance Spot".to_string()),
-        ("Quote currency", info.quote.clone()),
-        ("Price decimals", format!("{}", dec)),
-        ("Tick size", format!("{:.*}", (dec + 2).min(8), info.tick_size)),
-        ("Timeframe", app.timeframe.label().to_string()),
-        ("Chart type", app.chart_type.label().to_string()),
-        ("Candles loaded", format!("{}", app.candles.len())),
-        ("Data range", match (app.candles.first(), app.candles.last()) {
-            (Some(a), Some(b)) => format!("{} → {}", fmt_utc_date(a.ts), fmt_utc_date(b.ts)),
+    // ---- day range bar (low ── marker ── high)
+    if let (Some(lo), Some(hi), Some(px)) = (
+        t.map(|t| t.low).filter(|v| *v > 0.0),
+        t.map(|t| t.high).filter(|v| *v > 0.0),
+        last,
+    ) {
+        let rw = ui.available_width();
+        let (rr, _) = ui.allocate_exact_size(vec2(rw, 34.0), Sense::hover());
+        let lx = rr.left() + 8.0;
+        let rx = rr.right() - 8.0;
+        let ly = rr.center().y + 5.0;
+        ui.painter().text(pos2(rr.left(), rr.top() + 8.0), Align2::LEFT_CENTER, format!("{} range", window), font(11.0, false), th.p.text_muted);
+        ui.painter().text(pos2(rr.right(), rr.top() + 8.0), Align2::RIGHT_CENTER, format!("{} – {}", fmt_price(lo, dec), fmt_price(hi, dec)), font(11.0, false), th.p.text_muted);
+        ui.painter().line_segment([pos2(lx, ly), pos2(rx, ly)], Stroke::new(2.0, th.p.border));
+        let frac = ((px - lo) / (hi - lo)).clamp(0.0, 1.0) as f32;
+        let mx = lx + (rx - lx) * frac;
+        ui.painter().circle_filled(pos2(mx, ly), 4.0, th.p.accent);
+        ui.add_space(4.0);
+    }
+
+    let rows: Vec<(String, String)> = vec![
+        (format!("{window} high"), fmt_or_dash(t.map(|t| t.high).unwrap_or(0.0), dec, valid)),
+        (format!("{window} low"), fmt_or_dash(t.map(|t| t.low).unwrap_or(0.0), dec, valid)),
+        ("Volume (base)".to_string(), match t { Some(t) if t.volume > 0.0 => format!("{} {}", fmt_volume(t.volume), info.base), _ => "—".into() }),
+        ("Turnover (quote)".to_string(), match t { Some(t) if t.quote_volume > 0.0 => format!("{} {}", fmt_volume(t.quote_volume), if crypto { "USDT".to_string() } else { info.base.clone() }), _ => "—".into() }),
+        (format!("{window} change"), match t { Some(t) if valid => format!("{}{:.2}%", if t.change_pct >= 0.0 { "+" } else { "" }, t.change_pct), _ => "—".into() }),
+        ("Exchange".to_string(), info.venue_label()),
+        ("Asset class".to_string(), info.class_name().to_string()),
+        ("Quote currency".to_string(), info.quote.clone()),
+        ("Tick size".to_string(), format!("{:.*}", (dec + 2).min(8), info.tick_size)),
+        ("Timeframe".to_string(), app.timeframe.label().to_string()),
+        ("Chart type".to_string(), app.chart_type.label().to_string()),
+        ("Candles loaded".to_string(), format!("{}", app.candles.len())),
+        ("Data range".to_string(), match (app.candles.first(), app.candles.last()) {
+            (Some(a), Some(b)) => format!("{} – {}", fmt_utc_date(a.ts), fmt_utc_date(b.ts)),
             _ => "—".to_string(),
         }),
-        ("Data source", "Binance public REST + WS".to_string()),
-        ("Stream", app.stream_status.clone()),
-        ("Indicators", format!("{}", app.indicators.len())),
-        ("Drawings", format!("{}", app.drawings.drawings.len())),
+        ("Data source".to_string(), if crypto { "Binance public REST + WS".to_string() } else { "Biquote public REST (polling)".to_string() }),
+        ("Stream".to_string(), app.stream_status.clone()),
+        ("Indicators".to_string(), format!("{}", app.indicators.len())),
+        ("Drawings".to_string(), format!("{}", app.drawings.drawings.len())),
     ];
-    for (k, v) in rows {
-        kv(ui, k, &v, th);
+    for (k, v) in &rows {
+        kv(ui, k, v, th);
     }
     ui.add_space(10.0);
     if app.loading {
-        label(ui, "Refreshing history from Binance…", 11.0, false, th.p.text_muted);
+        label(ui, &format!("Refreshing history from {}…", if crypto { "Binance" } else { "Biquote" }), 11.0, false, th.p.text_muted);
     }
     if let Some(e) = &app.load_error {
         ui.add_space(4.0);
@@ -244,19 +283,37 @@ fn otype_name(t: OrderType) -> &'static str {
     }
 }
 
+fn kv_colored(ui: &mut Ui, k: &str, v: &str, col: Color32, th: &Theme) {
+    let w = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(vec2(w, 20.0), Sense::hover());
+    ui.painter().text(pos2(rect.left(), rect.center().y), Align2::LEFT_CENTER, k, font(11.5, false), th.p.text_muted);
+    ui.painter().text(pos2(rect.right(), rect.center().y), Align2::RIGHT_CENTER, v, font(11.5, true), col);
+}
+
+fn signed_money(v: f64) -> String {
+    format!("{}{}", if v >= 0.0 { "+" } else { "-" }, fmt_price(v.abs(), 2))
+}
+
+fn fmt_qty_input(q: f64) -> String {
+    if !q.is_finite() || q <= 0.0 {
+        return String::new();
+    }
+    let s = format!("{:.6}", q);
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
 fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
     let w = ui.available_width();
-    // ---------------- summary
-    let mut prices: HashMap<String, f64> = HashMap::new();
-    for p in &app.paper.positions {
-        if let Some(px) = app.symbol_price(&p.symbol) {
-            prices.insert(p.symbol.clone(), px);
-        }
-    }
+    let prices = app.paper_prices();
     let unreal = app.paper.unrealized_all(&prices);
     let equity = app.paper.equity(&prices);
     let realized = app.paper.realized_pnl();
+    let margin_used = app.paper.margin_used();
+    let available = app.paper_available();
+    let initial = app.paper.initial_balance;
     let pnl_col = |v: f64| if v > 0.0 { th.p.up } else if v < 0.0 { th.p.down } else { th.p.text };
+
+    // ---------------- summary
     Frame::new()
         .fill(th.p.panel_alt)
         .stroke(Stroke::new(1.0, th.p.border))
@@ -264,44 +321,132 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
         .inner_margin(Margin::symmetric(10, 8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            label(ui, "PAPER ACCOUNT · USDT", 10.0, true, th.p.text_faint);
+            ui.horizontal(|ui| {
+                label(ui, "PAPER ACCOUNT · USD", 10.0, true, th.p.text_faint);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let pct = if initial > 0.0 { (equity - initial) / initial * 100.0 } else { 0.0 };
+                    label(ui, &format!("{}{:.2}%", if pct >= 0.0 { "+" } else { "" }, pct), 10.5, true, pnl_col(pct));
+                });
+            });
             ui.add_space(2.0);
             ui.horizontal(|ui| {
                 label(ui, &fmt_price(equity, 2), 20.0, true, th.p.text);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    label(ui, &format!("{}{}", if unreal >= 0.0 { "+" } else { "" }, fmt_price(unreal, 2)), 12.5, true, pnl_col(unreal));
+                    let bg = with_alpha(pnl_col(unreal), 0.16);
+                    let txt = signed_money(unreal);
+                    let g = ui.painter().layout_no_wrap(txt.clone(), font(11.0, true), pnl_col(unreal));
+                    let (r, _) = ui.allocate_exact_size(vec2(g.size().x + 14.0, 20.0), Sense::hover());
+                    ui.painter().rect_filled(r, CornerRadius::same(4), bg);
+                    ui.painter().text(r.center(), Align2::CENTER_CENTER, txt, font(11.0, true), pnl_col(unreal));
+                    let _ = g;
                 });
             });
-            kv(ui, "Balance", &format!("{} USDT", fmt_price(app.paper.balance, 2)), th);
-            kv(ui, "Unrealized P&L", &format!("{}{}", if unreal >= 0.0 { "+" } else { "" }, fmt_price(unreal, 2)), th);
-            kv(ui, "Realized P&L", &format!("{}{}", if realized >= 0.0 { "+" } else { "" }, fmt_price(realized, 2)), th);
+            ui.add_space(2.0);
+            kv(ui, "Balance", &format!("{} USD", fmt_price(app.paper.balance, 2)), th);
+            kv_colored(ui, "Unrealized P&L", &signed_money(unreal), pnl_col(unreal), th);
+            kv_colored(ui, "Realized P&L", &signed_money(realized), pnl_col(realized), th);
+            kv(ui, "Margin used", &format!("{} USD", fmt_price(margin_used, 2)), th);
+            kv(ui, "Buying power", &format!("{} USD", fmt_price(available, 2)), th);
+        });
+    ui.add_space(8.0);
+
+    // ---------------- balance / reset
+    Frame::new()
+        .fill(th.p.panel_alt)
+        .stroke(Stroke::new(1.0, th.p.border))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::symmetric(10, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            label(ui, "STARTING BALANCE & RESET", 10.0, true, th.p.text_faint);
+            ui.add_space(3.0);
+            ui.horizontal(|ui| {
+                text_field(ui, &mut app.paper_balance_input, "10000", 118.0, th);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if btn_w(ui, "Reset account", 96.0, false, true, th)
+                        .on_hover_text("Reset balance to the amount above and clear positions, orders & history")
+                        .clicked()
+                    {
+                        let dirty = !app.paper.positions.is_empty() || !app.paper.orders.is_empty() || !app.paper.history.is_empty();
+                        if dirty {
+                            app.paper_confirm_reset = true;
+                        } else {
+                            app.reset_paper_from_input();
+                        }
+                    }
+                });
+            });
+            ui.add_space(3.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 3.0;
+                for (label_txt, preset) in [("50", 50.0), ("1,000", 1_000.0), ("10,000", 10_000.0), ("100,000", 100_000.0)] {
+                    if btn_small(ui, label_txt, false, true, th)
+                        .on_hover_text(format!("Set starting balance to {label_txt} USD"))
+                        .clicked()
+                    {
+                        app.paper_balance_input = fmt_balance_input(preset);
+                        app.paper_confirm_reset = false;
+                    }
+                }
+            });
+            if app.paper_confirm_reset {
+                ui.add_space(4.0);
+                let npos = app.paper.positions.len();
+                let nord = app.paper.orders.len();
+                label(
+                    ui,
+                    &format!("Resetting closes {npos} position(s), cancels {nord} order(s) and clears history. Continue?"),
+                    10.5,
+                    false,
+                    th.p.warning,
+                );
+                ui.add_space(3.0);
+                ui.horizontal(|ui| {
+                    if btn_primary(ui, "Confirm reset", th.p.down, Color32::WHITE, 110.0, 24.0, true).clicked() {
+                        app.reset_paper_from_input();
+                    }
+                    if btn_small(ui, "Cancel", false, true, th).clicked() {
+                        app.paper_confirm_reset = false;
+                    }
+                });
+            } else {
+                ui.add_space(2.0);
+                label(ui, "Simulated funds only · resets positions, orders and history.", 10.0, false, th.p.text_faint);
+            }
         });
     ui.add_space(10.0);
 
     // ---------------- order form
-    label(ui, "PAPER ORDER", 10.0, true, th.p.text_faint);
+    let cur_ticker = symbol_info(&app.symbol).ticker().to_string();
+    let cur_price = app.current_price();
+    ui.horizontal(|ui| {
+        label(ui, "PAPER ORDER", 10.0, true, th.p.text_faint);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let px = cur_price.map(|p| fmt_price_auto(p)).unwrap_or_else(|| "—".into());
+            label(ui, &format!("{cur_ticker}  {px}"), 11.0, true, th.p.text_muted);
+        });
+    });
     ui.add_space(4.0);
     let buy = app.paper_side == Side::Buy;
     let half = (w - 6.0) * 0.5;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
-        let r_buy = if buy {
-            btn_primary(ui, "Buy / Long", th.p.buy, Color32::from_rgb(10, 20, 18), half, 30.0, true)
+        if buy {
+            btn_primary(ui, "Buy / Long", th.p.buy, Color32::from_rgb(10, 20, 18), half, 30.0, true);
         } else {
             let r = btn_w(ui, "Buy / Long", half, false, true, th);
             if r.clicked() {
                 app.paper_side = Side::Buy;
+                app.paper_msg = None;
             }
-            r
-        };
-        let _ = r_buy;
-        let sell = !buy;
-        if sell {
+        }
+        if !buy {
             btn_primary(ui, "Sell / Short", th.p.sell, Color32::WHITE, half, 30.0, true);
         } else {
             let r = btn_w(ui, "Sell / Short", half, false, true, th);
             if r.clicked() {
                 app.paper_side = Side::Sell;
+                app.paper_msg = None;
             }
         }
     });
@@ -320,27 +465,52 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
         });
     });
     if app.paper_type != OrderType::Market && app.paper_price.is_empty() {
-        if let Some(p) = app.current_price() {
+        if let Some(p) = cur_price {
             let dec = symbol_info(&app.symbol).price_decimals();
             app.paper_price = format!("{:.*}", dec, p);
         }
     }
     let base = symbol_info(&app.symbol).base.clone();
+    if app.paper_type != OrderType::Market {
+        let t = if app.paper_type == OrderType::Limit { "Limit price" } else { "Stop price" };
+        ui.horizontal(|ui| {
+            label(ui, &format!("{t} (USD)"), 12.0, false, th.p.text_muted);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                text_field(ui, &mut app.paper_price, "0.00", 140.0, th);
+            });
+        });
+    }
     ui.horizontal(|ui| {
         label(ui, &format!("Quantity ({base})"), 12.0, false, th.p.text_muted);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             text_field(ui, &mut app.paper_qty, "0.00", 140.0, th);
         });
     });
-    if app.paper_type != OrderType::Market {
-        let t = if app.paper_type == OrderType::Limit { "Limit price" } else { "Stop price" };
-        ui.horizontal(|ui| {
-            label(ui, &format!("{t} (USDT)"), 12.0, false, th.p.text_muted);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                text_field(ui, &mut app.paper_price, "0.00", 140.0, th);
-            });
-        });
-    }
+    // quick sizing: 25% / 50% / 75% / Max of buying power
+    let ref_price = if app.paper_type == OrderType::Market {
+        cur_price
+    } else {
+        crate::state::parse_num(&app.paper_price).filter(|p| *p > 0.0).or(cur_price)
+    };
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 3.0;
+        label(ui, "Size", 11.0, false, th.p.text_faint);
+        for (txt, frac) in [("25%", 0.25f64), ("50%", 0.50), ("75%", 0.75), ("Max", 1.0)] {
+            if btn_small(ui, txt, false, true, th)
+                .on_hover_text("Set quantity from available buying power")
+                .clicked()
+            {
+                if let Some(px) = ref_price {
+                    let avail_now = app.paper_available();
+                    let q = fmt_qty_input(avail_now * frac / px);
+                    if !q.is_empty() {
+                        app.paper_qty = q;
+                        app.paper_msg = None;
+                    }
+                }
+            }
+        }
+    });
     ui.horizontal(|ui| {
         label(ui, "Stop loss", 12.0, false, th.p.text_muted);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -353,7 +523,24 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
             text_field(ui, &mut app.paper_tp, "optional", 110.0, th);
         });
     });
-    ui.add_space(6.0);
+    // estimated order value vs buying power
+    {
+        let qty_v = crate::state::parse_num(&app.paper_qty).filter(|q| *q > 0.0);
+        let est = match (qty_v, ref_price) { (Some(q), Some(p)) => q * p, _ => 0.0 };
+        let over = est > available + 1e-6;
+        ui.add_space(2.0);
+        kv_colored(
+            ui,
+            "Est. value",
+            &format!("{} USD", fmt_price(est.max(0.0), 2)),
+            if over { th.p.down } else { th.p.text },
+            th,
+        );
+        if over {
+            label(ui, "Exceeds buying power", 10.5, false, th.p.down);
+        }
+    }
+    ui.add_space(5.0);
     let (btn_col, btn_txt, btn_fg) = if app.paper_side == Side::Buy {
         (th.p.buy, format!("Place paper BUY {}", base), Color32::from_rgb(10, 20, 18))
     } else {
@@ -369,7 +556,16 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
     ui.add_space(10.0);
 
     // ---------------- positions
-    label(ui, &format!("OPEN POSITIONS ({})", app.paper.positions.len()), 10.0, true, th.p.text_faint);
+    ui.horizontal(|ui| {
+        label(ui, &format!("OPEN POSITIONS ({})", app.paper.positions.len()), 10.0, true, th.p.text_faint);
+        if !app.paper.positions.is_empty() {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if btn_small(ui, "Close all", false, true, th).clicked() {
+                    app.close_all_paper();
+                }
+            });
+        }
+    });
     ui.add_space(4.0);
     let mut close_id: Option<u64> = None;
     if app.paper.positions.is_empty() {
@@ -393,7 +589,11 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
                     let (tag_rect, _) = ui.allocate_exact_size(vec2(42.0, 18.0), Sense::hover());
                     ui.painter().rect_filled(tag_rect, CornerRadius::same(4), with_alpha(side_col, 0.18));
                     ui.painter().text(tag_rect.center(), Align2::CENTER_CENTER, if long { "LONG" } else { "SHORT" }, font(10.0, true), side_col);
-                    label(ui, &format!("{}  {} @ {}", symbol_info(&pos.symbol).pair_label(), rchart_core::fmt_qty(pos.qty), fmt_price_auto(pos.entry)), 12.0, true, th.p.text);
+                    label(ui, &format!("{}  {}", symbol_info(&pos.symbol).pair_label(), rchart_core::fmt_qty(pos.qty)), 12.0, true, th.p.text);
+                });
+                ui.add_space(1.0);
+                ui.horizontal(|ui| {
+                    label(ui, &format!("Entry {} · Last {}", fmt_price_auto(pos.entry), fmt_price_auto(price)), 10.5, false, th.p.text_muted);
                 });
                 ui.horizontal(|ui| {
                     label(ui, &format!("{}{:.2} ({}{:.2}%)", if pnl >= 0.0 { "+" } else { "" }, pnl, if pnl_pct >= 0.0 { "+" } else { "" }, pnl_pct), 12.0, true, pnl_col(pnl));
@@ -411,7 +611,7 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
                             pos.stop_loss.map(fmt_price_auto).unwrap_or_else(|| "—".into()),
                             pos.take_profit.map(fmt_price_auto).unwrap_or_else(|| "—".into())
                         ),
-                        10.5,
+                        10.0,
                         false,
                         th.p.text_muted,
                     );
@@ -425,7 +625,16 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
     ui.add_space(6.0);
 
     // ---------------- pending orders
-    label(ui, &format!("PENDING ORDERS ({})", app.paper.orders.len()), 10.0, true, th.p.text_faint);
+    ui.horizontal(|ui| {
+        label(ui, &format!("PENDING ORDERS ({})", app.paper.orders.len()), 10.0, true, th.p.text_faint);
+        if !app.paper.orders.is_empty() {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if btn_small(ui, "Cancel all", false, true, th).clicked() {
+                    app.cancel_all_paper_orders();
+                }
+            });
+        }
+    });
     ui.add_space(4.0);
     let mut cancel_id: Option<u64> = None;
     if app.paper.orders.is_empty() {
@@ -443,7 +652,14 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
                 ui.horizontal(|ui| {
                     label(
                         ui,
-                        &format!("{} {}  {}  @ {}", otype_name(o.order_type), side_name(o.side), rchart_core::fmt_qty(o.qty), fmt_price_auto(o.price)),
+                        &format!(
+                            "{} {}  {} {} @ {}",
+                            otype_name(o.order_type),
+                            symbol_info(&o.symbol).pair_label(),
+                            side_name(o.side),
+                            rchart_core::fmt_qty(o.qty),
+                            fmt_price_auto(o.price)
+                        ),
                         11.5,
                         true,
                         col,
@@ -459,41 +675,91 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
     }
     if let Some(id) = cancel_id {
         if app.paper.cancel_order(id) {
+            app.paper_msg = None;
             app.mark_dirty();
             app.toast("Pending order cancelled");
         }
     }
     ui.add_space(6.0);
 
-    // ---------------- history
-    if !app.paper.history.is_empty() {
-        label(ui, "RECENT FILLS", 10.0, true, th.p.text_faint);
-        ui.add_space(4.0);
-        let hist = &app.paper.history;
-        for f in hist.iter().rev().take(8) {
-            let (rect, _) = ui.allocate_exact_size(vec2(w, 22.0), Sense::hover());
-            let side_col = if f.side == Side::Buy { th.p.buy } else { th.p.sell };
-            ui.painter().text(pos2(rect.left(), rect.center().y), Align2::LEFT_CENTER, format!("{} {} {} @ {}", f.kind.to_uppercase(), side_name(f.side), rchart_core::fmt_qty(f.qty), fmt_price_auto(f.price)), font(11.0, false), th.p.text);
-            let (txt, col) = if f.pnl != 0.0 {
-                (format!("{}{:.2}", if f.pnl > 0.0 { "+" } else { "" }, f.pnl), pnl_col(f.pnl))
-            } else {
-                (side_col_label(f.side, th).0, side_col_label(f.side, th).1)
-            };
-            ui.painter().text(pos2(rect.right(), rect.center().y), Align2::RIGHT_CENTER, txt, font(11.0, true), col);
-            let _ = side_col;
-        }
-        ui.add_space(6.0);
-    }
-
-    ui.add_space(4.0);
+    // ---------------- trade history (full, scrollable)
+    let hist_total = app.paper.history.len();
+    let closed: Vec<f64> = app.paper.history.iter().filter(|f| f.kind != "open" && f.kind != "order").map(|f| f.pnl).collect();
+    let wins = closed.iter().filter(|p| **p > 0.0).count();
+    let win_rate = if closed.is_empty() { 0.0 } else { wins as f64 / closed.len() as f64 * 100.0 };
+    let net_closed: f64 = closed.iter().sum();
     ui.horizontal(|ui| {
-        if btn_small(ui, "Reset paper account", false, true, th).clicked() {
-            app.reset_paper();
-        }
+        label(ui, &format!("HISTORY ({hist_total})"), 10.0, true, th.p.text_faint);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            label(ui, "Simulated funds only", 10.5, false, th.p.text_faint);
+            if !closed.is_empty() {
+                label(ui, &format!("Win rate {win_rate:.0}% · {} closed", closed.len()), 10.0, false, th.p.text_faint);
+            }
         });
     });
+    ui.add_space(4.0);
+    if hist_total == 0 {
+        label(ui, "No trades yet. Filled orders and closed positions will appear here.", 11.5, false, th.p.text_muted);
+    } else {
+        // summary strip
+        Frame::new()
+            .fill(th.p.panel_alt)
+            .stroke(Stroke::new(1.0, th.p.border))
+            .corner_radius(CornerRadius::same(6))
+            .inner_margin(Margin::symmetric(8, 5))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    label(ui, &format!("Fills {hist_total}"), 10.5, false, th.p.text_muted);
+                    label(ui, &format!("Trades {}", closed.len()), 10.5, false, th.p.text_muted);
+                    label(ui, &format!("Wins {wins}"), 10.5, false, th.p.up);
+                    let net_txt = format!("Net {}", signed_money(net_closed));
+                    label(ui, &net_txt, 10.5, true, pnl_col(net_closed));
+                });
+            });
+        ui.add_space(4.0);
+        egui::ScrollArea::vertical()
+            .id_salt("paper_history_scroll")
+            .max_height(260.0)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                for f in app.paper.history.iter().rev() {
+                    let (kind_txt, kind_col) = match (f.kind.as_str(), f.side) {
+                        ("open", Side::Buy) => ("BUY OPEN", th.p.buy),
+                        ("open", Side::Sell) => ("SELL OPEN", th.p.sell),
+                        ("order", Side::Buy) => ("BUY FILL", th.p.buy),
+                        ("order", Side::Sell) => ("SELL FILL", th.p.sell),
+                        ("close", _) => ("CLOSE", th.p.accent),
+                        ("sl", _) => ("STOP LOSS", th.p.down),
+                        ("tp", _) => ("TAKE PROFIT", th.p.up),
+                        (_, Side::Buy) => ("BUY", th.p.buy),
+                        (_, Side::Sell) => ("SELL", th.p.sell),
+                    };
+                    let (rect, resp) = ui.allocate_exact_size(vec2(w, 36.0), Sense::hover());
+                    if resp.hovered() {
+                        ui.painter().rect_filled(rect, CornerRadius::same(4), th.p.hover);
+                    }
+                    let sym = symbol_info(&f.symbol).ticker().to_string();
+                    let top = format!("{kind_txt}  {sym}  {}", rchart_core::fmt_qty(f.qty));
+                    ui.painter().text(pos2(rect.left() + 4.0, rect.top() + 11.0), Align2::LEFT_CENTER, top, font(11.0, true), kind_col);
+                    let when = fmt_utc_datetime(f.ts);
+                    let bottom = format!("@ {}  ·  {}", fmt_price_auto(f.price), when);
+                    ui.painter().text(pos2(rect.left() + 4.0, rect.top() + 25.0), Align2::LEFT_CENTER, bottom, font(10.0, false), th.p.text_muted);
+                    let (txt, col) = if f.kind == "open" || f.kind == "order" {
+                        ("—".to_string(), th.p.text_faint)
+                    } else {
+                        (format!("{}{:.2}", if f.pnl >= 0.0 { "+" } else { "" }, f.pnl), pnl_col(f.pnl))
+                    };
+                    ui.painter().text(pos2(rect.right() - 4.0, rect.center().y), Align2::RIGHT_CENTER, txt, font(11.0, true), col);
+                    ui.painter().line_segment(
+                        [pos2(rect.left() + 4.0, rect.bottom() - 0.5), pos2(rect.right() - 4.0, rect.bottom() - 0.5)],
+                        Stroke::new(1.0, with_alpha(th.p.border, 0.7)),
+                    );
+                }
+            });
+    }
+    ui.add_space(8.0);
 }
 
 fn side_col_label(s: Side, th: &Theme) -> (String, Color32) {
@@ -592,7 +858,7 @@ pub fn drawing_toolbar(ctx: &Context, app: &mut App, geom: &Geom, data: &[Candle
             d.color = hexc.to_string();
             let filled = matches!(
                 d.kind,
-                DrawingKind::ParallelChannel | DrawingKind::Rectangle | DrawingKind::Ellipse | DrawingKind::FibRetracement
+                DrawingKind::ParallelChannel | DrawingKind::Rectangle | DrawingKind::Ellipse | DrawingKind::Triangle | DrawingKind::FibRetracement
             );
             d.fill_color = if filled { Some(format!("{}33", hexc.trim_start_matches('#'))) } else { None };
         }

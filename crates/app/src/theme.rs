@@ -1,4 +1,6 @@
 //! Colour system and egui style integration for RustChart.
+//! Dark palette mirrors the classic TradingView dark terminal: #131722 canvas,
+//! #2a2e39 borders, #d1d4dc text, #2962ff accent, #26a69a / #ef5350 candles.
 
 use egui::{Color32, Context, FontFamily, FontId, Stroke};
 
@@ -25,6 +27,8 @@ pub struct Palette {
     pub warning: Color32,
     pub hover: Color32,
     pub selected: Color32,
+    /// Foreground colour on top of a `selected` background.
+    pub sel_text: Color32,
     pub chart_bg: Color32,
     pub grid: Color32,
     pub crosshair: Color32,
@@ -49,26 +53,27 @@ pub fn hex(s: &str) -> Color32 {
 impl Palette {
     pub fn dark() -> Self {
         Self {
-            bg: hex("#0e1116"),
+            bg: hex("#131722"),
             panel: hex("#131722"),
-            panel_alt: hex("#1c2128"),
-            elevated: hex("#1f2430"),
+            panel_alt: hex("#1e222d"),
+            elevated: hex("#1e222d"),
             border: hex("#2a2e39"),
             text: hex("#d1d4dc"),
-            text_muted: hex("#8792a1"),
-            text_faint: hex("#59606d"),
+            text_muted: hex("#8a8f9c"),
+            text_faint: hex("#5d606b"),
             accent: hex("#2962ff"),
-            accent_hover: hex("#4a78f5"),
+            accent_hover: hex("#1e53e5"),
             up: hex("#26a69a"),
             down: hex("#ef5350"),
-            warning: hex("#ffd60a"),
-            hover: hex("#1f2430"),
-            selected: hex("#2a4a9e"),
-            chart_bg: hex("#0e1116"),
-            grid: hex("#22252e"),
-            crosshair: hex("#717887"),
-            axis_text: hex("#8792a1"),
-            tooltip_bg: hex("#1f2430"),
+            warning: hex("#ff9800"),
+            hover: hex("#1e222d"),
+            selected: hex("#2a2e39"),
+            sel_text: hex("#ffffff"),
+            chart_bg: hex("#131722"),
+            grid: hex("#1e222d"),
+            crosshair: hex("#758696"),
+            axis_text: hex("#b2b5be"),
+            tooltip_bg: hex("#1e222d"),
             buy: hex("#26a69a"),
             sell: hex("#ef5350"),
         }
@@ -76,29 +81,34 @@ impl Palette {
 
     pub fn light() -> Self {
         Self {
-            bg: hex("#f0f3f8"),
+            bg: hex("#ffffff"),
             panel: hex("#ffffff"),
-            panel_alt: hex("#f7f9fc"),
+            panel_alt: hex("#f0f3fa"),
             elevated: hex("#ffffff"),
-            border: hex("#d9dee6"),
-            text: hex("#292f38"),
-            text_muted: hex("#607080"),
-            text_faint: hex("#909db1"),
-            accent: hex("#2196f3"),
-            accent_hover: hex("#0d8bf2"),
-            up: hex("#1b5e20"),
-            down: hex("#c62828"),
-            warning: hex("#f57c00"),
-            hover: hex("#e8eaf6"),
-            selected: hex("#c5cae9"),
+            border: hex("#e0e3eb"),
+            text: hex("#131722"),
+            text_muted: hex("#787b86"),
+            text_faint: hex("#b2b5be"),
+            accent: hex("#2962ff"),
+            accent_hover: hex("#1e53e5"),
+            up: hex("#26a69a"),
+            down: hex("#ef5350"),
+            warning: hex("#ff9800"),
+            hover: hex("#f0f3fa"),
+            selected: hex("#e3effd"),
+            sel_text: hex("#2962ff"),
             chart_bg: hex("#ffffff"),
-            grid: hex("#e1e5ea"),
-            crosshair: hex("#788499"),
-            axis_text: hex("#607080"),
-            tooltip_bg: hex("#21242d"),
-            buy: hex("#1b5e20"),
-            sell: hex("#c62828"),
+            grid: hex("#f0f3fa"),
+            crosshair: hex("#9598a1"),
+            axis_text: hex("#787b86"),
+            tooltip_bg: hex("#ffffff"),
+            buy: hex("#26a69a"),
+            sell: hex("#ef5350"),
         }
+    }
+
+    pub fn is_dark(&self) -> bool {
+        self.panel.r() < 128
     }
 }
 
@@ -128,17 +138,17 @@ impl Theme {
         if up { self.p.up } else { self.p.down }
     }
 
-    /// Palette used for indicator plots (indexed by colour slot).
+    /// Palette used for indicator plots (TradingView-like plot colours).
     pub fn indicator_palette(&self) -> [Color32; 8] {
         [
-            hex("#4c8dff"),
-            hex("#ff9f43"),
-            hex("#f6465d"),
-            hex("#1fc7a0"),
-            hex("#b388ff"),
+            hex("#2962ff"),
+            hex("#ff9800"),
+            hex("#f23645"),
+            hex("#089981"),
+            hex("#9c27b0"),
             hex("#f7d154"),
-            hex("#22d3ee"),
-            hex("#ff6fb5"),
+            hex("#00bcd4"),
+            hex("#e91e63"),
         ]
     }
 
@@ -158,44 +168,44 @@ impl Theme {
         v.panel_fill = p.panel;
         v.window_fill = p.panel_alt;
         v.window_stroke = Stroke::new(1.0, p.border);
-        v.extreme_bg_color = p.bg;
+        v.extreme_bg_color = p.panel_alt;
         v.faint_bg_color = p.panel_alt;
-        v.code_bg_color = p.bg;
+        v.code_bg_color = p.panel_alt;
         v.override_text_color = Some(p.text);
         v.hyperlink_color = p.accent;
         v.warn_fg_color = p.warning;
         v.error_fg_color = p.down;
-        v.selection.bg_fill = p.selected;
+        v.selection.bg_fill = p.accent.gamma_multiply(0.45);
         v.selection.stroke = Stroke::new(1.0, p.accent);
         v.widgets.noninteractive.bg_fill = p.panel;
         v.widgets.noninteractive.weak_bg_fill = p.panel;
         v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, p.border);
         v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, p.text);
-        v.widgets.inactive.bg_fill = p.elevated;
+        v.widgets.inactive.bg_fill = p.panel_alt;
         v.widgets.inactive.weak_bg_fill = p.panel_alt;
         v.widgets.inactive.bg_stroke = Stroke::new(1.0, p.border);
         v.widgets.inactive.fg_stroke = Stroke::new(1.0, p.text);
         v.widgets.hovered.bg_fill = p.hover;
         v.widgets.hovered.weak_bg_fill = p.hover;
-        v.widgets.hovered.bg_stroke = Stroke::new(1.0, p.accent);
+        v.widgets.hovered.bg_stroke = Stroke::new(1.0, p.border);
         v.widgets.hovered.fg_stroke = Stroke::new(1.0, p.text);
         v.widgets.active.bg_fill = p.selected;
         v.widgets.active.weak_bg_fill = p.selected;
         v.widgets.active.bg_stroke = Stroke::new(1.0, p.accent);
-        v.widgets.active.fg_stroke = Stroke::new(1.0, p.text);
+        v.widgets.active.fg_stroke = Stroke::new(1.0, p.sel_text);
         v.widgets.open.bg_fill = p.selected;
         v.widgets.open.weak_bg_fill = p.selected;
         v.window_shadow = egui::epaint::Shadow {
-            offset: [0, 6],
-            blur: 18,
+            offset: [0, 8],
+            blur: 24,
             spread: 0,
-            color: Color32::from_black_alpha(90),
+            color: Color32::from_black_alpha(if p.is_dark() { 120 } else { 40 }),
         };
         v.popup_shadow = v.window_shadow;
         style.visuals = v;
         style.spacing.item_spacing = egui::vec2(6.0, 4.0);
         style.spacing.button_padding = egui::vec2(8.0, 4.0);
-        style.spacing.scroll.bar_width = 8.0;
+        style.spacing.scroll.bar_width = 6.0;
         ctx.set_style(style);
     }
 }

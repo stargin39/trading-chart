@@ -2,7 +2,6 @@
 //! legend actions, context menu and delegation of pointer drawing logic.
 
 use crate::chart_geo::{symbol_decimals, Geom, SubPane};
-use crate::chart_header;
 use crate::chart_input;
 use crate::panels;
 use crate::state::{App, ChartType};
@@ -329,12 +328,7 @@ pub fn show(ui: &mut Ui, app: &mut App) {
     let ctx = ui.ctx().clone();
 
     let data: Vec<Candle> = app.effective_candles_slice().to_vec();
-    let header_h = chart_header::HEADER_H;
-    let chart_area = Rect::from_min_max(
-        pos2(area.left(), area.top() + header_h),
-        pos2(area.right(), area.bottom()),
-    );
-    let geom: Geom = build_geom(app, chart_area, &data);
+    let geom: Geom = build_geom(app, area, &data);
     let geom = Geom { subs: geom.subs.clone(), ..geom };
 
     let hover = resp.hover_pos().filter(|p| area.contains(*p));
@@ -348,16 +342,11 @@ pub fn show(ui: &mut Ui, app: &mut App) {
         app.ctx_price = None;
     }
 
-    // legend / sub-pane header zones and the chart header overlay
+    // chart legend zones (indicator settings / remove buttons)
     let mut zones: Vec<(Rect, ChartZone)> = Vec::new();
     {
         let painter = ui.painter_at(area);
         crate::chart_paint::paint(app, &app.th, &painter, &geom, &data, hover, &mut zones);
-        let header_rect = Rect::from_min_max(
-            pos2(area.left(), area.top()),
-            pos2(area.right(), area.top() + header_h),
-        );
-        chart_header::paint(app, &app.th, &painter, header_rect, &mut zones, hover);
     }
 
     let click_pos = resp.interact_pointer_pos();
@@ -374,23 +363,6 @@ pub fn show(ui: &mut Ui, app: &mut App) {
                             if i < app.indicators.len() {
                                 app.dialog = Dialog::IndicatorSettings(i);
                             }
-                        }
-                        ChartZone::HeaderTf(tf) => {
-                            let s = app.symbol.clone();
-                            app.apply_symbol(s, tf);
-                        }
-                        ChartZone::HeaderChartType => {
-                            app.chart_type = next_chart_type(app.chart_type);
-                            app.mark_dirty();
-                        }
-                        ChartZone::HeaderIndicators => {
-                            app.dialog = Dialog::Indicators;
-                            app.ind_query.clear();
-                        }
-                        ChartZone::HeaderVolume => app.toggle_volume(),
-                        ChartZone::HeaderFullscreen => {
-                            app.fullscreen = !app.fullscreen;
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(app.fullscreen));
                         }
                     }
                     break;

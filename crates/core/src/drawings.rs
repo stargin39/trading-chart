@@ -15,12 +15,17 @@ pub enum DrawingKind {
     Ray,
     ExtendedLine,
     HorizontalLine,
+    HorizontalRay,
     VerticalLine,
     ParallelChannel,
     Pitchfork,
     Rectangle,
     Ellipse,
+    Triangle,
     FibRetracement,
+    FibExtension,
+    FibChannel,
+    GannFan,
     TextNote,
     Arrow,
     Measure,
@@ -36,12 +41,17 @@ impl DrawingKind {
             DrawingKind::Ray => "Ray",
             DrawingKind::ExtendedLine => "Extended Line",
             DrawingKind::HorizontalLine => "Horizontal Line",
+            DrawingKind::HorizontalRay => "Horizontal Ray",
             DrawingKind::VerticalLine => "Vertical Line",
             DrawingKind::ParallelChannel => "Parallel Channel",
             DrawingKind::Pitchfork => "Pitchfork",
             DrawingKind::Rectangle => "Rectangle",
             DrawingKind::Ellipse => "Ellipse",
+            DrawingKind::Triangle => "Triangle",
             DrawingKind::FibRetracement => "Fib Retracement",
+            DrawingKind::FibExtension => "Fib Extension",
+            DrawingKind::FibChannel => "Fib Channel",
+            DrawingKind::GannFan => "Gann Fan",
             DrawingKind::TextNote => "Text Note",
             DrawingKind::Arrow => "Arrow",
             DrawingKind::Measure => "Measure",
@@ -54,8 +64,9 @@ impl DrawingKind {
     /// Fixed number of anchors (minimum anchors for `Brush`).
     pub fn anchor_count(self) -> usize {
         match self {
-            DrawingKind::TextNote => 1,
-            DrawingKind::ParallelChannel | DrawingKind::Pitchfork => 3,
+            DrawingKind::TextNote | DrawingKind::HorizontalRay => 1,
+            DrawingKind::ParallelChannel | DrawingKind::Pitchfork | DrawingKind::Triangle | DrawingKind::FibExtension => 3,
+            DrawingKind::FibChannel | DrawingKind::GannFan => 2,
             DrawingKind::TrendLine
             | DrawingKind::Ray
             | DrawingKind::ExtendedLine
@@ -97,8 +108,10 @@ impl Drawing {
     pub fn new(id: u64, kind: DrawingKind, points: Vec<ChartPoint>, color: &str) -> Drawing {
         let fill_color = match kind {
             DrawingKind::ParallelChannel
+            | DrawingKind::FibChannel
             | DrawingKind::Rectangle
             | DrawingKind::Ellipse
+            | DrawingKind::Triangle
             | DrawingKind::FibRetracement => {
                 if color.starts_with('#') && color.len() == 7 {
                     Some(format!("{}33", color))
@@ -125,6 +138,25 @@ impl Drawing {
 }
 
 pub const FIB_LEVELS: [f64; 7] = [0.0, 0.236, 0.382, 0.5, 0.618, 0.786, 1.0];
+
+/// Extension levels projected from the third anchor.
+pub const FIB_EXT_LEVELS: [f64; 6] = [0.0, 0.382, 0.618, 1.0, 1.618, 2.618];
+
+/// Gann fan price ratios relative to the 1x1 line: 1x1, 2x1, 1x2, 3x1, 1x3,
+/// 4x1, 1x4, 8x1, 1x8.
+pub const GANN_RATIOS: [f64; 9] = [1.0, 2.0, 0.5, 3.0, 1.0 / 3.0, 4.0, 0.25, 8.0, 1.0 / 8.0];
+
+/// Price of a Gann fan ray at `ratio` from an origin `o` through `p1`
+/// (the 1x1 ray passes through `p1`).
+pub fn gann_price(o: f64, p1: f64, ratio: f64) -> f64 {
+    o + (p1 - o) * ratio
+}
+
+/// Price of a Fibonacci extension level given trend anchors `p0`→`p1` and
+/// retracement anchor `p2` (level 0 sits on `p2`).
+pub fn fib_extension_price(p0: f64, p1: f64, p2: f64, level: f64) -> f64 {
+    p2 + (p1 - p0) * level
+}
 
 /// Price at a Fibonacci level between `p0` (level 0) and `p1` (level 1).
 pub fn fib_price(p0: f64, p1: f64, level: f64) -> f64 {
@@ -242,6 +274,8 @@ mod tests {
         assert_eq!(Rectangle.label(), "Rectangle");
         assert_eq!(Ellipse.label(), "Ellipse");
         assert_eq!(FibRetracement.label(), "Fib Retracement");
+        assert_eq!(FibChannel.label(), "Fib Channel");
+        assert_eq!(GannFan.label(), "Gann Fan");
         assert_eq!(TextNote.label(), "Text Note");
         assert_eq!(Arrow.label(), "Arrow");
         assert_eq!(Measure.label(), "Measure");
@@ -249,7 +283,7 @@ mod tests {
         assert_eq!(ShortPosition.label(), "Short Position");
         assert_eq!(Brush.label(), "Brush");
 
-        for k in [TrendLine, Ray, ExtendedLine, HorizontalLine, VerticalLine, Arrow, Measure, LongPosition, ShortPosition, Rectangle, Ellipse, FibRetracement] {
+        for k in [TrendLine, Ray, ExtendedLine, HorizontalLine, VerticalLine, Arrow, Measure, LongPosition, ShortPosition, Rectangle, Ellipse, FibRetracement, FibChannel, GannFan] {
             assert_eq!(k.anchor_count(), 2, "{:?}", k);
             assert!(!k.is_polyline());
         }
@@ -272,7 +306,7 @@ mod tests {
         assert!(line.text.is_empty());
         assert_eq!(line.color, "#112233");
 
-        for k in [DrawingKind::ParallelChannel, DrawingKind::Rectangle, DrawingKind::Ellipse, DrawingKind::FibRetracement] {
+        for k in [DrawingKind::ParallelChannel, DrawingKind::FibChannel, DrawingKind::Rectangle, DrawingKind::Ellipse, DrawingKind::FibRetracement] {
             let d = Drawing::new(7, k, pts.clone(), "#AABBCC");
             assert_eq!(d.fill_color.as_deref(), Some("#AABBCC33"), "{:?}", k);
             assert_eq!(d.id, 7);
@@ -307,6 +341,18 @@ mod tests {
         assert_eq!(fib_label(1.0), "1");
         assert_eq!(fib_label(0.236), "0.236");
         assert_eq!(fib_label(1.5), "1.5");
+    }
+
+    #[test]
+    fn gann_fan_prices_and_ratios() {
+        assert_eq!(GANN_RATIOS.len(), 9);
+        assert_eq!(GANN_RATIOS[0], 1.0);
+        assert!((GANN_RATIOS[1] - 2.0).abs() < 1e-12);
+        assert!((GANN_RATIOS[2] - 0.5).abs() < 1e-12);
+        assert_eq!(gann_price(100.0, 200.0, 1.0), 200.0);
+        assert_eq!(gann_price(100.0, 200.0, 0.0), 100.0);
+        assert!((gann_price(100.0, 200.0, 2.0) - 300.0).abs() < 1e-9);
+        assert!((gann_price(100.0, 200.0, 0.5) - 150.0).abs() < 1e-9);
     }
 
     #[test]

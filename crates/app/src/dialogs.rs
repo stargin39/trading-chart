@@ -4,8 +4,8 @@
 use crate::chart_input;
 use crate::icons::{paint_icon, Icon};
 use crate::state::App;
-use crate::theme::{font, with_alpha, Theme};
-use crate::widgets::{btn, btn_primary, btn_small, icon_btn, label, swatch, text_field};
+use crate::theme::{font, with_alpha, Theme, ThemeMode};
+use crate::widgets::{btn, btn_primary, btn_small, hsep, icon_btn, label, paint_symbol_badge, swatch, text_btn, text_field, truncate_to_width};
 use egui::{pos2, vec2, Align, Align2, Color32, CornerRadius, Id, Key, Layout, Order, Rect, RichText, Sense, Stroke, Ui};
 use rchart_core::{fmt_price, fmt_qty, AlertCondition, IndicatorCategory};
 use rchart_data::{search_symbols, symbol_info};
@@ -25,8 +25,8 @@ fn window_frame(th: &Theme) -> egui::Frame {
     egui::Frame::new()
         .fill(th.p.panel_alt)
         .stroke(Stroke::new(1.0, th.p.border))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(egui::Margin::same(16))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(egui::Margin::same(14))
         .shadow(egui::epaint::Shadow {
             offset: [0, 10],
             blur: 30,
@@ -47,16 +47,19 @@ fn header(ui: &mut Ui, title: &str, th: &Theme, close: &mut bool) {
     ui.add_space(6.0);
 }
 
-fn dim_backdrop(ctx: &egui::Context) {
+fn dim_backdrop(ctx: &egui::Context, app: &App) {
     let screen = ctx.screen_rect();
-    egui::Area::new(Id::new("rchart-dim"))
-        .order(Order::Foreground)
-        .fixed_pos(screen.min)
-        .interactable(false)
-        .show(ctx, |ui| {
-            let (rect, _) = ui.allocate_exact_size(screen.size(), Sense::hover());
-            ui.painter().rect_filled(rect, CornerRadius::same(0), Color32::from_black_alpha(96));
-        });
+    // Frosted-glass backdrop. The backdrop lives in the Middle layer (above
+    // panels/chart, below Foreground dialog windows) so the dialog itself stays
+    // bright. The tint is deliberately light: if GL blur is unavailable we must
+    // never fall back to a heavy dark scrim, only a subtle frosted wash.
+    let p = &app.th.p;
+    let (tint, fallback) = if app.th.mode == ThemeMode::Dark {
+        ([0.07, 0.08, 0.11, 0.22], Color32::from_rgba_unmultiplied(15, 18, 26, 150))
+    } else {
+        ([0.94, 0.95, 0.98, 0.20], Color32::from_rgba_unmultiplied(240, 242, 248, 120))
+    };
+    app.backdrop.paint(ctx, screen, tint, fallback);
 }
 
 /// Paint all dialogs; call once per frame before regular panels.
@@ -64,7 +67,7 @@ pub fn show(ctx: &egui::Context, app: &mut App) {
     if app.dialog == Dialog::None {
         return;
     }
-    dim_backdrop(ctx);
+    dim_backdrop(ctx, app);
     match app.dialog {
         Dialog::None => {}
         Dialog::Search => search_dialog(ctx, app),
@@ -83,85 +86,207 @@ fn search_dialog(ctx: &egui::Context, app: &mut App) {
     let mut close = false;
     let mut chosen: Option<String> = None;
     let mut star_toggle: Option<String> = None;
+    if ctx.input(|i| i.key_pressed(Key::Escape)) {
+        close = true;
+    }
     egui::Window::new("dlg_search")
         .title_bar(false)
+        .order(Order::Foreground)
         .collapsible(false)
         .resizable(false)
-        .anchor(Align2::CENTER_CENTER, [0.0, -20.0])
-        .fixed_size([440.0, 520.0])
+        .anchor(Align2::CENTER_CENTER, [0.0, -24.0])
+        .fixed_size([560.0, 560.0])
         .frame(window_frame(&th))
         .show(ctx, |ui| {
-            header(ui, "Symbol Search", &th, &mut close);
-            let resp = text_field(ui, &mut app.search_query, "Search symbol, e.g. BTC, ETH, SOL…", 400.0, &th);
-            if app.search_autofocus {
-                resp.request_focus();
-                app.search_autofocus = false;
-            }
-            let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            // ---- search field row
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let resp = text_field(ui, &mut app.search_query, "Search symbols — AAPL, EURUSD, Gold, BTC…", 488.0, &th);
+                if app.search_autofocus {
+                    resp.request_focus();
+                    app.search_autofocus = false;
+                }
+                if icon_btn(ui, Icon::Close, "Close (Esc)", false, true, &th, 28.0).clicked() {
+                    close = true;
+                }
+            });
+            let enter = ui.input(|i| i.key_pressed(Key::Enter));
             ui.add_space(8.0);
 
-            let q = app.search_query.trim().to_lowercase();
-            let results: Vec<rchart_data::SymbolInfo> = if q.is_empty() {
-                // favourites first, then the rest of the catalogue
-                let mut v: Vec<_> = app.watchlist.iter().filter_map(|s| {
-                    let i = symbol_info(s);
-                    if rchart_data::catalog().iter().any(|c| c.symbol == i.symbol) { Some(i) } else { None }
-                }).collect();
-                for c in rchart_data::catalog() {
-                    if !v.iter().any(|x| x.symbol == c.symbol) {
-                        v.push(c);
+            // ---- asset-class chips
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                for (key, title) in [("all", "All"), ("stocks", "Stocks"), ("indices", "Indices"), ("commodities", "Futures"), ("forex", "Forex"), ("crypto", "Crypto")] {
+                    let active = app.search_class == key;
+                    if text_btn(ui, title, active, true, &th).clicked() {
+                        app.search_class = key.to_string();
                     }
                 }
-                v
+            });
+            ui.add_space(2.0);
+            hsep(ui, &th);
+            ui.add_space(2.0);
+
+            // ---- build sectioned rows
+            #[derive(Clone)]
+            enum Row {
+                Head(&'static str),
+                Item(rchart_data::SymbolInfo),
+            }
+            let q = app.search_query.trim().to_lowercase();
+            let class_filter = app.search_class.clone();
+            let class_ok = |c: &str| class_filter == "all" || class_filter == c;
+            let mut rows: Vec<Row> = Vec::new();
+            let mut seen: Vec<String> = Vec::new();
+            let classes = [
+                ("stocks", "STOCKS"),
+                ("indices", "INDICES"),
+                ("commodities", "FUTURES"),
+                ("forex", "FOREX"),
+                ("crypto", "CRYPTO"),
+            ];
+            if q.is_empty() {
+                if class_filter == "all" && !app.watchlist.is_empty() {
+                    rows.push(Row::Head("WATCHLIST"));
+                    for w in &app.watchlist {
+                        let info = symbol_info(w);
+                        if !seen.contains(&info.symbol) {
+                            seen.push(info.symbol.clone());
+                            rows.push(Row::Item(info));
+                        }
+                    }
+                }
+                for (key, head) in classes {
+                    if !class_ok(key) {
+                        continue;
+                    }
+                    let per_class = if class_filter == "all" { 10 } else { 60 };
+                    let mut count = 0;
+                    let mut head_pushed = false;
+                    for info in rchart_data::catalog() {
+                        if info.class != key || seen.contains(&info.symbol) {
+                            continue;
+                        }
+                        if !head_pushed {
+                            rows.push(Row::Head(head));
+                            head_pushed = true;
+                        }
+                        seen.push(info.symbol.clone());
+                        rows.push(Row::Item(info.clone()));
+                        count += 1;
+                        if count >= per_class {
+                            break;
+                        }
+                    }
+                }
             } else {
-                search_symbols(&q)
-            };
+                let results: Vec<rchart_data::SymbolInfo> = search_symbols(&q)
+                    .into_iter()
+                    .filter(|i| class_ok(&i.class))
+                    .take(140)
+                    .collect();
+                for (key, head) in classes {
+                    let members: Vec<&rchart_data::SymbolInfo> = results.iter().filter(|i| i.class == key).collect();
+                    if members.is_empty() {
+                        continue;
+                    }
+                    rows.push(Row::Head(head));
+                    for i in members {
+                        rows.push(Row::Item(i.clone()));
+                    }
+                }
+            }
+
+            // Enter opens the first instrument result
             if enter {
-                if let Some(first) = results.first() {
+                if let Some(Row::Item(first)) = rows.iter().find(|r| matches!(r, Row::Item(_))) {
                     chosen = Some(first.symbol.clone());
                 }
             }
-            if results.is_empty() {
-                ui.add_space(30.0);
-                ui.vertical_centered(|ui| label(ui, "No symbols match your search", 13.0, false, th.p.text_muted));
+            if rows.iter().all(|r| matches!(r, Row::Head(_))) {
+                ui.add_space(36.0);
+                ui.vertical_centered(|ui| {
+                    label(ui, "No symbols match your search", 13.0, false, th.p.text_muted);
+                    ui.add_space(4.0);
+                    label(ui, "Try a ticker (AAPL, EURUSD, USTEC), a company or a currency.", 11.0, false, th.p.text_faint);
+                });
             }
+
             let row_w = ui.available_width();
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
-                .max_height(420.0)
+                .max_height(448.0)
                 .show(ui, |ui| {
-                    let mut last_cat: Option<IndicatorCategory> = None;
-                    let _ = &mut last_cat;
-                    for info in &results {
-                        let (rect, resp) = ui.allocate_exact_size(vec2(row_w, 44.0), Sense::click());
-                        let hovered = resp.hovered();
-                        if hovered {
-                            ui.painter().rect_filled(rect, CornerRadius::same(6), th.p.hover);
-                        }
-                        let arrow = Rect::from_center_size(pos2(rect.right() - 18.0, rect.center().y), vec2(22.0, 22.0));
-                        let star_area = Rect::from_min_max(pos2(rect.right() - 46.0, rect.top()), pos2(rect.right() - 32.0, rect.bottom()));
-                        let watched = app.in_watchlist(&info.symbol);
-                        paint_icon(
-                            ui.painter(),
-                            if watched { Icon::StarFilled } else { Icon::Star },
-                            Rect::from_center_size(pos2(rect.right() - 32.0, rect.center().y), vec2(16.0, 16.0)),
-                            if watched { th.p.warning } else { th.p.text_muted },
-                            th.p.panel_alt,
-                            1.3,
-                        );
-                        let _ = arrow;
-                        let pcol = if info.symbol == app.symbol { th.p.accent } else { th.p.text };
-                        ui.painter().text(pos2(rect.left() + 10.0, rect.top() + 13.0), Align2::LEFT_CENTER, info.pair_label(), font(13.0, true), pcol);
-                        ui.painter().text(pos2(rect.left() + 10.0, rect.top() + 30.0), Align2::LEFT_CENTER, info.description.as_str(), font(11.0, false), th.p.text_muted);
-                        if let Some(price) = app.symbol_price(&info.symbol) {
-                            ui.painter().text(pos2(rect.right() - 60.0, rect.center().y), Align2::RIGHT_CENTER, fmt_price(price, info.price_decimals()), font(12.0, false), th.p.text_muted);
-                        }
-                        if resp.clicked() {
-                            if let Some(pos) = resp.interact_pointer_pos() {
-                                if star_area.contains(pos) {
-                                    star_toggle = Some(info.symbol.clone());
-                                } else {
-                                    chosen = Some(info.symbol.clone());
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    for row in &rows {
+                        match row {
+                            Row::Head(title) => {
+                                let (hr, _) = ui.allocate_exact_size(vec2(row_w, 26.0), Sense::hover());
+                                ui.painter().text(
+                                    pos2(hr.left() + 6.0, hr.bottom() - 9.0),
+                                    Align2::LEFT_CENTER,
+                                    *title,
+                                    font(10.5, true),
+                                    th.p.text_muted,
+                                );
+                            }
+                            Row::Item(info) => {
+                                let (rect, resp) = ui.allocate_exact_size(vec2(row_w, 46.0), Sense::click());
+                                if resp.hovered() {
+                                    ui.painter().rect_filled(rect, CornerRadius::same(4), th.p.hover);
+                                }
+                                let star_area = Rect::from_center_size(pos2(rect.right() - 20.0, rect.center().y), vec2(26.0, 26.0));
+                                let watched = app.in_watchlist(&info.symbol);
+                                paint_symbol_badge(ui.painter(), pos2(rect.left() + 22.0, rect.center().y), 12.0, info);
+                                let pcol = if info.symbol == app.symbol { th.p.accent } else { th.p.text };
+                                ui.painter().text(
+                                    pos2(rect.left() + 44.0, rect.top() + 15.0),
+                                    Align2::LEFT_CENTER,
+                                    info.ticker(),
+                                    font(13.0, true),
+                                    pcol,
+                                );
+                                let desc_max = (rect.width() - 44.0 - 210.0).max(80.0);
+                                let desc = truncate_to_width(ui.painter(), &info.description, font(11.0, false), desc_max);
+                                ui.painter().text(
+                                    pos2(rect.left() + 44.0, rect.top() + 32.0),
+                                    Align2::LEFT_CENTER,
+                                    desc,
+                                    font(11.0, false),
+                                    th.p.text_muted,
+                                );
+                                ui.painter().text(
+                                    pos2(rect.right() - 150.0, rect.center().y),
+                                    Align2::RIGHT_CENTER,
+                                    info.exchange_tag(),
+                                    font(10.0, false),
+                                    th.p.text_faint,
+                                );
+                                if let Some(price) = app.symbol_price(&info.symbol) {
+                                    ui.painter().text(
+                                        pos2(rect.right() - 42.0, rect.center().y),
+                                        Align2::RIGHT_CENTER,
+                                        fmt_price(price, info.price_decimals()),
+                                        font(12.0, false),
+                                        th.p.text_muted,
+                                    );
+                                }
+                                paint_icon(
+                                    ui.painter(),
+                                    if watched { Icon::StarFilled } else { Icon::Star },
+                                    Rect::from_center_size(star_area.center(), vec2(16.0, 16.0)),
+                                    if watched { th.p.warning } else if star_area.contains(resp.hover_pos().unwrap_or(pos2(-1.0, -1.0))) { th.p.text } else { th.p.text_faint },
+                                    th.p.panel_alt,
+                                    1.3,
+                                );
+                                if resp.clicked() {
+                                    if let Some(pos) = resp.interact_pointer_pos() {
+                                        if star_area.contains(pos) {
+                                            star_toggle = Some(info.symbol.clone());
+                                        } else {
+                                            chosen = Some(info.symbol.clone());
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -170,7 +295,7 @@ fn search_dialog(ctx: &egui::Context, app: &mut App) {
             // footer hint
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                label(ui, "Enter to open the first result  ·  ★ toggles watchlist", 10.5, false, th.p.text_faint);
+                label(ui, "Enter opens the first result  ·  the star toggles the watchlist  ·  Esc closes", 10.5, false, th.p.text_faint);
             });
         });
     if let Some(s) = star_toggle {
@@ -195,6 +320,7 @@ fn indicators_dialog(ctx: &egui::Context, app: &mut App) {
     let mut add: Option<String> = None;
     egui::Window::new("dlg_indicators")
         .title_bar(false)
+        .order(Order::Foreground)
         .collapsible(false)
         .resizable(false)
         .anchor(Align2::CENTER_CENTER, [0.0, -20.0])
@@ -287,6 +413,7 @@ fn indicator_settings_dialog(ctx: &egui::Context, app: &mut App, idx: usize) {
 
     egui::Window::new("dlg_ind_settings")
         .title_bar(false)
+        .order(Order::Foreground)
         .collapsible(false)
         .resizable(false)
         .anchor(Align2::CENTER_CENTER, [0.0, -20.0])
@@ -388,6 +515,7 @@ fn alert_dialog(ctx: &egui::Context, app: &mut App) {
     }
     egui::Window::new("dlg_alert")
         .title_bar(false)
+        .order(Order::Foreground)
         .collapsible(false)
         .resizable(false)
         .anchor(Align2::CENTER_CENTER, [0.0, -20.0])
@@ -395,7 +523,8 @@ fn alert_dialog(ctx: &egui::Context, app: &mut App) {
         .frame(window_frame(&th))
         .show(ctx, |ui| {
             header(ui, "Create Alert", &th, &mut close);
-            label(ui, &format!("{} — Bitcoin / USDT pair on Binance Spot", symbol_info(&sym).pair_label()), 12.0, false, th.p.text_muted);
+            let ainfo = symbol_info(&sym);
+            label(ui, &format!("{} — {} on {}", ainfo.ticker(), ainfo.description, ainfo.venue_label()), 12.0, false, th.p.text_muted);
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 label(ui, "Condition", 12.0, false, th.p.text_muted);
@@ -476,6 +605,7 @@ fn text_note_dialog(ctx: &egui::Context, app: &mut App) {
     let title = if app.text_edit_id.is_some() { "Edit Note" } else { "Add Text Note" };
     egui::Window::new("dlg_text_note")
         .title_bar(false)
+        .order(Order::Foreground)
         .collapsible(false)
         .resizable(false)
         .anchor(Align2::CENTER_CENTER, [0.0, -20.0])
@@ -520,6 +650,7 @@ fn shortcuts_dialog(ctx: &egui::Context, app: &mut App) {
     let mut close = false;
     egui::Window::new("dlg_shortcuts")
         .title_bar(false)
+        .order(Order::Foreground)
         .collapsible(false)
         .resizable(false)
         .anchor(Align2::CENTER_CENTER, [0.0, -20.0])
@@ -530,20 +661,20 @@ fn shortcuts_dialog(ctx: &egui::Context, app: &mut App) {
             label(ui, "CHART", 10.0, true, th.p.text_faint);
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
-                if btn_small(ui, if app.show_grid { "✓ Grid" } else { "Grid" }, app.show_grid, true, &th).clicked() {
+                if btn_small(ui, "Grid", app.show_grid, true, &th).clicked() {
                     app.show_grid = !app.show_grid;
                     app.mark_dirty();
                 }
-                if btn_small(ui, if app.log_scale { "✓ Log scale" } else { "Log scale" }, app.log_scale, true, &th).clicked() {
+                if btn_small(ui, "Log scale", app.log_scale, true, &th).clicked() {
                     app.log_scale = !app.log_scale;
                     app.frozen_range = None;
                     app.mark_dirty();
                 }
-                if btn_small(ui, if app.pct_scale { "✓ Percent" } else { "Percent" }, app.pct_scale, true, &th).clicked() {
+                if btn_small(ui, "Percent", app.pct_scale, true, &th).clicked() {
                     app.pct_scale = !app.pct_scale;
                     app.mark_dirty();
                 }
-                if btn_small(ui, if app.show_last_price { "✓ Last price line" } else { "Last price line" }, app.show_last_price, true, &th).clicked() {
+                if btn_small(ui, "Last price line", app.show_last_price, true, &th).clicked() {
                     app.show_last_price = !app.show_last_price;
                     app.mark_dirty();
                 }
@@ -563,7 +694,7 @@ fn shortcuts_dialog(ctx: &egui::Context, app: &mut App) {
                 ("Ctrl + Z  /  Ctrl + Shift + Z", "Undo / redo drawing changes"),
                 ("Enter", "Finish a freehand brush drawing"),
                 ("Home", "Reset view to the latest bars"),
-                ("← / →", "Step one bar back / forward in replay mode"),
+                ("Left / Right", "Step one bar back / forward in replay mode"),
                 ("Double-click a text note", "Edit its text"),
                 ("Click … click", "Place 2-anchor drawings; 3 clicks for parallel channel"),
                 ("Press … drag … release", "Place 2-anchor drawings and freehand brush"),
