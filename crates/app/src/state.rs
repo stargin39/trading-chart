@@ -2206,6 +2206,25 @@ impl App {
             Some(inst)
         }).collect();
         self.drawings.restore(target.drawings);
+        // Workspace kinds open their own working surface instead of all
+        // behaving like a generic chart with a label.
+        match target.kind {
+            WorkspaceKind::Chart => {
+                self.right_tab = RightTab::Details;
+                self.dialog = crate::dialogs::Dialog::None;
+            }
+            WorkspaceKind::TradingAccount => {
+                self.right_tab = RightTab::Paper;
+                self.paper_section = PaperSection::Overview;
+                self.dialog = crate::dialogs::Dialog::None;
+            }
+            WorkspaceKind::Backtesting => {
+                self.dialog = crate::dialogs::Dialog::Backtest;
+            }
+            WorkspaceKind::StrategyLab => {
+                self.dialog = crate::dialogs::Dialog::Backtest;
+            }
+        }
         self.drawings.next_id = self.drawings.drawings.iter()
             .map(|drawing| drawing.id)
             .max()
