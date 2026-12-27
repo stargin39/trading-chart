@@ -80,7 +80,7 @@ pub fn right_sidebar(ctx: &Context, app: &mut App) {
                             RightTab::Details => details_tab(ui, app, &th),
                             RightTab::Alerts => alerts_tab(ui, app, &th),
                             RightTab::Paper => paper_tab(ui, app, &th),
-                            RightTab::History => paper_tab(ui, app, &th),
+                            RightTab::History => paper_history_tab(ui, app, &th),
                             RightTab::Broker => broker_tab(ui, app, &th),
                         });
                 });
@@ -590,6 +590,85 @@ fn fmt_qty(q: f64) -> String {
     }
     let s = format!("{:.6}", q);
     s.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+fn paper_history_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
+    ui.horizontal(|ui| {
+        if btn_small(ui, "← Back to Paper", false, true, th).clicked() {
+            app.right_tab = RightTab::Paper;
+            app.mark_dirty();
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            label(ui, &format!("{} records", app.paper.history.len()), 10.5, false, th.p.text_muted);
+        });
+    });
+    ui.add_space(8.0);
+    let history = app.paper.history.clone();
+    let closed: Vec<f64> = history.iter()
+        .filter(|f| matches!(f.kind.as_str(), "close" | "sl" | "tp" | "tp_partial"))
+        .map(|f| f.pnl)
+        .collect();
+    let wins = closed.iter().filter(|p| **p > 0.0).count();
+    let net: f64 = closed.iter().sum();
+    Frame::new()
+        .fill(th.p.panel_alt)
+        .stroke(Stroke::new(1.0, th.p.border))
+        .corner_radius(CornerRadius::same(7))
+        .inner_margin(Margin::symmetric(10, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                label(ui, &format!("Closed trades {}", closed.len()), 10.5, false, th.p.text_muted);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    label(ui, &format!("Win rate {:.0}%", if closed.is_empty() { 0.0 } else { wins as f64 / closed.len() as f64 * 100.0 }), 10.5, false, th.p.text_muted);
+                });
+            });
+            label(ui, &format!("Net P&L {}", signed_money(net)), 15.0, true, if net >= 0.0 { th.p.up } else { th.p.down });
+        });
+    ui.add_space(8.0);
+    if history.is_empty() {
+        empty_note(ui, th, "No paper activity yet. Orders, fills and account changes will appear here.");
+        return;
+    }
+    for fill in history.iter().rev() {
+        let (kind, color) = match (fill.kind.as_str(), fill.side) {
+            ("balance", _) => ("BALANCE", th.p.accent),
+            ("reset", _) => ("RESET", th.p.warning),
+            ("open", Side::Buy) => ("BUY OPEN", th.p.buy),
+            ("open", Side::Sell) => ("SELL OPEN", th.p.sell),
+            ("order", Side::Buy) => ("BUY FILL", th.p.buy),
+            ("order", Side::Sell) => ("SELL FILL", th.p.sell),
+            ("close", _) => ("CLOSE", th.p.accent),
+            ("sl", _) => ("STOP LOSS", th.p.down),
+            ("tp", _) => ("TAKE PROFIT", th.p.up),
+            (_, Side::Buy) => ("BUY", th.p.buy),
+            (_, Side::Sell) => ("SELL", th.p.sell),
+        };
+        Frame::new()
+            .fill(th.p.panel_alt)
+            .stroke(Stroke::new(1.0, th.p.border))
+            .corner_radius(CornerRadius::same(6))
+            .inner_margin(Margin::symmetric(9, 7))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    label(ui, kind, 10.5, true, color);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        label(ui, &fmt_utc_datetime(fill.ts), 9.5, false, th.p.text_faint);
+                    });
+                });
+                let symbol = if matches!(fill.kind.as_str(), "balance" | "reset") {
+                    "ACCOUNT".to_string()
+                } else {
+                    symbol_info(&fill.symbol).ticker().to_string()
+                };
+                label(ui, &format!("{} · Qty {} · Price {}", symbol, fmt_qty(fill.qty), fmt_price_auto(fill.price)), 11.0, false, th.p.text);
+                if fill.pnl != 0.0 {
+                    label(ui, &format!("P&L {}", signed_money(fill.pnl)), 11.0, true, if fill.pnl >= 0.0 { th.p.up } else { th.p.down });
+                }
+            });
+        ui.add_space(5.0);
+    }
 }
 
 fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
