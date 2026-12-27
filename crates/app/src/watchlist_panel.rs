@@ -12,9 +12,9 @@ use egui::{
 use rchart_core::fmt_price;
 use rchart_data::{class_order, symbol_info};
 
-const LAST_COL: f32 = 112.0;
-const CHG_COL: f32 = 58.0;
-const PCT_COL: f32 = 8.0;
+const LAST_COL: f32 = 88.0;
+const CHG_COL: f32 = 46.0;
+const PCT_COL: f32 = 6.0;
 
 fn empty_note(ui: &mut egui::Ui, th: &Theme, text: &str) {
     ui.add_space(18.0);
@@ -43,8 +43,10 @@ pub fn watchlist(ctx: &Context, app: &mut App) {
     let th = app.th.clone();
     let frame = Frame::new().fill(th.p.panel).inner_margin(Margin::same(0));
     egui::SidePanel::left("rchart_watchlist")
-        .exact_width(292.0)
-        .resizable(false)
+        .default_width(220.0)
+        .min_width(185.0)
+        .max_width(320.0)
+        .resizable(true)
         .frame(frame)
         .show(ctx, |ui| {
             // right hairline
