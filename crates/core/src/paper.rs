@@ -30,6 +30,54 @@ fn valid_sl_tp(side: Side, price: f64, stop_loss: Option<f64>, take_profit: Opti
     true
 }
 
+/// Validate and materialize an exit ladder before any account state is mutated.
+fn build_take_profit_ladder(
+    side: Side,
+    entry: f64,
+    position_qty: f64,
+    targets: Vec<(f64, f64)>,
+) -> Option<Vec<TakeProfitTarget>> {
+    if targets.len() > 4 {
+        return None;
+    }
+    let mut total_qty = 0.0;
+    let mut previous_price: Option<f64> = None;
+    let mut ladder = Vec::with_capacity(targets.len());
+    for (price, qty) in targets {
+        if !price.is_finite() || price <= 0.0 || !qty.is_finite() || qty <= 0.0 {
+            return None;
+        }
+        let ordered = match side {
+            Side::Buy => price > entry && previous_price.map(|p| price > p).unwrap_or(true),
+            Side::Sell => price < entry && previous_price.map(|p| price < p).unwrap_or(true),
+        };
+        if !ordered {
+            return None;
+        }
+        total_qty += qty;
+        if !total_qty.is_finite() || total_qty > position_qty + 1e-12 {
+            return None;
+        }
+        previous_price = Some(price);
+        ladder.push(TakeProfitTarget { price, qty, hit: false });
+    }
+    Some(ladder)
+}
+
+/// Keep unfilled exit allocations within the remaining open quantity after a manual partial close.
+fn reconcile_take_profit_allocations(position: &mut Position) {
+    let allocated: f64 = position.take_profits.iter()
+        .filter(|target| !target.hit)
+        .map(|target| target.qty)
+        .sum();
+    if allocated > position.qty + 1e-12 && allocated > 0.0 {
+        let scale = position.qty / allocated;
+        for target in position.take_profits.iter_mut().filter(|target| !target.hit) {
+            target.qty *= scale;
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Side {
     Buy,
@@ -76,6 +124,9 @@ pub struct PendingOrder {
     pub price: f64,
     pub stop_loss: Option<f64>,
     pub take_profit: Option<f64>,
+    /// Exit ladder is carried atomically from a pending order into its position.
+    #[serde(default)]
+    pub take_profits: Vec<TakeProfitTarget>,
     pub created_at: Ts,
 }
 
@@ -151,12 +202,29 @@ impl PaperAccount {
         stop_loss: Option<f64>,
         take_profit: Option<f64>,
     ) -> Option<u64> {
+        self.place_market_with_ladder(symbol, side, qty, price, ts, stop_loss, take_profit, Vec::new())
+    }
+
+    /// Open a market position and attach its complete TP ladder in one mutation.
+    /// All order and ladder validation happens before the account is changed.
+    pub fn place_market_with_ladder(
+        &mut self,
+        symbol: &str,
+        side: Side,
+        qty: f64,
+        price: f64,
+        ts: Ts,
+        stop_loss: Option<f64>,
+        take_profit: Option<f64>,
+        targets: Vec<(f64, f64)>,
+    ) -> Option<u64> {
         if !qty.is_finite() || qty <= 0.0 || !price.is_finite() || price <= 0.0 {
             return None;
         }
         if !valid_sl_tp(side, price, stop_loss, take_profit) {
             return None;
         }
+        let ladder = build_take_profit_ladder(side, price, qty, targets)?;
         let pos_id = self.next_id();
         self.positions.push(Position {
             id: pos_id,
@@ -166,7 +234,7 @@ impl PaperAccount {
             entry: price,
             stop_loss,
             take_profit,
-            take_profits: Vec::new(),
+            take_profits: ladder,
             opened_at: ts,
         });
         let fill_id = self.next_id();
@@ -198,14 +266,33 @@ impl PaperAccount {
         stop_loss: Option<f64>,
         take_profit: Option<f64>,
     ) -> Option<u64> {
+        self.place_pending_with_ladder(symbol, side, order_type, qty, price, ts, stop_loss, take_profit, Vec::new())
+    }
+
+    /// Submit an order with its TP ladder already attached. Pending orders retain
+    /// the ladder until activation; market orders create position + ladder atomically.
+    pub fn place_pending_with_ladder(
+        &mut self,
+        symbol: &str,
+        side: Side,
+        order_type: OrderType,
+        qty: f64,
+        price: f64,
+        ts: Ts,
+        stop_loss: Option<f64>,
+        take_profit: Option<f64>,
+        targets: Vec<(f64, f64)>,
+    ) -> Option<u64> {
         if !qty.is_finite() || qty <= 0.0 || !price.is_finite() || price <= 0.0 {
             return None;
         }
         if !valid_sl_tp(side, price, stop_loss, take_profit) {
             return None;
         }
+        let ladder = build_take_profit_ladder(side, price, qty, targets)?;
         if order_type == OrderType::Market {
-            return self.place_market(symbol, side, qty, price, ts, stop_loss, take_profit);
+            return self.place_market_with_ladder(symbol, side, qty, price, ts, stop_loss, take_profit,
+                ladder.iter().map(|t| (t.price, t.qty)).collect());
         }
         let id = self.next_id();
         self.orders.push(PendingOrder {
@@ -217,6 +304,7 @@ impl PaperAccount {
             price,
             stop_loss,
             take_profit,
+            take_profits: ladder,
             created_at: ts,
         });
         Some(id)
@@ -280,6 +368,59 @@ impl PaperAccount {
             take_profit,
         )
     }
+    /// Checked market order variant that preserves the account exposure limit
+    /// while attaching all partial exits before the position becomes visible.
+    pub fn place_market_checked_with_ladder(
+        &mut self,
+        symbol: &str,
+        side: Side,
+        qty: f64,
+        price: f64,
+        ts: Ts,
+        stop_loss: Option<f64>,
+        take_profit: Option<f64>,
+        equity: f64,
+        max_leverage: f64,
+        targets: Vec<(f64, f64)>,
+    ) -> Option<u64> {
+        if !equity.is_finite() || equity <= 0.0 || !max_leverage.is_finite() {
+            return None;
+        }
+        let notional = qty * price;
+        let limit = equity * max_leverage.max(0.0);
+        if !notional.is_finite() || notional < 0.0 || notional > limit + 1e-9 {
+            return None;
+        }
+        self.place_market_with_ladder(symbol, side, qty, price, ts, stop_loss, take_profit, targets)
+    }
+
+    /// Checked pending-order variant; the exposure check and TP validation both
+    /// complete before any pending order is inserted.
+    pub fn place_pending_checked_with_ladder(
+        &mut self,
+        symbol: &str,
+        side: Side,
+        order_type: OrderType,
+        qty: f64,
+        price: f64,
+        ts: Ts,
+        stop_loss: Option<f64>,
+        take_profit: Option<f64>,
+        equity: f64,
+        max_leverage: f64,
+        targets: Vec<(f64, f64)>,
+    ) -> Option<u64> {
+        if !equity.is_finite() || equity <= 0.0 || !max_leverage.is_finite() {
+            return None;
+        }
+        let notional = qty * price;
+        let limit = equity * max_leverage.max(0.0);
+        if !notional.is_finite() || notional < 0.0 || notional > limit + 1e-9 {
+            return None;
+        }
+        self.place_pending_with_ladder(symbol, side, order_type, qty, price, ts, stop_loss, take_profit, targets)
+    }
+
     /// Age of the last quote for a symbol, in milliseconds. Returns None if no
     /// quote has been received.
     pub fn quote_age_ms(&self, symbol: &str, now_ts: Ts) -> Option<i64> {
@@ -432,7 +573,7 @@ impl PaperAccount {
                 entry: fill_price,
                 stop_loss: o.stop_loss,
                 take_profit: o.take_profit,
-                take_profits: Vec::new(),
+                take_profits: o.take_profits,
                 opened_at: ts,
             });
             let fill_id = self.next_id();
@@ -611,6 +752,7 @@ impl PaperAccount {
             self.positions.remove(idx);
         } else {
             self.positions[idx].qty -= close_qty;
+            reconcile_take_profit_allocations(&mut self.positions[idx]);
         }
         true
     }
@@ -621,32 +763,10 @@ impl PaperAccount {
         let Some(idx) = self.positions.iter().position(|p| p.id == id) else {
             return false;
         };
-        if targets.is_empty() {
-            self.positions[idx].take_profits.clear();
-            return true;
-        }
         let pos = &self.positions[idx];
-        let mut total_qty = 0.0;
-        let mut previous_price: Option<f64> = None;
-        let mut ladder = Vec::with_capacity(targets.len());
-        for (price, qty) in targets {
-            if !price.is_finite() || price <= 0.0 || !qty.is_finite() || qty <= 0.0 {
-                return false;
-            }
-            let ordered = match pos.side {
-                Side::Buy => price > pos.entry && previous_price.map(|p| price > p).unwrap_or(true),
-                Side::Sell => price < pos.entry && previous_price.map(|p| price < p).unwrap_or(true),
-            };
-            if !ordered {
-                return false;
-            }
-            total_qty += qty;
-            if !total_qty.is_finite() || total_qty > pos.qty + 1e-12 {
-                return false;
-            }
-            previous_price = Some(price);
-            ladder.push(TakeProfitTarget { price, qty, hit: false });
-        }
+        let Some(ladder) = build_take_profit_ladder(pos.side, pos.entry, pos.qty, targets) else {
+            return false;
+        };
         self.positions[idx].take_profits = ladder;
         true
     }
@@ -790,7 +910,7 @@ impl PaperAccount {
             .iter()
             .rev()
             .take_while(|fill| fill.kind != "reset")
-            .filter(|fill| matches!(fill.kind.as_str(), "close" | "sl" | "tp" | "partial_close"))
+            .filter(|fill| matches!(fill.kind.as_str(), "close" | "sl" | "tp" | "tp_partial" | "partial_close"))
             .map(|fill| fill.pnl)
             .sum()
     }
@@ -942,6 +1062,85 @@ mod tests {
     }
 
     #[test]
+    fn market_order_attaches_multi_tp_ladder_atomically() {
+        let mut a = acct();
+        let id = a.place_market_with_ladder(
+            BTC, Side::Buy, 1.0, 100.0, 1, Some(90.0), None,
+            vec![(110.0, 0.25), (120.0, 0.25), (130.0, 0.30), (140.0, 0.20)],
+        ).expect("market order with ladder");
+        let p = a.positions.iter().find(|p| p.id == id).unwrap();
+        assert_eq!(p.take_profits.len(), 4);
+        assert_eq!(p.take_profits.iter().map(|t| t.qty).sum::<f64>(), 1.0);
+
+        let positions_before = a.positions.clone();
+        let history_before = a.history.clone();
+        assert!(a.place_market_with_ladder(
+            BTC, Side::Buy, 1.0, 100.0, 2, None, None,
+            vec![(110.0, 0.8), (109.0, 0.4)],
+        ).is_none());
+        assert_eq!(a.positions, positions_before);
+        assert_eq!(a.history, history_before);
+    }
+
+    #[test]
+    fn checked_ladder_orders_enforce_equity_limit_without_mutation() {
+        let mut a = acct();
+        assert!(a.place_market_checked_with_ladder(
+            BTC, Side::Buy, 2.0, 100.0, 1, None, None, 100.0, 1.0,
+            vec![(110.0, 1.0)],
+        ).is_none());
+        assert!(a.place_pending_checked_with_ladder(
+            BTC, Side::Buy, OrderType::Limit, 2.0, 100.0, 1, None, None, 100.0, 1.0,
+            vec![(110.0, 1.0)],
+        ).is_none());
+        assert!(a.positions.is_empty());
+        assert!(a.orders.is_empty());
+        assert!(a.history.is_empty());
+        assert!(a.place_market_checked_with_ladder(
+            BTC, Side::Buy, 1.0, 100.0, 1, None, None, 100.0, 1.0,
+            vec![(110.0, 1.0)],
+        ).is_some());
+    }
+
+    #[test]
+    fn pending_order_preserves_tp_ladder_when_activated() {
+        let mut a = acct();
+        let order_id = a.place_pending_with_ladder(
+            BTC, Side::Buy, OrderType::Limit, 1.0, 95.0, 1, Some(90.0), None,
+            vec![(110.0, 0.4), (120.0, 0.6)],
+        ).expect("pending order");
+        assert_eq!(a.orders[0].take_profits.len(), 2);
+
+        a.on_price(BTC, 100.0, 94.0, 95.0, 2);
+        assert!(a.orders.is_empty());
+        let position = a.positions.iter().find(|p| p.id == order_id).unwrap();
+        assert_eq!(position.take_profits.len(), 2);
+        assert_eq!(position.take_profits[0].price, 110.0);
+        assert_eq!(position.take_profits[1].qty, 0.6);
+    }
+
+    #[test]
+    fn manual_partial_close_reconciles_unfilled_tp_allocations() {
+        let mut a = acct();
+        let id = a.place_market_with_ladder(
+            BTC, Side::Buy, 1.0, 100.0, 1, None, None,
+            vec![(110.0, 0.5), (120.0, 0.5)],
+        ).unwrap();
+        assert!(a.close_position_partial(id, 0.5, 105.0, 2));
+        let p = &a.positions[0];
+        assert!((p.qty - 0.5).abs() < 1e-12);
+        assert!((p.take_profits.iter().map(|t| t.qty).sum::<f64>() - p.qty).abs() < 1e-12);
+        assert!(p.take_profits.iter().all(|t| !t.hit));
+    }
+
+    #[test]
+    fn legacy_pending_order_without_ladder_deserializes() {
+        let json = r#"{"id":1,"symbol":"BTCUSDT","side":"Buy","order_type":"Limit","qty":1.0,"price":95.0,"stop_loss":null,"take_profit":null,"created_at":1}"#;
+        let order: PendingOrder = serde_json::from_str(json).expect("legacy pending order");
+        assert!(order.take_profits.is_empty());
+    }
+
+    #[test]
     fn multi_take_profit_closes_configured_quantities_automatically() {
         let mut a = acct();
         let id = a.place_market(BTC, Side::Buy, 1.0, 100.0, 1, Some(90.0), None).unwrap();
@@ -950,6 +1149,7 @@ mod tests {
         assert_eq!(a.positions[0].qty, 0.6);
         assert_eq!(a.history.last().unwrap().kind, "tp_partial");
         assert!((a.balance - 10_004.0).abs() < 1e-9);
+        assert!((a.realized_pnl() - 4.0).abs() < 1e-9);
         a.on_price(BTC, 121.0, 119.0, 120.0, 3);
         assert!(a.positions.is_empty());
         assert!((a.balance - 10_016.0).abs() < 1e-9);

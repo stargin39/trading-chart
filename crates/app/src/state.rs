@@ -648,6 +648,8 @@ pub struct App {
     pub paper_market_custom: bool,
     pub paper_sl: String,
     pub paper_tp: String,
+    /// Optional pre-submission partial take-profit ladder (price, UI quantity).
+    pub paper_tp_levels: Vec<(String, String)>,
     pub paper_msg: Option<(String, bool)>,
     /// Starting-balance input for the paper account reset/budget control.
     pub paper_balance_input: String,
@@ -805,6 +807,7 @@ impl App {
             paper_market_custom: false,
             paper_sl: String::new(),
             paper_tp: String::new(),
+            paper_tp_levels: Vec::new(),
             paper_msg: None,
             paper_balance_input: fmt_balance_input(DEFAULT_BALANCE),
             paper_confirm_reset: false,
@@ -1907,6 +1910,26 @@ impl App {
         }
         let sl = optional_num(&self.paper_sl);
         let tp = optional_num(&self.paper_tp);
+        let mut tp_targets = Vec::new();
+        for (index, (price_text, qty_text)) in self.paper_tp_levels.iter().enumerate() {
+            if price_text.trim().is_empty() && qty_text.trim().is_empty() {
+                continue;
+            }
+            let Some(target_price) = parse_num(price_text).filter(|v| *v > 0.0) else {
+                self.paper_msg = Some((format!("Enter a valid price for TP {}", index + 1), false));
+                return;
+            };
+            let Some(target_qty_input) = parse_num(qty_text).filter(|v| *v > 0.0) else {
+                self.paper_msg = Some((format!("Enter a valid quantity for TP {}", index + 1), false));
+                return;
+            };
+            let target_qty = contract.qty_to_base(target_qty_input);
+            if !target_qty.is_finite() || target_qty <= 0.0 {
+                self.paper_msg = Some((format!("Invalid quantity for TP {}", index + 1), false));
+                return;
+            }
+            tp_targets.push((target_price, target_qty));
+        }
         let long = self.paper_side == Side::Buy;
         if let Some(sl) = sl {
             if (long && sl >= price) || (!long && sl <= price) {
@@ -1931,6 +1954,12 @@ impl App {
                     },
                     false,
                 ));
+                return;
+            }
+        }
+        if let Some(last_target) = tp_targets.last().map(|(target, _)| *target) {
+            if tp.is_some_and(|final_tp| if long { final_tp <= last_target } else { final_tp >= last_target }) {
+                self.paper_msg = Some(("The single take-profit must be beyond the final ladder target".into(), false));
                 return;
             }
         }
@@ -1962,35 +1991,20 @@ impl App {
         prices.insert(sym.clone(), price);
         let equity = self.paper.equity(&prices);
         let res = match self.paper_type {
-            OrderType::Market => self
-                .paper
-                .place_market_checked(&sym, self.paper_side, qty, price, ts, sl, tp, equity, 1.0)
-                .map(|_| format!("Paper market order filled at {}", fmt_price_auto(price))),
-            other => self
-                .paper
-                .place_pending_checked(
-                    &sym,
-                    self.paper_side,
-                    other,
-                    qty,
-                    price,
-                    ts,
-                    sl,
-                    tp,
-                    equity,
-                    1.0,
+            OrderType::Market => self.paper
+                .place_market_checked_with_ladder(
+                    &sym, self.paper_side, qty, price, ts, sl, tp, equity, 1.0, tp_targets.clone(),
                 )
-                .map(|_| {
-                    format!(
-                        "Paper {} order placed at {}",
-                        if matches!(other, OrderType::Limit) {
-                            "limit"
-                        } else {
-                            "stop"
-                        },
-                        fmt_price_auto(price)
-                    )
-                }),
+                .map(|_| format!("Paper market order filled at {}", fmt_price_auto(price))),
+            other => self.paper
+                .place_pending_checked_with_ladder(
+                    &sym, self.paper_side, other, qty, price, ts, sl, tp, equity, 1.0, tp_targets.clone(),
+                )
+                .map(|_| format!(
+                    "Paper {} order placed at {}",
+                    if matches!(other, OrderType::Limit) { "limit" } else { "stop" },
+                    fmt_price_auto(price)
+                )),
         };
         match res {
             Some(msg) => {

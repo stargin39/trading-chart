@@ -592,16 +592,6 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
             }
         }
     });
-    ui.add_space(8.0);
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 3.0;
-        for section in crate::state::PaperSection::ALL {
-            let active = app.paper_section == section;
-            if btn_small(ui, section.label(), active, true, th).clicked() {
-                app.paper_section = section;
-            }
-        }
-    });
     ui.add_space(6.0);
     let pnl_col = |v: f64| {
         if v > 0.0 {
@@ -613,7 +603,6 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
         }
     };
 
-    if app.paper_section == crate::state::PaperSection::Overview {
     // ---------------- summary
     Frame::new()
         .fill(th.p.panel_alt)
@@ -789,9 +778,6 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
         });
     ui.add_space(8.0);
 
-    }
-
-    if app.paper_section == crate::state::PaperSection::OrderTicket {
     // ---------------- risk / position-size calculator
     let calc_entry = crate::state::parse_num(&app.paper_calc_entry)
         .filter(|v| v.is_finite() && *v > 0.0)
@@ -1119,6 +1105,46 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
             text_field(ui, &mut app.paper_tp, "optional", 110.0, th);
         });
     });
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        label(ui, "PARTIAL TAKE-PROFIT LADDER", 10.0, true, th.p.text_faint);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            label(ui, &format!("{}/4", app.paper_tp_levels.len()), 10.0, false, th.p.text_muted);
+        });
+    });
+    let mut remove_tp_level = None;
+    for (index, (target_price, target_qty)) in app.paper_tp_levels.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            label(ui, &format!("TP{}", index + 1), 11.0, false, th.p.text_muted);
+            text_field(ui, target_price, "Target price", 92.0, th);
+            text_field(ui, target_qty, "Exit qty", 72.0, th);
+            if btn_small(ui, "×", false, true, th).clicked() {
+                remove_tp_level = Some(index);
+            }
+        });
+    }
+    if let Some(index) = remove_tp_level {
+        app.paper_tp_levels.remove(index);
+    }
+    if app.paper_tp_levels.len() < 4 && btn_small(ui, "+ Add TP level", false, true, th).clicked() {
+        app.paper_tp_levels.push((String::new(), String::new()));
+    }
+    if !app.paper_tp_levels.is_empty() {
+        let allocated: f64 = app.paper_tp_levels.iter()
+            .filter_map(|(_, qty)| crate::state::parse_num(qty))
+            .filter(|qty| *qty > 0.0)
+            .sum();
+        let order_qty = crate::state::parse_num(&app.paper_qty).unwrap_or(0.0);
+        let remaining = (order_qty - allocated).max(0.0);
+        label(
+            ui,
+            &format!("Allocated: {} · Unallocated: {}", fmt_qty(allocated), fmt_qty(remaining)),
+            10.0,
+            false,
+            if allocated > order_qty { th.p.down } else { th.p.text_faint },
+        );
+        label(ui, "Targets are validated and attached before the order is submitted.", 9.5, false, th.p.text_faint);
+    }
     // estimated order value vs buying power
     {
         let qty_v = crate::state::parse_num(&app.paper_qty).filter(|q| *q > 0.0);
@@ -1165,9 +1191,6 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
     }
     ui.add_space(10.0);
 
-    }
-
-    if app.paper_section == crate::state::PaperSection::Positions {
     // ---------------- positions
     ui.horizontal(|ui| {
         label(
@@ -1291,7 +1314,7 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
                     }
                 });
 
-                // Paper Trading supports up to four staged exit levels.
+                // Multi-target partial exits (up to four levels).
                 ui.horizontal(|ui| {
                     label(ui, &format!("TP ladder ({})", pos.take_profits.len()), 10.0, true, th.p.text_muted);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1336,7 +1359,7 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
                                     None => { valid = false; break; }
                                 }
                             }
-                            if valid && (targets.is_empty() || targets.len() == values.len()) {
+                            if valid && targets.len() == values.len() {
                                 if app.paper.set_take_profit_ladder(pos.id, targets) {
                                     app.mark_dirty();
                                     app.toast("Take-profit ladder saved");
@@ -1424,9 +1447,6 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
     }
     ui.add_space(6.0);
 
-    }
-
-    if app.paper_section == crate::state::PaperSection::Orders {
     // ---------------- pending orders
     ui.horizontal(|ui| {
         label(
@@ -1495,9 +1515,6 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
     }
     ui.add_space(6.0);
 
-    }
-
-    if app.paper_section == crate::state::PaperSection::History {
     // ---------------- trade history (full, scrollable)
     let hist_total = app.paper.history.len();
     let session_start = app
@@ -1668,8 +1685,7 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
                 }
             });
     }
-    ui.add_space(8.0);    }
-
+    ui.add_space(8.0);
 }
 
 fn side_col_label(s: Side, th: &Theme) -> (String, Color32) {
@@ -1760,18 +1776,16 @@ pub fn drawing_toolbar(
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 1.0;
-                        if !matches!(d_kind, DrawingKind::LongPosition | DrawingKind::ShortPosition) {
-                            for hexc in palette {
-                                let sel = d_color.eq_ignore_ascii_case(hexc);
-                                if swatch(ui, parse_color(hexc), sel, &th, 20.0)
-                                    .on_hover_text("Line colour")
-                                    .clicked()
-                                {
-                                    color_change = Some(hexc);
-                                }
+                        for hexc in palette {
+                            let sel = d_color.eq_ignore_ascii_case(hexc);
+                            if swatch(ui, parse_color(hexc), sel, &th, 20.0)
+                                .on_hover_text("Line colour")
+                                .clicked()
+                            {
+                                color_change = Some(hexc);
                             }
-                            vsep(ui, &th, 26.0);
                         }
+                        vsep(ui, &th, 26.0);
                         if icon_btn(
                             ui,
                             if d_locked { Icon::Lock } else { Icon::Unlock },
