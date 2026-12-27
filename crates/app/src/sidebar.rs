@@ -477,6 +477,18 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
                 kv(ui, "Position quantity", &fmt_qty_input(qty), th);
                 kv(ui, "Estimated notional", &format!("{} USD", fmt_price(notional, 2)), th);
                 kv(ui, "Take-profit price", &fmt_price_auto(target), th);
+                if btn_w(ui, "Apply size, entry & SL/TP to order", ui.available_width(), false, true, th).clicked() {
+                    let entry = calc_entry.unwrap_or_default();
+                    let stop = calc_stop.unwrap_or_default();
+                    app.paper_qty = fmt_qty_input(qty);
+                    app.paper_sl = fmt_price_auto(stop);
+                    app.paper_tp = fmt_price_auto(target);
+                    app.paper_price = fmt_price_auto(entry);
+                    if app.paper_type == OrderType::Market {
+                        app.paper_market_custom = true;
+                    }
+                    app.paper_msg = None;
+                }
             } else {
                 label(ui, "Enter a valid stop, risk % (0–100) and reward/risk to calculate size.", 10.5, false, th.p.text_faint);
             }
