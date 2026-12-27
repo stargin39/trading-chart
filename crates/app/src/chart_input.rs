@@ -405,10 +405,11 @@ pub fn handle(
                 let h = drag.handle;
                 let orig = drag.orig.clone();
                 let mut moved = false;
+                let hh = h;
                 if let Some(d) = app.drawings.get_mut(drag.id) {
                     for (i, o) in orig.iter().enumerate() {
-                        if let Some(hh) = h {
-                            if hh != i {
+                        if let Some(handle_idx) = hh {
+                            if handle_idx != i {
                                 continue;
                             }
                         }
