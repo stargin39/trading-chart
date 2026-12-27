@@ -363,7 +363,7 @@ impl Default for PersistedLayout {
             daily_loss_limit: 0.05,
             margin_call_threshold: 100.0,
             right_tab: RightTab::Details,
-            right_open: true,
+            right_open: false,
             magnet: false,
             show_grid: true,
             log_scale: false,
