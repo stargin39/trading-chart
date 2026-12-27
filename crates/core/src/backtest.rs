@@ -147,10 +147,16 @@ pub fn run_backtest(
     let mut gross_wins = 0.0;
     let mut gross_losses = 0.0;
     let mut cursor = 0usize;
+    // A single simulated account can hold only one position at a time.
+    // Signals arriving before (or on) the previous exit candle are ignored.
+    let mut last_exit_index: Option<usize> = None;
 
     while cursor < sorted.len() {
         let signal = sorted[cursor];
         cursor += 1;
+        if last_exit_index.is_some_and(|last| signal.entry_index <= last) {
+            continue;
+        }
         let entry_candle = candles[signal.entry_index];
         let raw_entry = entry_candle.open;
         let half_cost = (config.spread_bps / 2.0 + config.slippage_bps) / 10_000.0;
@@ -196,7 +202,8 @@ pub fn run_backtest(
             }
         }
 
-        last_exit_index = Some(exit_index);\n        let raw_exit = exit_price;
+        last_exit_index = Some(exit_index);
+        let raw_exit = exit_price;
         exit_price = match signal.side {
             Side::Buy => raw_exit * (1.0 - half_cost),
             Side::Sell => raw_exit * (1.0 + half_cost),
