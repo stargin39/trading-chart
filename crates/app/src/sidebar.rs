@@ -13,7 +13,7 @@ use egui::{
     Sense, Stroke, Ui,
 };
 use rchart_core::{
-    fmt_price, fmt_price_auto, fmt_qty, fmt_utc_date, fmt_utc_datetime, fmt_volume, Candle,
+    fmt_price, fmt_price_auto, fmt_utc_date, fmt_utc_datetime, fmt_volume, Candle,
     DrawingKind, OrderType, Side,
 };
 use rchart_data::{symbol_info, validate_contract_qty};
