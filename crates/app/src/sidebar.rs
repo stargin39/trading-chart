@@ -80,6 +80,7 @@ pub fn right_sidebar(ctx: &Context, app: &mut App) {
                             RightTab::Details => details_tab(ui, app, &th),
                             RightTab::Alerts => alerts_tab(ui, app, &th),
                             RightTab::Paper => paper_tab(ui, app, &th),
+                            RightTab::Broker => broker_tab(ui, app, &th),
                         });
                 });
         });
@@ -164,6 +165,43 @@ fn details_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
         th.p.text_muted,
     );
 
+    ui.add_space(6.0);
+
+    // ---- risk settings
+    Frame::new()
+        .fill(th.p.panel_alt)
+        .stroke(Stroke::new(1.0, th.p.border))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::symmetric(10, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            label(ui, "RISK SETTINGS", 10.0, true, th.p.text_faint);
+            ui.add_space(3.0);
+            ui.horizontal(|ui| {
+                label(ui, "Stale quote (ms)", 10.0, false, th.p.text_muted);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    text_field(ui, &mut app.stale_threshold_input, "60000", 90.0, th);
+                });
+            });
+            ui.horizontal(|ui| {
+                label(ui, "Max risk/trade", 10.0, false, th.p.text_muted);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    text_field(ui, &mut app.max_risk_input, "0.02", 90.0, th);
+                });
+            });
+            ui.horizontal(|ui| {
+                label(ui, "Daily loss limit", 10.0, false, th.p.text_muted);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    text_field(ui, &mut app.daily_loss_input, "0.05", 90.0, th);
+                });
+            });
+            ui.horizontal(|ui| {
+                label(ui, "Margin call %", 10.0, false, th.p.text_muted);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    text_field(ui, &mut app.margin_call_input, "100", 90.0, th);
+                });
+            });
+        });
     ui.add_space(6.0);
     match last {
         Some(p) => label(ui, &fmt_price(p, dec), 26.0, true, th.p.text),
@@ -1719,4 +1757,96 @@ pub fn drawing_toolbar(
     if delete {
         app.delete_selected();
     }
+}
+
+fn broker_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
+    let w = ui.available_width();
+    Frame::new()
+        .fill(th.p.panel_alt)
+        .stroke(Stroke::new(1.0, th.p.border))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::symmetric(10, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            label(
+                ui,
+                "BROKER CONNECTION (READ-ONLY)",
+                10.0,
+                true,
+                th.p.text_faint,
+            );
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                label(ui, "Mode", 11.0, false, th.p.text_muted);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if btn_small(
+                        ui,
+                        if app.broker_practice {
+                            "Practice"
+                        } else {
+                            "Live"
+                        },
+                        true,
+                        true,
+                        th,
+                    )
+                    .clicked()
+                    {
+                        app.broker_practice = !app.broker_practice;
+                    }
+                });
+            });
+            ui.horizontal(|ui| {
+                label(ui, "Account ID", 11.0, false, th.p.text_muted);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    text_field(ui, &mut app.broker_account_id, "account id", 150.0, th);
+                });
+            });
+            ui.horizontal(|ui| {
+                label(ui, "Token", 11.0, false, th.p.text_muted);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    text_field(ui, &mut app.broker_token_input, "token", 150.0, th);
+                });
+            });
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                if btn_w(ui, "Connect", w / 2.0 - 4.0, false, true, th).clicked() {
+                    app.broker_connect();
+                }
+                if btn_w(ui, "Disconnect", w / 2.0 - 4.0, false, true, th).clicked() {
+                    app.broker_disconnect();
+                }
+            });
+            ui.horizontal(|ui| {
+                if btn_small(ui, "Delete token", false, true, th).clicked() {
+                    app.broker_delete_token();
+                }
+            });
+            ui.add_space(4.0);
+            kv(ui, "Status", &app.broker_status, th);
+            if app.broker_connected {
+                label(
+                    ui,
+                    "REAL READ-ONLY (no order execution)",
+                    10.0,
+                    true,
+                    th.p.warning,
+                );
+                kv(
+                    ui,
+                    "Balance",
+                    &format!("{} ", fmt_price(app.broker_balance, 2)),
+                    th,
+                );
+                kv(
+                    ui,
+                    "Equity",
+                    &format!("{} ", fmt_price(app.broker_equity, 2)),
+                    th,
+                );
+                for p in &app.broker_positions {
+                    label(ui, p, 10.0, false, th.p.text);
+                }
+            }
+        });
 }

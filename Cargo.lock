@@ -2551,6 +2551,7 @@ dependencies = [
  "eframe",
  "egui",
  "image",
+ "rchart-broker",
  "rchart-core",
  "rchart-data",
  "serde",

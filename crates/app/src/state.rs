@@ -3,6 +3,7 @@
 use crate::dialogs::Dialog;
 use crate::theme::{Theme, ThemeMode};
 use crate::tools::{Tool, ToolGroup};
+use rchart_broker::{BrokerAdapter, CredentialStore, OandaBroker};
 use rchart_core::{
     evaluate_alerts, fmt_price, fmt_price_auto, fmt_qty, merge_live_candle, Alert, AlertCondition,
     Candle, ChartPoint, Drawing, DrawingKind, DrawingStore, Fill, IndicatorDef, OrderType,
@@ -20,6 +21,19 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const HISTORY_LIMIT: usize = 1000;
 pub const DEFAULT_BALANCE: f64 = 10_000.0;
+
+fn default_stale_threshold() -> i64 {
+    60000
+}
+fn default_max_risk() -> f64 {
+    0.02
+}
+fn default_daily_loss() -> f64 {
+    0.05
+}
+fn default_margin_call() -> f64 {
+    100.0
+}
 
 pub fn now_ms() -> Ts {
     SystemTime::now()
@@ -64,15 +78,22 @@ pub enum RightTab {
     Details,
     Alerts,
     Paper,
+    Broker,
 }
 
 impl RightTab {
-    pub const ALL: [RightTab; 3] = [RightTab::Details, RightTab::Alerts, RightTab::Paper];
+    pub const ALL: [RightTab; 4] = [
+        RightTab::Details,
+        RightTab::Alerts,
+        RightTab::Paper,
+        RightTab::Broker,
+    ];
     pub fn label(self) -> &'static str {
         match self {
             RightTab::Details => "Details",
             RightTab::Alerts => "Alerts",
             RightTab::Paper => "Paper",
+            RightTab::Broker => "Broker",
         }
     }
 }
@@ -260,6 +281,14 @@ pub struct PersistedLayout {
     pub paper_accounts: Vec<PaperAccount>,
     #[serde(default)]
     pub active_paper: usize,
+    #[serde(default = "default_stale_threshold")]
+    pub stale_threshold_ms: i64,
+    #[serde(default = "default_max_risk")]
+    pub max_risk_per_trade: f64,
+    #[serde(default = "default_daily_loss")]
+    pub daily_loss_limit: f64,
+    #[serde(default = "default_margin_call")]
+    pub margin_call_threshold: f64,
     pub right_tab: RightTab,
     pub right_open: bool,
     pub magnet: bool,
@@ -292,6 +321,10 @@ impl Default for PersistedLayout {
             paper: None,
             paper_accounts: Vec::new(),
             active_paper: 0,
+            stale_threshold_ms: 60000,
+            max_risk_per_trade: 0.02,
+            daily_loss_limit: 0.05,
+            margin_call_threshold: 100.0,
             right_tab: RightTab::Details,
             right_open: true,
             magnet: false,
@@ -468,6 +501,26 @@ pub struct App {
     pub paper_edit_sl: String,
     pub paper_edit_tp: String,
     pub paper_partial_qty: String,
+    // broker
+    pub broker_practice: bool,
+    pub broker_token_input: String,
+    pub broker_account_id: String,
+    pub broker_status: String,
+    pub broker_connected: bool,
+    pub broker_accounts: Vec<String>,
+    pub broker_selected: usize,
+    pub broker_balance: f64,
+    pub broker_equity: f64,
+    pub broker_positions: Vec<String>,
+    // risk settings
+    pub stale_threshold_ms: i64,
+    pub max_risk_per_trade: f64,
+    pub daily_loss_limit: f64,
+    pub margin_call_threshold: f64,
+    pub stale_threshold_input: String,
+    pub max_risk_input: String,
+    pub daily_loss_input: String,
+    pub margin_call_input: String,
     // dialog form state
     pub search_query: String,
     /// Asset-class filter in the quick-search dialog ("all", "stocks", "forex", …).
@@ -524,6 +577,14 @@ impl App {
             paper_accounts: vec![PaperAccount::new(DEFAULT_BALANCE)],
             paper_account_names: vec!["Default".to_string()],
             active_paper: 0,
+            stale_threshold_ms: 60000,
+            max_risk_per_trade: 0.02,
+            daily_loss_limit: 0.05,
+            margin_call_threshold: 100.0,
+            stale_threshold_input: "60000".to_string(),
+            max_risk_input: "0.02".to_string(),
+            daily_loss_input: "0.05".to_string(),
+            margin_call_input: "100".to_string(),
             data_tx,
             data_rx,
             stream_tx,
@@ -581,6 +642,16 @@ impl App {
             paper_edit_sl: String::new(),
             paper_edit_tp: String::new(),
             paper_partial_qty: String::new(),
+            broker_practice: true,
+            broker_token_input: String::new(),
+            broker_account_id: String::new(),
+            broker_status: "Disconnected".to_string(),
+            broker_connected: false,
+            broker_accounts: Vec::new(),
+            broker_selected: 0,
+            broker_balance: 0.0,
+            broker_equity: 0.0,
+            broker_positions: Vec::new(),
             search_query: String::new(),
             search_class: "all".to_string(),
             search_autofocus: false,
@@ -737,6 +808,18 @@ impl App {
                 next_id: self.drawings.next_id,
             },
         );
+        if let Ok(v) = self.stale_threshold_input.parse::<i64>() {
+            self.stale_threshold_ms = v;
+        }
+        if let Ok(v) = self.max_risk_input.parse::<f64>() {
+            self.max_risk_per_trade = v;
+        }
+        if let Ok(v) = self.daily_loss_input.parse::<f64>() {
+            self.daily_loss_limit = v;
+        }
+        if let Ok(v) = self.margin_call_input.parse::<f64>() {
+            self.margin_call_threshold = v;
+        }
         if !self.paper_accounts.is_empty() && self.active_paper < self.paper_accounts.len() {
             self.paper_accounts[self.active_paper] = self.paper.clone();
         }
@@ -763,6 +846,10 @@ impl App {
             paper: Some(self.paper.clone()),
             paper_accounts: self.paper_accounts.clone(),
             active_paper: self.active_paper,
+            stale_threshold_ms: self.stale_threshold_ms,
+            max_risk_per_trade: self.max_risk_per_trade,
+            daily_loss_limit: self.daily_loss_limit,
+            margin_call_threshold: self.margin_call_threshold,
             right_tab: self.right_tab,
             right_open: self.right_open,
             magnet: self.magnet,
@@ -1506,7 +1593,9 @@ impl App {
         }
         if self.paper_type == OrderType::Market
             && !self.paper_market_custom
-            && self.price_is_stale(std::time::Duration::from_secs(60))
+            && self.price_is_stale(std::time::Duration::from_millis(
+                self.stale_threshold_ms as u64,
+            ))
         {
             self.paper_msg = Some((
                 "Price is stale or unavailable; enable manual execution price.".into(),
@@ -1718,6 +1807,63 @@ impl App {
         ));
     }
 
+    pub fn broker_connect(&mut self) {
+        // Save token to keyring if provided
+        if !self.broker_token_input.is_empty() {
+            if let Err(e) =
+                CredentialStore::save_token(&self.broker_account_id, &self.broker_token_input)
+            {
+                self.broker_status = format!("Keyring error: {}", e);
+                return;
+            }
+        }
+        let token = match CredentialStore::load_token(&self.broker_account_id) {
+            Ok(Some(t)) => t,
+            Ok(None) => {
+                self.broker_status = "No token stored".into();
+                return;
+            }
+            Err(e) => {
+                self.broker_status = format!("Keyring error: {}", e);
+                return;
+            }
+        };
+        let mut broker =
+            OandaBroker::new(token, self.broker_account_id.clone(), self.broker_practice);
+        match broker.connect() {
+            Ok(()) => {
+                self.broker_connected = true;
+                self.broker_status = "Connected".into();
+                if let Ok(acc) = broker.account() {
+                    self.broker_balance = acc.balance;
+                    self.broker_equity = acc.equity;
+                }
+                if let Ok(pos) = broker.positions() {
+                    self.broker_positions = pos;
+                }
+                self.broker_token_input.clear();
+            }
+            Err(e) => {
+                self.broker_connected = false;
+                self.broker_status = format!("Error: {}", e);
+            }
+        }
+    }
+
+    pub fn broker_disconnect(&mut self) {
+        self.broker_connected = false;
+        self.broker_status = "Disconnected".into();
+        self.broker_balance = 0.0;
+        self.broker_equity = 0.0;
+        self.broker_positions.clear();
+    }
+
+    pub fn broker_delete_token(&mut self) {
+        let _ = CredentialStore::delete_token(&self.broker_account_id);
+        self.broker_token_input.clear();
+        self.broker_status = "Token deleted".into();
+    }
+
     /// Apply the balance field as an external deposit / withdrawal.
     pub fn adjust_paper_balance_from_input(&mut self) {
         match parse_num(&self.paper_balance_input) {
@@ -1747,6 +1893,18 @@ impl App {
         if idx >= self.paper_accounts.len() {
             return;
         }
+        if let Ok(v) = self.stale_threshold_input.parse::<i64>() {
+            self.stale_threshold_ms = v;
+        }
+        if let Ok(v) = self.max_risk_input.parse::<f64>() {
+            self.max_risk_per_trade = v;
+        }
+        if let Ok(v) = self.daily_loss_input.parse::<f64>() {
+            self.daily_loss_limit = v;
+        }
+        if let Ok(v) = self.margin_call_input.parse::<f64>() {
+            self.margin_call_threshold = v;
+        }
         if !self.paper_accounts.is_empty() && self.active_paper < self.paper_accounts.len() {
             self.paper_accounts[self.active_paper] = self.paper.clone();
         }
@@ -1759,6 +1917,18 @@ impl App {
     pub fn new_paper_account(&mut self, name: String, balance: f64) {
         if !balance.is_finite() || balance <= 0.0 {
             return;
+        }
+        if let Ok(v) = self.stale_threshold_input.parse::<i64>() {
+            self.stale_threshold_ms = v;
+        }
+        if let Ok(v) = self.max_risk_input.parse::<f64>() {
+            self.max_risk_per_trade = v;
+        }
+        if let Ok(v) = self.daily_loss_input.parse::<f64>() {
+            self.daily_loss_limit = v;
+        }
+        if let Ok(v) = self.margin_call_input.parse::<f64>() {
+            self.margin_call_threshold = v;
         }
         if !self.paper_accounts.is_empty() && self.active_paper < self.paper_accounts.len() {
             self.paper_accounts[self.active_paper] = self.paper.clone();
