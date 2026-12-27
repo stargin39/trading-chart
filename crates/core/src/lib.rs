@@ -5,6 +5,7 @@
 //! formatting helpers. The public API follows
 //! `/home/stapa/OpenBot/Shared/rustchart-specs/CORE_API.md`.
 
+pub mod account_mode;
 pub mod alerts;
 pub mod candles;
 pub mod drawings;

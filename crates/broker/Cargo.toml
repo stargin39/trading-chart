@@ -1,0 +1,9 @@
+[package]
+name = "rchart-broker"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+rchart-core = { path = "../core" }
+rchart-data = { path = "../data" }
+thiserror = "1"

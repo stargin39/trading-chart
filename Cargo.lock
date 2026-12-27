@@ -1919,6 +1919,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rchart-broker"
+version = "0.1.0"
+dependencies = [
+ "rchart-core",
+ "rchart-data",
+ "thiserror 1.0.69",
+]
+
+[[package]]
 name = "rchart-core"
 version = "0.1.0"
 dependencies = [
