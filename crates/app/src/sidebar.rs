@@ -858,7 +858,7 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
                     ui.painter().text(pos2(rect.left() + 4.0, rect.top() + 11.0), Align2::LEFT_CENTER, top, font(11.0, true), kind_col);
                     let when = fmt_utc_datetime(f.ts);
                     let bottom = if matches!(f.kind.as_str(), "balance" | "reset") {
-                        format!("Balance → {}  ·  {}", fmt_price(f.price, 2), when)
+                        format!("{} → {} USD  ·  {}", fmt_price(f.price - f.pnl, 2), fmt_price(f.price, 2), when)
                     } else {
                         format!("@ {}  ·  {}", fmt_price_auto(f.price), when)
                     };
