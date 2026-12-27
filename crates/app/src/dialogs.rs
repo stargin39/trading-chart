@@ -25,6 +25,7 @@ pub enum Dialog {
     Alert,
     TextNote,
     Shortcuts,
+    Workspace,
 }
 
 fn window_frame(th: &Theme) -> egui::Frame {
@@ -88,6 +89,7 @@ pub fn show(ctx: &egui::Context, app: &mut App) {
         Dialog::Alert => alert_dialog(ctx, app),
         Dialog::TextNote => text_note_dialog(ctx, app),
         Dialog::Shortcuts => shortcuts_dialog(ctx, app),
+        Dialog::Workspace => workspace_dialog(ctx, app),
     }
 }
 
@@ -898,4 +900,74 @@ fn shortcuts_dialog(ctx: &egui::Context, app: &mut App) {
     if close {
         app.dialog = Dialog::None;
     }
+}
+
+fn workspace_dialog(ctx: &egui::Context, app: &mut crate::state::App) {
+    let th = app.th.clone();
+    egui::Window::new("Workspaces")
+        .collapsible(false)
+        .resizable(true)
+        .default_width(420.0)
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                if ui.button("New Workspace").clicked() {
+                    app.new_workspace_open = true;
+                }
+                if ui.button("Close").clicked() {
+                    app.dialog = Dialog::None;
+                }
+            });
+            ui.separator();
+            if app.new_workspace_open {
+                ui.label("Name:");
+                ui.text_edit_singleline(&mut app.new_workspace_name);
+                ui.label("Type:");
+                ui.horizontal(|ui| {
+                    for k in [
+                        crate::state::WorkspaceKind::Chart,
+                        crate::state::WorkspaceKind::TradingAccount,
+                        crate::state::WorkspaceKind::Backtesting,
+                        crate::state::WorkspaceKind::StrategyLab,
+                    ] {
+                        if ui
+                            .selectable_label(app.new_workspace_kind == k, k.label())
+                            .clicked()
+                        {
+                            app.new_workspace_kind = k;
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    if ui.button("Create").clicked() && !app.new_workspace_name.is_empty() {
+                        app.create_workspace(
+                            app.new_workspace_name.clone(),
+                            app.new_workspace_kind,
+                        );
+                    }
+                    if ui.button("Cancel").clicked() {
+                        app.new_workspace_open = false;
+                    }
+                });
+                ui.separator();
+            }
+            let mut to_delete = None;
+            for (i, ws) in app.workspaces.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    let active = app.active_workspace == Some(i);
+                    if ui.selectable_label(active, &ws.name).clicked() {
+                        app.active_workspace = Some(i);
+                    }
+                    ui.label(ws.kind.label());
+                    if ui.small_button("Delete").clicked() {
+                        to_delete = Some(i);
+                    }
+                });
+            }
+            if let Some(i) = to_delete {
+                app.delete_workspace(i);
+            }
+            if app.workspaces.is_empty() {
+                ui.label("No workspaces yet.");
+            }
+        });
 }

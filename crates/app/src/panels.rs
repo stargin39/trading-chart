@@ -238,6 +238,9 @@ pub fn top_bar(ctx: &Context, app: &mut App) {
                     app.dialog = Dialog::Shortcuts;
                 }
                 ui.add_space(4.0);
+                if ui.small_button("Workspaces").clicked() {
+                    app.dialog = Dialog::Workspace;
+                }
 
                 // ---- symbol selector (ticker + description + caret)
                 let info = symbol_info(&app.symbol);

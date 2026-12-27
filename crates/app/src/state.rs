@@ -34,6 +34,9 @@ fn default_daily_loss() -> f64 {
 fn default_margin_call() -> f64 {
     100.0
 }
+fn default_next_workspace_id() -> u64 {
+    1
+}
 
 pub fn now_ms() -> Ts {
     SystemTime::now()
@@ -281,6 +284,12 @@ pub struct PersistedLayout {
     pub paper_accounts: Vec<PaperAccount>,
     #[serde(default)]
     pub active_paper: usize,
+    #[serde(default)]
+    pub workspaces: Vec<Workspace>,
+    #[serde(default)]
+    pub active_workspace: Option<usize>,
+    #[serde(default = "default_next_workspace_id")]
+    pub next_workspace_id: u64,
     #[serde(default = "default_stale_threshold")]
     pub stale_threshold_ms: i64,
     #[serde(default = "default_max_risk")]
@@ -321,6 +330,9 @@ impl Default for PersistedLayout {
             paper: None,
             paper_accounts: Vec::new(),
             active_paper: 0,
+            workspaces: Vec::new(),
+            active_workspace: None,
+            next_workspace_id: 1,
             stale_threshold_ms: 60000,
             max_risk_per_trade: 0.02,
             daily_loss_limit: 0.05,
@@ -394,6 +406,36 @@ impl PaperContract {
             )
         })
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum WorkspaceKind {
+    TradingAccount,
+    Chart,
+    Backtesting,
+    StrategyLab,
+}
+
+impl WorkspaceKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            WorkspaceKind::TradingAccount => "Trading Account",
+            WorkspaceKind::Chart => "Chart",
+            WorkspaceKind::Backtesting => "Backtesting",
+            WorkspaceKind::StrategyLab => "Strategy Lab",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Workspace {
+    pub id: u64,
+    pub name: String,
+    pub kind: WorkspaceKind,
+    pub symbol: String,
+    pub timeframe: Timeframe,
+    pub account_index: Option<usize>,
+    pub created_at: i64,
 }
 
 pub struct App {
@@ -501,6 +543,12 @@ pub struct App {
     pub paper_edit_sl: String,
     pub paper_edit_tp: String,
     pub paper_partial_qty: String,
+    pub workspaces: Vec<Workspace>,
+    pub active_workspace: Option<usize>,
+    pub next_workspace_id: u64,
+    pub new_workspace_open: bool,
+    pub new_workspace_name: String,
+    pub new_workspace_kind: WorkspaceKind,
     // broker
     pub broker_practice: bool,
     pub broker_token_input: String,
@@ -577,6 +625,9 @@ impl App {
             paper_accounts: vec![PaperAccount::new(DEFAULT_BALANCE)],
             paper_account_names: vec!["Default".to_string()],
             active_paper: 0,
+            workspaces: Vec::new(),
+            active_workspace: None,
+            next_workspace_id: 1,
             stale_threshold_ms: 60000,
             max_risk_per_trade: 0.02,
             daily_loss_limit: 0.05,
@@ -642,6 +693,9 @@ impl App {
             paper_edit_sl: String::new(),
             paper_edit_tp: String::new(),
             paper_partial_qty: String::new(),
+            new_workspace_open: false,
+            new_workspace_name: String::new(),
+            new_workspace_kind: WorkspaceKind::Chart,
             broker_practice: true,
             broker_token_input: String::new(),
             broker_account_id: String::new(),
@@ -846,6 +900,9 @@ impl App {
             paper: Some(self.paper.clone()),
             paper_accounts: self.paper_accounts.clone(),
             active_paper: self.active_paper,
+            workspaces: self.workspaces.clone(),
+            active_workspace: self.active_workspace,
+            next_workspace_id: self.next_workspace_id,
             stale_threshold_ms: self.stale_threshold_ms,
             max_risk_per_trade: self.max_risk_per_trade,
             daily_loss_limit: self.daily_loss_limit,
@@ -1938,6 +1995,41 @@ impl App {
         self.active_paper = self.paper_accounts.len() - 1;
         self.paper = self.paper_accounts[self.active_paper].clone();
         self.paper_balance_input = fmt_balance_input(balance);
+        self.mark_dirty();
+    }
+
+    pub fn create_workspace(&mut self, name: String, kind: WorkspaceKind) {
+        let ws = Workspace {
+            id: self.next_workspace_id,
+            name,
+            kind,
+            symbol: self.symbol.clone(),
+            timeframe: self.timeframe,
+            account_index: Some(self.active_paper),
+            created_at: now_ms(),
+        };
+        self.next_workspace_id += 1;
+        self.workspaces.push(ws);
+        self.active_workspace = Some(self.workspaces.len() - 1);
+        self.new_workspace_open = false;
+        self.new_workspace_name.clear();
+        self.mark_dirty();
+    }
+
+    pub fn delete_workspace(&mut self, idx: usize) {
+        if idx >= self.workspaces.len() {
+            return;
+        }
+        self.workspaces.remove(idx);
+        self.active_workspace = if self.workspaces.is_empty() {
+            None
+        } else {
+            Some(
+                self.active_workspace
+                    .unwrap_or(0)
+                    .min(self.workspaces.len() - 1),
+            )
+        };
         self.mark_dirty();
     }
 
