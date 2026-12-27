@@ -208,6 +208,13 @@ pub struct Toast {
     pub born: f64,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AlertHistoryEntry {
+    pub timestamp: Ts,
+    pub symbol: String,
+    pub message: String,
+}
+
 #[derive(Clone, Debug)]
 pub struct ReplayState {
     pub active: bool,
@@ -328,6 +335,8 @@ pub struct PersistedLayout {
     #[serde(default)]
     pub drawings_by_symbol: HashMap<String, DrawingStore>,
     pub alerts: Vec<Alert>,
+    #[serde(default)]
+    pub alert_history: Vec<AlertHistoryEntry>,
     pub paper: Option<PaperAccount>,
     #[serde(default)]
     pub paper_accounts: Vec<PaperAccount>,
@@ -382,6 +391,7 @@ impl Default for PersistedLayout {
             drawings: Vec::new(),
             drawings_by_symbol: HashMap::new(),
             alerts: Vec::new(),
+            alert_history: Vec::new(),
             paper: None,
             paper_accounts: Vec::new(),
             active_paper: 0,
@@ -640,6 +650,7 @@ pub struct App {
     pub indicators: Vec<IndicatorInstance>,
     // alerts
     pub alerts: Vec<Alert>,
+    pub alert_history: Vec<AlertHistoryEntry>,
     pub next_alert_id: u64,
     pub last_price: Option<f64>,
     pub last_price_at: Option<std::time::Instant>,
@@ -804,6 +815,7 @@ impl App {
             text_edit_id: None,
             indicators: Vec::new(),
             alerts: Vec::new(),
+            alert_history: Vec::new(),
             next_alert_id: def.next_alert_id,
             last_price: None,
             last_price_at: None,
@@ -979,6 +991,7 @@ impl App {
         self.undo.clear();
         self.redo.clear();
         self.alerts = l.alerts;
+        self.alert_history = l.alert_history;
         self.tool_settings = l.tool_settings;
         if !l.paper_accounts.is_empty() {
             self.paper_accounts = l.paper_accounts;
@@ -1096,6 +1109,7 @@ impl App {
             drawings: active_snapshot,
             drawings_by_symbol: books,
             alerts: self.alerts.clone(),
+            alert_history: self.alert_history.clone(),
             paper: Some(self.paper.clone()),
             paper_accounts: self.paper_accounts.clone(),
             active_paper: self.active_paper,
@@ -1144,6 +1158,15 @@ impl App {
     }
 
     // ------------------------------------------------------------------ toasts
+
+    pub fn record_alert_history(&mut self, symbol: String, message: String, timestamp: Ts) {
+        self.alert_history.push(AlertHistoryEntry { timestamp, symbol, message });
+        if self.alert_history.len() > 100 {
+            let excess = self.alert_history.len() - 100;
+            self.alert_history.drain(0..excess);
+        }
+        self.mark_dirty();
+    }
 
     pub fn toast(&mut self, text: impl Into<String>) {
         let color = self.th.p.accent;
@@ -1572,6 +1595,7 @@ impl App {
                     format!("Alert {sym}: {msg}")
                 };
                 let color = self.th.p.warning;
+                self.record_alert_history(sym.clone(), text.clone(), ts);
                 self.toast_colored(text, color);
                 self.mark_dirty();
             }
@@ -1655,6 +1679,7 @@ impl App {
         self.drawing_alert_states.retain(|id, _| seen.contains(id));
         let alert_color = self.th.p.warning;
         for notice in notices {
+            self.record_alert_history(symbol.to_string(), notice.clone(), ts);
             self.toast_colored(notice, alert_color);
             self.mark_dirty();
         }
