@@ -88,6 +88,32 @@ impl ChartType {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum PaperSection {
+    #[default]
+    Overview,
+    OrderTicket,
+    Positions,
+    Orders,
+    History,
+}
+
+impl PaperSection {
+    pub const ALL: [PaperSection; 5] = [
+        PaperSection::Overview, PaperSection::OrderTicket, PaperSection::Positions,
+        PaperSection::Orders, PaperSection::History,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            PaperSection::Overview => "Overview",
+            PaperSection::OrderTicket => "Order",
+            PaperSection::Positions => "Positions",
+            PaperSection::Orders => "Orders",
+            PaperSection::History => "History",
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum RightTab {
     Details,
@@ -613,6 +639,7 @@ pub struct App {
     // replay
     pub replay: ReplayState,
     // paper form
+    pub paper_section: PaperSection,
     pub paper_side: Side,
     pub paper_type: OrderType,
     pub paper_qty: String,
@@ -770,6 +797,7 @@ impl App {
             last_price: None,
             last_price_at: None,
             replay: ReplayState::default(),
+            paper_section: PaperSection::Overview,
             paper_side: Side::Buy,
             paper_type: OrderType::Market,
             paper_qty: "0.01".to_string(),
@@ -2223,7 +2251,7 @@ impl App {
             kind,
             symbol: self.symbol.clone(),
             timeframe: self.timeframe,
-            account_index: Some(self.active_paper),
+            account_index: (kind == WorkspaceKind::TradingAccount).then_some(self.active_paper),
             chart_type: Some(self.chart_type),
             indicators: self.indicators.iter().map(|i| PersistedIndicator {
                 id: i.def.id.clone(),
@@ -2245,6 +2273,19 @@ impl App {
         }
         self.new_workspace_open = false;
         self.new_workspace_name.clear();
+        match kind {
+            WorkspaceKind::Chart => {
+                self.right_tab = RightTab::Details;
+                self.dialog = Dialog::None;
+            }
+            WorkspaceKind::TradingAccount => {
+                self.right_tab = RightTab::Paper;
+                self.paper_section = PaperSection::Overview;
+                self.dialog = Dialog::None;
+            }
+            WorkspaceKind::Backtesting => self.dialog = Dialog::Backtest,
+            WorkspaceKind::StrategyLab => self.dialog = Dialog::Backtest,
+        }
         self.mark_dirty();
     }
 
@@ -2257,7 +2298,7 @@ impl App {
                 }
                 current.symbol = self.symbol.clone();
                 current.timeframe = self.timeframe;
-                current.account_index = Some(self.active_paper);
+                current.account_index = (current.kind == WorkspaceKind::TradingAccount).then_some(self.active_paper);
                 current.chart_type = Some(self.chart_type);
                 current.indicators = self.indicators.iter().map(|i| PersistedIndicator {
                     id: i.def.id.clone(),
@@ -2278,7 +2319,7 @@ impl App {
                 }
                 current.symbol = self.symbol.clone();
                 current.timeframe = self.timeframe;
-                current.account_index = Some(self.active_paper);
+                current.account_index = (current.kind == WorkspaceKind::TradingAccount).then_some(self.active_paper);
                 current.chart_type = Some(self.chart_type);
                 current.indicators = self.indicators.iter().map(|i| PersistedIndicator {
                     id: i.def.id.clone(),
@@ -2308,9 +2349,11 @@ impl App {
             WorkspaceKind::Chart => { self.dialog = Dialog::None; }
         }
 
-        if let Some(account) = target.account_index {
+        if target.kind == WorkspaceKind::TradingAccount {
+            if let Some(account) = target.account_index {
             if account < self.paper_accounts.len() && account != self.active_paper {
                 self.switch_paper_account(account);
+            }
             }
         }
         if !target.symbol.is_empty()
@@ -2334,6 +2377,25 @@ impl App {
             Some(inst)
         }).collect();
         self.drawings.restore(target.drawings);
+        // Workspace kinds open their own working surface instead of all
+        // behaving like a generic chart with a label.
+        match target.kind {
+            WorkspaceKind::Chart => {
+                self.right_tab = RightTab::Details;
+                self.dialog = crate::dialogs::Dialog::None;
+            }
+            WorkspaceKind::TradingAccount => {
+                self.right_tab = RightTab::Paper;
+                self.paper_section = PaperSection::Overview;
+                self.dialog = crate::dialogs::Dialog::None;
+            }
+            WorkspaceKind::Backtesting => {
+                self.dialog = crate::dialogs::Dialog::Backtest;
+            }
+            WorkspaceKind::StrategyLab => {
+                self.dialog = crate::dialogs::Dialog::Backtest;
+            }
+        }
         self.drawings.next_id = self.drawings.drawings.iter()
             .map(|drawing| drawing.id)
             .max()

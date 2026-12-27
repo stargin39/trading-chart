@@ -258,7 +258,7 @@ pub fn handle(
 
         if resp.drag_started_by(PointerButton::Primary) {
             let press = ptr - resp.drag_delta();
-            if press_draggable && plot.contains(ptr) && plot.contains(press) && app.draft.is_none()
+            if press_draggable && plot.contains(press) && app.draft.is_none()
             {
                 let magnet = app.magnet && kind != DrawingKind::Brush;
                 app.draft = Some(DraftState {
