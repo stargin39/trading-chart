@@ -269,18 +269,18 @@ pub fn paint_icon(painter: &Painter, icon: Icon, rect: Rect, color: Color32, bg:
             dot(p(0.90, 0.50), r * 0.05);
         }
         Icon::Long => {
-            // Clean long-position glyph: entry line with up arrow and TP/SL markers.
+            // Long position: entry line with UP arrow and TP marker above
             line(p(0.12, 0.50), p(0.88, 0.50));
-            line(p(0.50, 0.18), p(0.50, 0.82));
-            filled_head(p(0.50, 0.14), p(0.50, 0.30), r * 0.16);
+            line(p(0.50, 0.20), p(0.50, 0.80));
+            filled_head(p(0.50, 0.16), p(0.50, 0.34), r * 0.16);
             dot(p(0.28, 0.50), r * 0.05);
             dot(p(0.72, 0.50), r * 0.05);
         }
         Icon::Short => {
-            // Clean short-position glyph: entry line with down arrow and TP/SL markers.
+            // Short position: entry line with DOWN arrow and TP marker below
             line(p(0.12, 0.50), p(0.88, 0.50));
-            line(p(0.50, 0.18), p(0.50, 0.82));
-            filled_head(p(0.50, 0.86), p(0.50, 0.70), r * 0.16);
+            line(p(0.50, 0.20), p(0.50, 0.80));
+            filled_head(p(0.50, 0.84), p(0.50, 0.66), r * 0.16);
             dot(p(0.28, 0.50), r * 0.05);
             dot(p(0.72, 0.50), r * 0.05);
         }
@@ -292,13 +292,6 @@ pub fn paint_icon(painter: &Painter, icon: Icon, rect: Rect, color: Color32, bg:
             line(a, base);
             filled_head(tip, a, r * 0.32);
             dot(a, r * 0.05);
-        }
-        Icon::Measure => {
-            line(p(0.10, 0.50), p(0.90, 0.50));
-            line(p(0.10, 0.32), p(0.10, 0.68));
-            line(p(0.90, 0.32), p(0.90, 0.68));
-            dot(p(0.10, 0.50), r * 0.05);
-            dot(p(0.90, 0.50), r * 0.05);
         }
         Icon::Brush => {
             // Smooth paint stroke with brush tip.
@@ -616,13 +609,19 @@ pub fn paint_icon(painter: &Painter, icon: Icon, rect: Rect, color: Color32, bg:
             painter.circle_filled(c, r * 0.05, color);
         }
         Icon::Calculator => {
-            let body = Rect::from_min_max(p(0.20, 0.08), p(0.80, 0.92));
-            painter.rect_stroke(body, CornerRadius::same(3), stroke, egui::StrokeKind::Middle);
-            let display = Rect::from_min_max(p(0.30, 0.18), p(0.70, 0.36));
-            painter.rect_filled(display, CornerRadius::same(1), alpha(color, 0.18));
+            // Calculator: body with display screen and grid of buttons
+            let body = Rect::from_min_max(p(0.18, 0.10), p(0.82, 0.90));
+            painter.rect_stroke(body, CornerRadius::same(2), stroke, egui::StrokeKind::Middle);
+            let display = Rect::from_min_max(p(0.24, 0.18), p(0.76, 0.30));
+            painter.rect_filled(display, CornerRadius::same(1), alpha(color, 0.20));
             painter.rect_stroke(display, CornerRadius::same(1), thin, egui::StrokeKind::Middle);
-            for (x, y) in [(0.34,0.52),(0.50,0.52),(0.66,0.52),(0.34,0.70),(0.50,0.70),(0.66,0.70)] {
-                painter.circle_filled(p(x,y), r * 0.035, color);
+            // buttons grid
+            for row in 0..4 {
+                for col in 0..3 {
+                    let bx = 0.26 + col as f32 * 0.16;
+                    let by = 0.40 + row as f32 * 0.11;
+                    painter.circle_filled(p(bx, by), r * 0.025, color);
+                }
             }
         }
         Icon::Save => {
