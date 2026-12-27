@@ -233,6 +233,7 @@ pub enum FetchMsg {
     },
     BacktestRange {
         request_id: u64,
+        strategy_lab: bool,
         symbol: String,
         tf: Timeframe,
         result: Result<Vec<Candle>, String>,
@@ -639,6 +640,8 @@ pub struct App {
     pub new_workspace_name: String,
     pub new_workspace_kind: WorkspaceKind,
     pub backtest_ui: BacktestUiState,
+    /// Independent strategy-lab configuration, range data and report.
+    pub strategy_lab_ui: BacktestUiState,
     // broker
     pub broker_practice: bool,
     pub broker_token_input: String,
@@ -787,6 +790,7 @@ impl App {
             new_workspace_name: String::new(),
             new_workspace_kind: WorkspaceKind::Chart,
             backtest_ui: BacktestUiState::default(),
+            strategy_lab_ui: BacktestUiState::default(),
             broker_practice: true,
             broker_token_input: String::new(),
             broker_account_id: String::new(),
@@ -1201,38 +1205,48 @@ impl App {
     }
 
     pub fn fetch_backtest_range(&mut self) {
-        let Some(start_ms) = parse_utc_date_ms(&self.backtest_ui.range_start_date) else {
-            self.backtest_ui.range_error = Some("Start date must use YYYY-MM-DD and be a valid calendar date.".into());
+        let strategy_lab = self.dialog == Dialog::StrategyLab;
+        let (start_text, end_text) = if strategy_lab {
+            (&self.strategy_lab_ui.range_start_date, &self.strategy_lab_ui.range_end_date)
+        } else {
+            (&self.backtest_ui.range_start_date, &self.backtest_ui.range_end_date)
+        };
+        let Some(start_ms) = parse_utc_date_ms(start_text) else {
+            let target = if strategy_lab { &mut self.strategy_lab_ui } else { &mut self.backtest_ui };
+            target.range_error = Some("Start date must use YYYY-MM-DD and be a valid calendar date.".into());
             return;
         };
-        let Some(end_day_ms) = parse_utc_date_ms(&self.backtest_ui.range_end_date) else {
-            self.backtest_ui.range_error = Some("End date must use YYYY-MM-DD and be a valid calendar date.".into());
+        let Some(end_day_ms) = parse_utc_date_ms(end_text) else {
+            let target = if strategy_lab { &mut self.strategy_lab_ui } else { &mut self.backtest_ui };
+            target.range_error = Some("End date must use YYYY-MM-DD and be a valid calendar date.".into());
             return;
         };
         let end_ms = end_day_ms.saturating_add(86_400_000 - 1);
-        if end_ms <= start_ms {
-            self.backtest_ui.range_error = Some("End date must be on or after the start date.".into());
+        if end_ms < start_ms {
+            let target = if strategy_lab { &mut self.strategy_lab_ui } else { &mut self.backtest_ui };
+            target.range_error = Some("End date must be on or after the start date.".into());
             return;
         }
-        self.backtest_ui.range_request_id = self.backtest_ui.range_request_id.wrapping_add(1);
-        let request_id = self.backtest_ui.range_request_id;
         let symbol = self.symbol.clone();
         let tf = self.timeframe;
         let tx = self.data_tx.clone();
-        self.backtest_ui.range_loading = true;
-        self.backtest_ui.range_error = None;
-        self.backtest_ui.range_candles.clear();
-        self.backtest_ui.range_symbol.clear();
-        self.backtest_ui.report = None;
+        let target = if strategy_lab { &mut self.strategy_lab_ui } else { &mut self.backtest_ui };
+        target.range_request_id = target.range_request_id.wrapping_add(1);
+        let request_id = target.range_request_id;
+        target.range_loading = true;
+        target.range_error = None;
+        target.range_candles.clear();
+        target.range_symbol.clear();
+        target.report = None;
         if let Err(error) = std::thread::Builder::new()
             .name("rchart-backtest-range".into())
             .spawn(move || {
                 let result = fetch_klines_range(&symbol, tf, start_ms, end_ms, 100_000);
-                let _ = tx.send(FetchMsg::BacktestRange { request_id, symbol, tf, result });
+                let _ = tx.send(FetchMsg::BacktestRange { request_id, strategy_lab, symbol, tf, result });
             })
         {
-            self.backtest_ui.range_loading = false;
-            self.backtest_ui.range_error = Some(format!("Could not start historical download: {error}"));
+            target.range_loading = false;
+            target.range_error = Some(format!("Could not start historical download: {error}"));
         }
     }
 
@@ -1326,27 +1340,28 @@ impl App {
                         }
                     }
                 }
-                FetchMsg::BacktestRange { request_id, symbol, tf, result } => {
-                    if request_id != self.backtest_ui.range_request_id {
+                FetchMsg::BacktestRange { request_id, strategy_lab, symbol, tf, result } => {
+                    let target = if strategy_lab { &mut self.strategy_lab_ui } else { &mut self.backtest_ui };
+                    if request_id != target.range_request_id {
                         continue;
                     }
-                    self.backtest_ui.range_loading = false;
+                    target.range_loading = false;
                     match result {
                         Ok(candles) if candles.len() >= 2 => {
-                            self.backtest_ui.range_candles = candles;
-                            self.backtest_ui.range_symbol = symbol;
-                            self.backtest_ui.range_timeframe = tf;
-                            self.backtest_ui.start_index = 0;
-                            self.backtest_ui.end_index = self.backtest_ui.range_candles.len() - 1;
-                            self.backtest_ui.range_error = None;
-                            self.backtest_ui.report = None;
+                            target.range_candles = candles;
+                            target.range_symbol = symbol;
+                            target.range_timeframe = tf;
+                            target.start_index = 0;
+                            target.end_index = target.range_candles.len() - 1;
+                            target.range_error = None;
+                            target.report = None;
                         }
                         Ok(_) => {
-                            self.backtest_ui.range_candles.clear();
-                            self.backtest_ui.range_error = Some("The selected range returned fewer than two candles.".into());
+                            target.range_candles.clear();
+                            target.range_error = Some("The selected range returned fewer than two candles.".into());
                         }
                         Err(error) => {
-                            self.backtest_ui.range_error = Some(error);
+                            target.range_error = Some(error);
                         }
                     }
                 }

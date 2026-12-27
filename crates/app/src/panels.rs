@@ -244,6 +244,9 @@ pub fn top_bar(ctx: &Context, app: &mut App) {
                 if ui.small_button("Backtest").clicked() {
                     app.dialog = Dialog::Backtest;
                 }
+                if ui.small_button("Strategy Lab").clicked() {
+                    app.dialog = Dialog::StrategyLab;
+                }
 
                 // ---- symbol selector (ticker + description + caret)
                 let info = symbol_info(&app.symbol);
