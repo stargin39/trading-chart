@@ -323,6 +323,51 @@ pub fn load_cached_klines(symbol: &str, tf: Timeframe) -> Option<Vec<Candle>> {
     }
 }
 
+/// Refresh a candle cache without downloading the full history on every launch.
+///
+/// First launch downloads the requested history. Later launches only refresh the
+/// cached tail: Binance backfills from the last cached candle, while Biquote's
+/// latest-bars endpoint refreshes a small tail and merges it with local history.
+pub fn fetch_klines_cached(
+    symbol: &str,
+    tf: Timeframe,
+    limit: usize,
+) -> Result<Vec<Candle>, String> {
+    let Some(mut cached) = load_cached_klines(symbol, tf) else {
+        return fetch_klines(symbol, tf, limit);
+    };
+    cached.sort_by_key(|c| c.ts);
+    cached.dedup_by_key(|c| c.ts);
+    let Some(last_ts) = cached.last().map(|c| c.ts) else {
+        return fetch_klines(symbol, tf, limit);
+    };
+
+    let fresh = if symbol_info(symbol).is_crypto() {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(last_ts);
+        if now > last_ts {
+            binance::fetch_klines_range(symbol, tf, last_ts, now, 100_000)?
+        } else {
+            Vec::new()
+        }
+    } else {
+        // Biquote currently exposes only a latest-bars endpoint, not start/end
+        // pagination. Refresh the tail and preserve the older cached candles.
+        fetch_klines(symbol, tf, 3)?
+    };
+
+    cached.extend(fresh);
+    cached.sort_by_key(|c| c.ts);
+    cached.dedup_by_key(|c| c.ts);
+    if cached.len() > limit.max(1) {
+        let keep_from = cached.len() - limit.max(1);
+        cached.drain(0..keep_from);
+    }
+    Ok(cached)
+}
+
 static CATALOG: OnceLock<Vec<SymbolInfo>> = OnceLock::new();
 
 fn inner_catalog() -> &'static Vec<SymbolInfo> {
