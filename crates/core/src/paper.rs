@@ -92,6 +92,8 @@ fn default_paper_version() -> u32 {
 pub struct PaperAccount {
     #[serde(default = "default_paper_version")]
     pub version: u32,
+    #[serde(default)]
+    pub last_quote_ts: HashMap<String, Ts>,
     pub initial_balance: f64,
     pub balance: f64,
     pub positions: Vec<Position>,
@@ -103,6 +105,7 @@ impl PaperAccount {
     pub fn new(initial_balance: f64) -> Self {
         PaperAccount {
             version: 1,
+            last_quote_ts: HashMap::new(),
             initial_balance,
             balance: initial_balance,
             positions: Vec::new(),
@@ -265,6 +268,45 @@ impl PaperAccount {
             take_profit,
         )
     }
+    /// Age of the last quote for a symbol, in milliseconds. Returns None if no
+    /// quote has been received.
+    pub fn quote_age_ms(&self, symbol: &str, now_ts: Ts) -> Option<i64> {
+        self.last_quote_ts.get(symbol).map(|&qt| {
+            if now_ts >= qt {
+                now_ts - qt
+            } else {
+                0 // clock skew: treat as fresh
+            }
+        })
+    }
+
+    /// Whether the last quote for a symbol is older than `max_age_ms`.
+    pub fn quote_is_stale(&self, symbol: &str, now_ts: Ts, max_age_ms: i64) -> bool {
+        match self.quote_age_ms(symbol, now_ts) {
+            Some(age) => age > max_age_ms,
+            None => true, // no quote received yet
+        }
+    }
+
+    /// Place a market order, rejecting it if the quote is stale (unless a
+    /// manual price is used, which bypasses the freshness check).
+    pub fn place_market_fresh(
+        &mut self,
+        symbol: &str,
+        side: Side,
+        qty: f64,
+        price: f64,
+        ts: Ts,
+        stop_loss: Option<f64>,
+        take_profit: Option<f64>,
+        manual_price: bool,
+        max_age_ms: i64,
+    ) -> Option<u64> {
+        if !manual_price && self.quote_is_stale(symbol, ts, max_age_ms) {
+            return None;
+        }
+        self.place_market(symbol, side, qty, price, ts, stop_loss, take_profit)
+    }
     pub fn cancel_order(&mut self, id: u64) -> bool {
         if let Some(pos) = self.orders.iter().position(|o| o.id == id) {
             self.orders.remove(pos);
@@ -335,6 +377,9 @@ impl PaperAccount {
     pub fn on_price(&mut self, symbol: &str, high: f64, low: f64, price: f64, ts: Ts) {
         if !price.is_finite() {
             return;
+        }
+        if ts > 0 {
+            self.last_quote_ts.insert(symbol.to_string(), ts);
         }
         let hi = if high.is_finite() { high } else { price };
         let lo = if low.is_finite() { low } else { price };
@@ -473,6 +518,45 @@ impl PaperAccount {
             kind: "close".to_string(),
             note: None,
         });
+        true
+    }
+
+    /// Close a portion of an open position. Returns false if the position does
+    /// not exist, the quantity is invalid, or it exceeds the open quantity.
+    pub fn close_position_partial(&mut self, id: u64, qty: f64, price: f64, ts: Ts) -> bool {
+        if !qty.is_finite() || qty <= 0.0 || !price.is_finite() || price <= 0.0 {
+            return false;
+        }
+        let Some(idx) = self.positions.iter().position(|p| p.id == id) else {
+            return false;
+        };
+        if qty > self.positions[idx].qty + 1e-12 {
+            return false;
+        }
+        let pos = self.positions[idx].clone();
+        let close_qty = qty.min(pos.qty);
+        let pnl = if pos.side == Side::Buy {
+            (price - pos.entry) * close_qty
+        } else {
+            (pos.entry - price) * close_qty
+        };
+        self.balance += pnl;
+        self.history.push(Fill {
+            id: self.next_id(),
+            symbol: pos.symbol,
+            side: pos.side,
+            qty: close_qty,
+            price,
+            ts,
+            pnl,
+            kind: "partial_close".to_string(),
+            note: None,
+        });
+        if close_qty >= pos.qty - 1e-12 {
+            self.positions.remove(idx);
+        } else {
+            self.positions[idx].qty -= close_qty;
+        }
         true
     }
 
@@ -814,6 +898,62 @@ mod tests {
             a.place_market_checked(BTC, Side::Buy, 1.0, 100.0, 3, None, None, a.balance, 1.0),
             None
         );
+    }
+
+    #[test]
+    fn partial_close_reduces_position_and_records_pnl() {
+        let mut a = acct();
+        let id = a
+            .place_market(BTC, Side::Buy, 2.0, 100.0, 1, None, None)
+            .expect("open");
+        assert!(a.close_position_partial(id, 0.5, 110.0, 2));
+        let p = a.positions.iter().find(|p| p.id == id).unwrap();
+        assert!((p.qty - 1.5).abs() < 1e-9);
+        assert!(a.history.iter().any(|f| f.kind == "partial_close"));
+        // over-close rejected
+        assert!(!a.close_position_partial(id, 5.0, 110.0, 3));
+    }
+
+    #[test]
+    fn partial_close_full_removes_position() {
+        let mut a = acct();
+        let id = a
+            .place_market(BTC, Side::Buy, 1.0, 100.0, 1, None, None)
+            .expect("open");
+        assert!(a.close_position_partial(id, 1.0, 110.0, 2));
+        assert!(a.positions.is_empty());
+    }
+
+    #[test]
+    fn quote_staleness_and_fresh_market_order() {
+        let mut a = acct();
+        a.on_price(BTC, 100.0, 100.0, 100.0, 1000);
+        // fresh quote (age 0)
+        assert!(!a.quote_is_stale(BTC, 1000, 5000));
+        // stale quote (age > max)
+        assert!(a.quote_is_stale(BTC, 10000, 5000));
+        // no quote received -> stale
+        assert!(a.quote_is_stale("NOPE", 1000, 5000));
+        // fresh market order accepted
+        assert!(a
+            .place_market_fresh(BTC, Side::Buy, 1.0, 100.0, 1000, None, None, false, 5000)
+            .is_some());
+        // stale market order rejected
+        assert!(a
+            .place_market_fresh(BTC, Side::Buy, 1.0, 100.0, 10000, None, None, false, 5000)
+            .is_none());
+        // manual price bypasses staleness
+        assert!(a
+            .place_market_fresh(BTC, Side::Buy, 1.0, 100.0, 10000, None, None, true, 5000)
+            .is_some());
+    }
+
+    #[test]
+    fn clock_skew_treated_as_fresh() {
+        let mut a = acct();
+        a.on_price(BTC, 100.0, 100.0, 100.0, 1000);
+        // now < quote ts -> age 0
+        assert!(!a.quote_is_stale(BTC, 500, 5000));
     }
 
     #[test]

@@ -458,6 +458,7 @@ pub struct App {
     pub paper_editing: Option<u64>,
     pub paper_edit_sl: String,
     pub paper_edit_tp: String,
+    pub paper_partial_qty: String,
     // dialog form state
     pub search_query: String,
     /// Asset-class filter in the quick-search dialog ("all", "stocks", "forex", …).
@@ -567,6 +568,7 @@ impl App {
             paper_editing: None,
             paper_edit_sl: String::new(),
             paper_edit_tp: String::new(),
+            paper_partial_qty: String::new(),
             search_query: String::new(),
             search_class: "all".to_string(),
             search_autofocus: false,
@@ -745,6 +747,10 @@ impl App {
                 let dir = config_dir();
                 let _ = std::fs::create_dir_all(&dir);
                 let path = dir.join("layout.json");
+                // Keep a safe backup of the previous file before overwriting.
+                if path.exists() {
+                    let _ = std::fs::copy(&path, dir.join("layout.json.bak"));
+                }
                 let tmp = path.with_extension("json.tmp");
                 if std::fs::write(&tmp, &s).is_ok() && std::fs::rename(&tmp, &path).is_ok() {
                     self.last_saved_json = s;
