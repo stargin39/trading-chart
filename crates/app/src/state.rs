@@ -131,7 +131,7 @@ pub enum RightTab {
 }
 
 impl RightTab {
-    pub const ALL: [RightTab; 3] = [RightTab::Details, RightTab::Paper, RightTab::Broker];
+    pub const ALL: [RightTab; 4] = [RightTab::Details, RightTab::Paper, RightTab::History, RightTab::Broker];
     pub fn label(self) -> &'static str {
         match self {
             RightTab::Details => "Details",
