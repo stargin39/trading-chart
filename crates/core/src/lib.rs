@@ -14,6 +14,7 @@ pub mod fmt;
 pub mod indicators;
 pub mod paper;
 pub mod time;
+pub mod tool_settings;
 
 pub use alerts::{evaluate_alerts, Alert, AlertCondition};
 pub use backtest::{
@@ -36,3 +37,9 @@ pub use indicators::{
 };
 pub use paper::{Fill, OrderType, PaperAccount, PendingOrder, Position, Side};
 pub use time::{align_ts, Timeframe};
+
+pub use tool_settings::{
+    calculate_position_size, CalculatorSettings, ChannelAlertSettings, FibonacciSettings,
+    LineAlertSettings, MeasureSettings, PositionSettings, PositionSize, PositionSizeError,
+    PositionSizeInput, PriceAlertSettings, ToolSettings,
+};
