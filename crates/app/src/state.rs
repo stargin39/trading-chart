@@ -7,7 +7,7 @@ use rchart_broker::{BrokerAdapter, CredentialStore, OandaBroker};
 use rchart_core::{
     evaluate_alerts, fmt_price, fmt_price_auto, fmt_qty, merge_live_candle, Alert, AlertCondition,
     BacktestReport, Candle, ChartPoint, Drawing, DrawingKind, DrawingStore, Fill, IndicatorDef,
-    OrderType, PaperAccount, PendingOrder, Plot, Position, Side, Timeframe, Ts,
+    OrderType, PaperAccount, PendingOrder, Plot, Position, Side, Timeframe, ToolSettings, Ts,
 };
 use rchart_data::{
     config_dir, default_watchlist, fetch_klines, fetch_klines_range, fetch_tickers,
@@ -358,6 +358,8 @@ pub struct PersistedLayout {
     pub show_last_price: bool,
     pub sub_pane_heights: Vec<f32>,
     pub next_alert_id: u64,
+    #[serde(default)]
+    pub tool_settings: ToolSettings,
 }
 
 impl Default for PersistedLayout {
@@ -398,6 +400,7 @@ impl Default for PersistedLayout {
             show_last_price: true,
             sub_pane_heights: Vec::new(),
             next_alert_id: 0,
+            tool_settings: ToolSettings::default(),
         }
     }
 }
@@ -611,6 +614,7 @@ pub struct App {
     /// Last tool used inside each toolbar section (shown as the section icon).
     pub group_last: [Tool; ToolGroup::ALL.len()],
     pub drawings: DrawingStore,
+    pub tool_settings: ToolSettings,
     /// Saved drawing books for other symbols (active symbol lives in `drawings`).
     pub drawing_books: HashMap<String, DrawingStore>,
     pub undo: Vec<Vec<Drawing>>,
@@ -779,6 +783,7 @@ impl App {
             tool_flyout: None,
             group_last: ToolGroup::ALL.map(|g| g.default_tool()),
             drawings: DrawingStore::default(),
+            tool_settings: def.tool_settings.clone(),
             drawing_books: HashMap::new(),
             undo: Vec::new(),
             redo: Vec::new(),
@@ -971,6 +976,7 @@ impl App {
         self.undo.clear();
         self.redo.clear();
         self.alerts = l.alerts;
+        self.tool_settings = l.tool_settings;
         if !l.paper_accounts.is_empty() {
             self.paper_accounts = l.paper_accounts;
             self.active_paper = l
@@ -1107,6 +1113,7 @@ impl App {
             show_last_price: self.show_last_price,
             sub_pane_heights: self.sub_pane_heights.clone(),
             next_alert_id: self.next_alert_id,
+            tool_settings: self.tool_settings.clone(),
         };
         if let Ok(s) = serde_json::to_string_pretty(&layout) {
             if s != self.last_saved_json {
