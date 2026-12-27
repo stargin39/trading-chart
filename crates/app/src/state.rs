@@ -1824,21 +1824,21 @@ impl App {
         let mut prices = self.paper_prices();
         prices.insert(sym.clone(), price);
         let equity = self.paper.equity(&prices);
-        let res = if !equity.is_finite() || equity <= 0.0 || notional > equity + 1e-6 {
-            None
-        } else {
-            match self.paper_type {
-                OrderType::Market => self.paper
-                    .place_market_with_ladder(&sym, self.paper_side, qty, price, ts, sl, tp, tp_targets.clone())
-                    .map(|_| format!("Paper market order filled at {}", fmt_price_auto(price))),
-                other => self.paper
-                    .place_pending_with_ladder(&sym, self.paper_side, other, qty, price, ts, sl, tp, tp_targets.clone())
-                    .map(|_| format!(
-                        "Paper {} order placed at {}",
-                        if matches!(other, OrderType::Limit) { "limit" } else { "stop" },
-                        fmt_price_auto(price)
-                    )),
-            }
+        let res = match self.paper_type {
+            OrderType::Market => self.paper
+                .place_market_checked_with_ladder(
+                    &sym, self.paper_side, qty, price, ts, sl, tp, equity, 1.0, tp_targets.clone(),
+                )
+                .map(|_| format!("Paper market order filled at {}", fmt_price_auto(price))),
+            other => self.paper
+                .place_pending_checked_with_ladder(
+                    &sym, self.paper_side, other, qty, price, ts, sl, tp, equity, 1.0, tp_targets.clone(),
+                )
+                .map(|_| format!(
+                    "Paper {} order placed at {}",
+                    if matches!(other, OrderType::Limit) { "limit" } else { "stop" },
+                    fmt_price_auto(price)
+                )),
         };
         match res {
             Some(msg) => {
