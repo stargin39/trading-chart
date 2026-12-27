@@ -1009,6 +1009,65 @@ mod tests {
     }
 
     #[test]
+    fn market_order_attaches_multi_tp_ladder_atomically() {
+        let mut a = acct();
+        let id = a.place_market_with_ladder(
+            BTC, Side::Buy, 1.0, 100.0, 1, Some(90.0), None,
+            vec![(110.0, 0.25), (120.0, 0.25), (130.0, 0.30), (140.0, 0.20)],
+        ).expect("market order with ladder");
+        let p = a.positions.iter().find(|p| p.id == id).unwrap();
+        assert_eq!(p.take_profits.len(), 4);
+        assert_eq!(p.take_profits.iter().map(|t| t.qty).sum::<f64>(), 1.0);
+
+        let positions_before = a.positions.clone();
+        let history_before = a.history.clone();
+        assert!(a.place_market_with_ladder(
+            BTC, Side::Buy, 1.0, 100.0, 2, None, None,
+            vec![(110.0, 0.8), (109.0, 0.4)],
+        ).is_none());
+        assert_eq!(a.positions, positions_before);
+        assert_eq!(a.history, history_before);
+    }
+
+    #[test]
+    fn pending_order_preserves_tp_ladder_when_activated() {
+        let mut a = acct();
+        let order_id = a.place_pending_with_ladder(
+            BTC, Side::Buy, OrderType::Limit, 1.0, 95.0, 1, Some(90.0), None,
+            vec![(110.0, 0.4), (120.0, 0.6)],
+        ).expect("pending order");
+        assert_eq!(a.orders[0].take_profits.len(), 2);
+
+        a.on_price(BTC, 100.0, 94.0, 95.0, 2);
+        assert!(a.orders.is_empty());
+        let position = a.positions.iter().find(|p| p.id == order_id).unwrap();
+        assert_eq!(position.take_profits.len(), 2);
+        assert_eq!(position.take_profits[0].price, 110.0);
+        assert_eq!(position.take_profits[1].qty, 0.6);
+    }
+
+    #[test]
+    fn manual_partial_close_reconciles_unfilled_tp_allocations() {
+        let mut a = acct();
+        let id = a.place_market_with_ladder(
+            BTC, Side::Buy, 1.0, 100.0, 1, None, None,
+            vec![(110.0, 0.5), (120.0, 0.5)],
+        ).unwrap();
+        assert!(a.close_position_partial(id, 0.5, 105.0, 2));
+        let p = &a.positions[0];
+        assert!((p.qty - 0.5).abs() < 1e-12);
+        assert!((p.take_profits.iter().map(|t| t.qty).sum::<f64>() - p.qty).abs() < 1e-12);
+        assert!(p.take_profits.iter().all(|t| !t.hit));
+    }
+
+    #[test]
+    fn legacy_pending_order_without_ladder_deserializes() {
+        let json = r#"{"id":1,"symbol":"BTCUSDT","side":"Buy","order_type":"Limit","qty":1.0,"price":95.0,"stop_loss":null,"take_profit":null,"created_at":1}"#;
+        let order: PendingOrder = serde_json::from_str(json).expect("legacy pending order");
+        assert!(order.take_profits.is_empty());
+    }
+
+    #[test]
     fn multi_take_profit_closes_configured_quantities_automatically() {
         let mut a = acct();
         let id = a.place_market(BTC, Side::Buy, 1.0, 100.0, 1, Some(90.0), None).unwrap();
@@ -1017,6 +1076,7 @@ mod tests {
         assert_eq!(a.positions[0].qty, 0.6);
         assert_eq!(a.history.last().unwrap().kind, "tp_partial");
         assert!((a.balance - 10_004.0).abs() < 1e-9);
+        assert!((a.realized_pnl() - 4.0).abs() < 1e-9);
         a.on_price(BTC, 121.0, 119.0, 120.0, 3);
         assert!(a.positions.is_empty());
         assert!((a.balance - 10_016.0).abs() < 1e-9);
