@@ -448,6 +448,15 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
             label(ui, "RISK & CAPITAL CALCULATOR", 10.0, true, th.p.text_faint);
             ui.add_space(3.0);
             ui.horizontal(|ui| {
+                label(ui, "Direction", 12.0, false, th.p.text_muted);
+                if btn_small(ui, "Long", app.paper_side == Side::Buy, true, th).clicked() {
+                    app.paper_side = Side::Buy;
+                }
+                if btn_small(ui, "Short", app.paper_side == Side::Sell, true, th).clicked() {
+                    app.paper_side = Side::Sell;
+                }
+            });
+            ui.horizontal(|ui| {
                 label(ui, "Risk %", 12.0, false, th.p.text_muted);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     text_field(ui, &mut app.paper_risk_percent, "1", 90.0, th);
