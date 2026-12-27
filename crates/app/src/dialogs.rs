@@ -225,29 +225,39 @@ fn backtest_dialog(ctx: &egui::Context, app: &mut App) {
     if run_clicked {
         let parse_f64 = |s: &str| s.trim().parse::<f64>().ok().filter(|v| v.is_finite());
         let parse_usize = |s: &str| s.trim().parse::<usize>().ok();
-        let form = &app.backtest_ui;
+        let fast_text = app.backtest_ui.fast_period.clone();
+        let slow_text = app.backtest_ui.slow_period.clone();
+        let qty_text = app.backtest_ui.qty.clone();
+        let sl_text = app.backtest_ui.stop_loss_pct.clone();
+        let tp_text = app.backtest_ui.take_profit_pct.clone();
+        let balance_text = app.backtest_ui.initial_balance.clone();
+        let spread_text = app.backtest_ui.spread_bps.clone();
+        let slip_text = app.backtest_ui.slippage_bps.clone();
+        let commission_text = app.backtest_ui.commission_bps.clone();
+        let start_index = app.backtest_ui.start_index;
+        let end_index = app.backtest_ui.end_index;
         let parsed = (
-            parse_usize(&form.fast_period),
-            parse_usize(&form.slow_period),
-            parse_f64(&form.qty),
-            parse_f64(&form.stop_loss_pct),
-            parse_f64(&form.take_profit_pct),
-            parse_f64(&form.initial_balance),
-            parse_f64(&form.spread_bps),
-            parse_f64(&form.slippage_bps),
-            parse_f64(&form.commission_bps),
+            parse_usize(&fast_text),
+            parse_usize(&slow_text),
+            parse_f64(&qty_text),
+            parse_f64(&sl_text),
+            parse_f64(&tp_text),
+            parse_f64(&balance_text),
+            parse_f64(&spread_text),
+            parse_f64(&slip_text),
+            parse_f64(&commission_text),
         );
         let (Some(fast), Some(slow), Some(qty), Some(sl), Some(tp), Some(balance), Some(spread), Some(slip), Some(commission)) = parsed else {
             app.backtest_ui.error = Some("Check all numeric inputs; values must be finite numbers.".into());
             app.backtest_ui.report = None;
             return;
         };
-        if app.candles.len() < 2 || form.start_index >= app.candles.len() || form.end_index >= app.candles.len() || form.start_index >= form.end_index {
+        if app.candles.len() < 2 || start_index >= app.candles.len() || end_index >= app.candles.len() || start_index >= end_index {
             app.backtest_ui.error = Some("Select a valid historical range containing at least two candles.".into());
             app.backtest_ui.report = None;
             return;
         }
-        let candles = &app.candles[form.start_index..=form.end_index];
+        let candles = &app.candles[start_index..=end_index];
         let strategy = rchart_core::SmaCrossConfig {
             fast_period: fast,
             slow_period: slow,
