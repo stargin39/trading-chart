@@ -384,7 +384,26 @@ fn backtest_dialog(ctx: &egui::Context, app: &mut App, strategy_lab: bool) {
                 ui.text_edit_singleline(&mut app.backtest_ui.commission_bps);
             });
             ui.add_space(10.0);
-            ui.label(RichText::new("BINANCE DATE RANGE (UTC)").strong().color(th.p.text_faint));
+            ui.label(RichText::new("TRADING DAY · UTC").strong().color(th.p.text_faint));
+            ui.horizontal(|ui| {
+                let today_ms = crate::state::now_ms();
+                let today = fmt_utc_datetime(today_ms).chars().take(10).collect::<String>();
+                let yesterday = fmt_utc_datetime(today_ms - 86_400_000).chars().take(10).collect::<String>();
+                let two_days_ago = fmt_utc_datetime(today_ms - 2 * 86_400_000).chars().take(10).collect::<String>();
+                if btn_small(ui, "Today", app.backtest_ui.range_start_date == today && app.backtest_ui.range_end_date == today, true, &th).clicked() {
+                    app.backtest_ui.range_start_date = today.clone();
+                    app.backtest_ui.range_end_date = today;
+                }
+                if btn_small(ui, "Yesterday", app.backtest_ui.range_start_date == yesterday && app.backtest_ui.range_end_date == yesterday, true, &th).clicked() {
+                    app.backtest_ui.range_start_date = yesterday.clone();
+                    app.backtest_ui.range_end_date = yesterday;
+                }
+                if btn_small(ui, "2 days ago", app.backtest_ui.range_start_date == two_days_ago && app.backtest_ui.range_end_date == two_days_ago, true, &th).clicked() {
+                    app.backtest_ui.range_start_date = two_days_ago.clone();
+                    app.backtest_ui.range_end_date = two_days_ago;
+                }
+            });
+            ui.label(RichText::new("HISTORICAL DATE RANGE (UTC)").strong().color(th.p.text_faint));
             ui.horizontal(|ui| {
                 ui.label("From");
                 ui.add(egui::TextEdit::singleline(&mut app.backtest_ui.range_start_date).desired_width(92.0).hint_text("YYYY-MM-DD"));
