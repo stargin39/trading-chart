@@ -837,7 +837,13 @@ impl App {
         }
         if self.paper_account_names.len() != self.paper_accounts.len() {
             self.paper_account_names = (0..self.paper_accounts.len())
-                .map(|i| if i == 0 { "Default".to_string() } else { format!("Account {}", i + 1) })
+                .map(|i| {
+                    if i == 0 {
+                        "Default".to_string()
+                    } else {
+                        format!("Account {}", i + 1)
+                    }
+                })
                 .collect();
         }
         self.workspaces = l.workspaces;
@@ -850,7 +856,12 @@ impl App {
             .active_workspace
             .filter(|&idx| idx < self.workspaces.len());
         self.next_workspace_id = l.next_workspace_id.max(
-            self.workspaces.iter().map(|w| w.id).max().unwrap_or(0).saturating_add(1),
+            self.workspaces
+                .iter()
+                .map(|w| w.id)
+                .max()
+                .unwrap_or(0)
+                .saturating_add(1),
         );
         self.paper_balance_input = fmt_balance_input(self.paper.initial_balance);
         self.right_tab = l.right_tab;
