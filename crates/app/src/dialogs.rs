@@ -151,14 +151,9 @@ fn tool_settings_dialog(ctx: &egui::Context, app: &mut App) {
                 ui.heading("Fibonacci");
                 changed |= ui.checkbox(&mut app.tool_settings.fibonacci.show_prices, "Show price labels").changed();
                 changed |= ui.checkbox(&mut app.tool_settings.fibonacci.extend_right, "Extend levels to the right").changed();
-                ui.label("Levels (comma-separated, between 0 and 1)");
-                let mut levels = app.tool_settings.fibonacci.levels.iter().map(|v| format!("{v}")).collect::<Vec<_>>().join(", ");
-                if ui.text_edit_singleline(&mut levels).changed() {
-                    let parsed = levels.split(',').map(str::trim).filter_map(|v| v.parse::<f64>().ok()).collect::<Vec<_>>();
-                    if !parsed.is_empty() && parsed.iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v)) {
-                        app.tool_settings.fibonacci.levels = parsed;
-                        changed = true;
-                    }
+                ui.label("Fibonacci levels (drag to adjust)");
+                for (index, level) in app.tool_settings.fibonacci.levels.iter_mut().enumerate() {
+                    changed |= ui.add(egui::Slider::new(level, 0.0..=1.0).text(format!("Level {}", index + 1))).changed();
                 }
 
                 ui.separator();
