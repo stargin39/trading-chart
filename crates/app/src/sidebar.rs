@@ -411,9 +411,8 @@ fn alerts_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
         empty_note(
             ui,
             th,
-            "No alerts yet.\nCreate one to get notified when price crosses a level.",
+            "No active alerts.\nCreate one to get notified when price crosses a level.",
         );
-        return;
     }
     let ids: Vec<u64> = app.alerts.iter().rev().map(|a| a.id).collect();
     let mut delete: Option<u64> = None;
@@ -498,6 +497,46 @@ fn alerts_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
     }
     if let Some(id) = delete {
         app.delete_alert(id);
+    }
+    alert_history_section(ui, app, th);
+}
+
+fn alert_history_section(ui: &mut Ui, app: &mut App, th: &Theme) {
+    ui.add_space(12.0);
+    hsep(ui, th);
+    ui.add_space(8.0);
+    let mut clear = false;
+    ui.horizontal(|ui| {
+        label(ui, "RECENT TRIGGERS", 10.0, true, th.p.text_faint);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if !app.alert_history.is_empty()
+                && btn_small(ui, "Clear", false, true, th).clicked()
+            {
+                clear = true;
+            }
+        });
+    });
+    if clear {
+        app.alert_history.clear();
+        app.mark_dirty();
+    }
+    if app.alert_history.is_empty() {
+        empty_note(ui, th, "No triggered alerts yet.");
+        return;
+    }
+    for event in app.alert_history.iter().rev().take(20) {
+        Frame::new()
+            .fill(th.p.panel_alt)
+            .stroke(Stroke::new(1.0, th.p.border))
+            .corner_radius(CornerRadius::same(6))
+            .inner_margin(Margin::symmetric(9, 7))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                label(ui, &event.symbol, 11.5, true, th.p.text);
+                label(ui, &event.message, 11.0, false, th.p.text_muted);
+                label(ui, &fmt_utc_datetime(event.timestamp), 10.0, false, th.p.text_faint);
+            });
+        ui.add_space(5.0);
     }
 }
 
