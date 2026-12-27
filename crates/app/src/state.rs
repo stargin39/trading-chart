@@ -98,9 +98,8 @@ pub enum RightTab {
 }
 
 impl RightTab {
-    pub const ALL: [RightTab; 5] = [
+    pub const ALL: [RightTab; 4] = [
         RightTab::Details,
-        RightTab::Alerts,
         RightTab::Paper,
         RightTab::History,
         RightTab::Broker,
