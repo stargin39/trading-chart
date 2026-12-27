@@ -224,12 +224,13 @@ pub fn top_bar(ctx: &Context, app: &mut App) {
                     ui.painter()
                         .rect_filled(lr, CornerRadius::same(6), th.p.hover);
                 }
-                paint_logo(
-                    ui.painter(),
-                    Rect::from_center_size(lr.center(), vec2(23.0, 23.0)),
-                    th.p.accent,
-                    th.p.up,
-                    th.p.down,
+                ui.put(
+                    Rect::from_center_size(lr.center(), vec2(25.0, 25.0)),
+                    egui::Image::from_bytes(
+                        "bytes://rustchart-app-icon",
+                        include_bytes!("../assets/rustchart-icon.png"),
+                    )
+                    .fit_to_exact_size(vec2(25.0, 25.0)),
                 );
                 if lresp
                     .on_hover_text("RustChart — keyboard shortcuts (?)")
