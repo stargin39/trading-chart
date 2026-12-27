@@ -264,7 +264,7 @@ fn paint_sliders_glyph(p: &Painter, rect: Rect, color: Color32, _bg: Color32) {
 fn render_workspace_tabs(ui: &mut egui::Ui, ctx: &Context, app: &mut App, th: &Theme) {
     egui::ScrollArea::horizontal()
         .id_salt("workspace_tabs_scroll")
-        .max_width(f32::INFINITY)
+        .max_width(460.0)
         .auto_shrink([false, true])
         .show(ui, |ui| {
             ui.horizontal(|ui| {
