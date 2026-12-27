@@ -2085,7 +2085,6 @@ impl App {
 
     fn capture_active_workspace(&mut self) {
         if let Some(active) = self.active_workspace {
-            self.capture_active_workspace_except(active.saturating_add(1));
             if let Some(current) = self.workspaces.get_mut(active) {
                 current.symbol = self.symbol.clone();
                 current.timeframe = self.timeframe;
