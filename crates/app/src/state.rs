@@ -256,6 +256,10 @@ pub struct PersistedLayout {
     pub drawings_by_symbol: HashMap<String, DrawingStore>,
     pub alerts: Vec<Alert>,
     pub paper: Option<PaperAccount>,
+    #[serde(default)]
+    pub paper_accounts: Vec<PaperAccount>,
+    #[serde(default)]
+    pub active_paper: usize,
     pub right_tab: RightTab,
     pub right_open: bool,
     pub magnet: bool,
@@ -286,6 +290,8 @@ impl Default for PersistedLayout {
             drawings_by_symbol: HashMap::new(),
             alerts: Vec::new(),
             paper: None,
+            paper_accounts: Vec::new(),
+            active_paper: 0,
             right_tab: RightTab::Details,
             right_open: true,
             magnet: false,
@@ -382,6 +388,9 @@ pub struct App {
     pub watch_filter: String,
     pub watch_candles: HashMap<String, Vec<Candle>>,
     pub paper: PaperAccount,
+    pub paper_accounts: Vec<PaperAccount>,
+    pub paper_account_names: Vec<String>,
+    pub active_paper: usize,
     // channels / workers
     pub data_tx: Sender<FetchMsg>,
     pub data_rx: Receiver<FetchMsg>,
@@ -512,6 +521,9 @@ impl App {
             watch_filter: String::new(),
             watch_candles: HashMap::new(),
             paper: PaperAccount::new(DEFAULT_BALANCE),
+            paper_accounts: vec![PaperAccount::new(DEFAULT_BALANCE)],
+            paper_account_names: vec!["Default".to_string()],
+            active_paper: 0,
             data_tx,
             data_rx,
             stream_tx,
@@ -673,13 +685,27 @@ impl App {
         self.undo.clear();
         self.redo.clear();
         self.alerts = l.alerts;
-        if let Some(p) = l.paper {
+        if !l.paper_accounts.is_empty() {
+            self.paper_accounts = l.paper_accounts;
+            self.active_paper = l
+                .active_paper
+                .min(self.paper_accounts.len().saturating_sub(1));
+            self.paper = self.paper_accounts[self.active_paper].clone();
+        } else if let Some(p) = l.paper {
             if p.validate() {
-                self.paper = p;
+                self.paper = p.clone();
+                self.paper_accounts = vec![p];
+                self.paper_account_names = vec!["Default".to_string()];
+                self.active_paper = 0;
             } else {
                 self.paper = PaperAccount::new(self.paper.initial_balance.max(1.0));
                 self.toast("Paper account data was invalid and was reset");
             }
+        }
+        if self.paper_account_names.len() != self.paper_accounts.len() {
+            self.paper_account_names = (0..self.paper_accounts.len())
+                .map(|i| format!("Account {}", i + 1))
+                .collect();
         }
         self.paper_balance_input = fmt_balance_input(self.paper.initial_balance);
         self.right_tab = l.right_tab;
@@ -711,6 +737,9 @@ impl App {
                 next_id: self.drawings.next_id,
             },
         );
+        if !self.paper_accounts.is_empty() && self.active_paper < self.paper_accounts.len() {
+            self.paper_accounts[self.active_paper] = self.paper.clone();
+        }
         let layout = PersistedLayout {
             version: 3,
             theme: self.th.mode,
@@ -732,6 +761,8 @@ impl App {
             drawings_by_symbol: books,
             alerts: self.alerts.clone(),
             paper: Some(self.paper.clone()),
+            paper_accounts: self.paper_accounts.clone(),
+            active_paper: self.active_paper,
             right_tab: self.right_tab,
             right_open: self.right_open,
             magnet: self.magnet,
@@ -1710,6 +1741,48 @@ impl App {
                 self.toast_colored(msg, self.th.p.down);
             }
         }
+    }
+
+    pub fn switch_paper_account(&mut self, idx: usize) {
+        if idx >= self.paper_accounts.len() {
+            return;
+        }
+        if !self.paper_accounts.is_empty() && self.active_paper < self.paper_accounts.len() {
+            self.paper_accounts[self.active_paper] = self.paper.clone();
+        }
+        self.active_paper = idx;
+        self.paper = self.paper_accounts[idx].clone();
+        self.paper_balance_input = fmt_balance_input(self.paper.initial_balance);
+        self.mark_dirty();
+    }
+
+    pub fn new_paper_account(&mut self, name: String, balance: f64) {
+        if !balance.is_finite() || balance <= 0.0 {
+            return;
+        }
+        if !self.paper_accounts.is_empty() && self.active_paper < self.paper_accounts.len() {
+            self.paper_accounts[self.active_paper] = self.paper.clone();
+        }
+        self.paper_accounts.push(PaperAccount::new(balance));
+        self.paper_account_names.push(name);
+        self.active_paper = self.paper_accounts.len() - 1;
+        self.paper = self.paper_accounts[self.active_paper].clone();
+        self.paper_balance_input = fmt_balance_input(balance);
+        self.mark_dirty();
+    }
+
+    pub fn delete_paper_account(&mut self, idx: usize) {
+        if self.paper_accounts.len() <= 1 || idx >= self.paper_accounts.len() {
+            return;
+        }
+        self.paper_accounts.remove(idx);
+        self.paper_account_names.remove(idx);
+        if self.active_paper >= self.paper_accounts.len() {
+            self.active_paper = self.paper_accounts.len() - 1;
+        }
+        self.paper = self.paper_accounts[self.active_paper].clone();
+        self.paper_balance_input = fmt_balance_input(self.paper.initial_balance);
+        self.mark_dirty();
     }
 }
 

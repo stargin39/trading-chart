@@ -526,6 +526,35 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
     let available = app.paper_available();
     let initial = app.paper.initial_balance;
     let contract = PaperContract::new(&app.symbol);
+
+    // ---- paper account selector
+    ui.horizontal(|ui| {
+        label(ui, "Account", 10.0, true, th.p.text_faint);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if btn_small(ui, "+ New", false, true, th).clicked() {
+                app.new_paper_account(
+                    format!("Account {}", app.paper_accounts.len() + 1),
+                    10_000.0,
+                );
+            }
+        });
+    });
+    let names: Vec<(usize, String)> = app
+        .paper_account_names
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (i, n.clone()))
+        .collect();
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 3.0;
+        for (i, name) in names {
+            let active = i == app.active_paper;
+            if btn_small(ui, &name, active, true, th).clicked() && !active {
+                app.switch_paper_account(i);
+            }
+        }
+    });
+    ui.add_space(6.0);
     let pnl_col = |v: f64| {
         if v > 0.0 {
             th.p.up
@@ -630,6 +659,19 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
                     .unwrap_or_else(|| "—".into()),
                 th,
             );
+            if let Some(ml) = margin_level {
+                if ml < 100.0 {
+                    label(
+                        ui,
+                        "Margin call: free margin exhausted",
+                        10.5,
+                        true,
+                        th.p.down,
+                    );
+                } else if ml < 150.0 {
+                    label(ui, "Low margin: reduce exposure", 10.0, false, th.p.warning);
+                }
+            }
         });
     ui.add_space(8.0);
 

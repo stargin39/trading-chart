@@ -91,6 +91,7 @@ impl BrokerAdapter for NullBroker {
 pub fn _ensure_hashmap() -> HashMap<String, f64> {
     HashMap::new()
 }
+pub mod credentials;
 pub mod oanda;
 pub use oanda::OandaBroker;
 
@@ -109,3 +110,4 @@ mod tests {
         assert_eq!(b.name(), "oanda");
     }
 }
+pub use credentials::CredentialStore;
