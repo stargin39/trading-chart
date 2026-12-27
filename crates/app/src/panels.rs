@@ -1118,8 +1118,6 @@ pub fn replay_bar(ctx: &Context, app: &mut App, geom: &crate::chart_geo::Geom) {
                         if response.changed() {
                             app.replay.playing = false;
                             app.replay.pos = seek;
-                            app.replay_step(false);
-                            app.replay.pos = seek;
                             app.recompute_indicators();
                         }
                         response.on_hover_text("Seek to any historical candle");
