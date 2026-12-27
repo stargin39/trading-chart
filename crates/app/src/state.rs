@@ -360,6 +360,8 @@ pub struct PersistedLayout {
     pub next_alert_id: u64,
     #[serde(default)]
     pub tool_settings: ToolSettings,
+    /// Per-drawing alert edge state; prevents repeated notifications while price remains at a level.
+    pub drawing_alert_states: HashMap<u64, u8>,
 }
 
 impl Default for PersistedLayout {
@@ -784,6 +786,7 @@ impl App {
             group_last: ToolGroup::ALL.map(|g| g.default_tool()),
             drawings: DrawingStore::default(),
             tool_settings: def.tool_settings.clone(),
+            drawing_alert_states: HashMap::new(),
             drawing_books: HashMap::new(),
             undo: Vec::new(),
             redo: Vec::new(),
@@ -1551,6 +1554,7 @@ impl App {
             }
         }
         let triggered = evaluate_alerts(&mut self.alerts, symbol, prev, last, ts);
+        self.evaluate_drawing_alerts(symbol, high, low, last, prev, ts);
         for id in triggered {
             if let Some((sym, cond, price, msg)) =
                 self.alerts.iter().find(|a| a.id == id).map(|a| {
@@ -1571,6 +1575,79 @@ impl App {
                 self.toast_colored(text, color);
                 self.mark_dirty();
             }
+        }
+    }
+
+
+    fn evaluate_drawing_alerts(&mut self, symbol: &str, high: f64, low: f64, last: f64, prev: Option<f64>, ts: Ts) {
+        if symbol != self.symbol || self.replay.active {
+            return;
+        }
+        let drawings = self.drawings.drawings.clone();
+        let settings = self.tool_settings.clone();
+        let mut notices = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for drawing in drawings.iter().filter(|d| d.visible && !d.points.is_empty()) {
+            seen.insert(drawing.id);
+            let state = self.drawing_alert_states.entry(drawing.id).or_insert(0);
+            let p = &drawing.points;
+            match drawing.kind {
+                DrawingKind::TrendLine | DrawingKind::Ray | DrawingKind::ExtendedLine if p.len() >= 2 => {
+                    let dt = p[1].ts - p[0].ts;
+                    if dt.abs() <= f64::EPSILON { continue; }
+                    let level = p[0].price + (ts as f64 - p[0].ts) / dt * (p[1].price - p[0].price);
+                    if !level.is_finite() { continue; }
+                    let touched = low <= level && high >= level;
+                    if touched && settings.trend_line.alert_on_touch && (*state & 1 == 0) {
+                        notices.push(format!("{} · Trend line touched at {}", symbol, fmt_price_auto(level)));
+                    }
+                    if touched { *state |= 1; } else { *state &= !1; }
+                    let crossed = prev.map(|v| (v < level && last >= level) || (v > level && last <= level)).unwrap_or(false);
+                    if crossed && settings.trend_line.alert_on_break && (*state & 2 == 0) {
+                        notices.push(format!("{} · Trend line broken at {}", symbol, fmt_price_auto(last)));
+                    }
+                    if crossed { *state |= 2; } else if !touched { *state &= !2; }
+                }
+                DrawingKind::HorizontalLine | DrawingKind::HorizontalRay if settings.horizontal_line.alert_on_touch => {
+                    let level = p[0].price;
+                    let touched = low <= level && high >= level;
+                    if touched && *state & 1 == 0 {
+                        notices.push(format!("{} · Horizontal level touched at {}", symbol, fmt_price_auto(level)));
+                    }
+                    if touched { *state |= 1; } else { *state &= !1; }
+                }
+                DrawingKind::ParallelChannel if p.len() >= 3 => {
+                    let dt = p[1].ts - p[0].ts;
+                    if dt.abs() <= f64::EPSILON { continue; }
+                    let base = p[0].price + (ts as f64 - p[0].ts) / dt * (p[1].price - p[0].price);
+                    let offset = p[2].price - p[0].price;
+                    let a = base.min(base + offset);
+                    let b = base.max(base + offset);
+                    let upper_touch = low <= b && high >= b;
+                    let lower_touch = low <= a && high >= a;
+                    if upper_touch && settings.channel.alert_on_upper_touch && *state & 1 == 0 {
+                        notices.push(format!("{} · Channel upper boundary touched at {}", symbol, fmt_price_auto(b)));
+                    }
+                    if lower_touch && settings.channel.alert_on_lower_touch && *state & 2 == 0 {
+                        notices.push(format!("{} · Channel lower boundary touched at {}", symbol, fmt_price_auto(a)));
+                    }
+                    if upper_touch { *state |= 1; } else { *state &= !1; }
+                    if lower_touch { *state |= 2; } else { *state &= !2; }
+                    let was_inside = prev.map(|v| v >= a && v <= b).unwrap_or(true);
+                    let is_above = last > b;
+                    let is_below = last < a;
+                    if settings.channel.alert_on_breakout && was_inside && (is_above || is_below) {
+                        let label = if is_above { "upside" } else { "downside" };
+                        notices.push(format!("{} · Channel {} breakout at {}", symbol, label, fmt_price_auto(last)));
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.drawing_alert_states.retain(|id, _| seen.contains(id));
+        for notice in notices {
+            self.toast_colored(notice, self.th.p.warning);
+            self.mark_dirty();
         }
     }
 
