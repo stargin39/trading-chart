@@ -2213,6 +2213,12 @@ impl App {
         self.next_workspace_id += 1;
         self.workspaces.push(ws);
         self.active_workspace = Some(self.workspaces.len() - 1);
+        match kind {
+            WorkspaceKind::TradingAccount => { self.right_open = true; self.right_tab = RightTab::Paper; self.dialog = Dialog::None; }
+            WorkspaceKind::Backtesting => { self.dialog = Dialog::Backtest; }
+            WorkspaceKind::StrategyLab => { self.dialog = Dialog::StrategyLab; }
+            WorkspaceKind::Chart => { self.dialog = Dialog::None; }
+        }
         self.new_workspace_open = false;
         self.new_workspace_name.clear();
         self.mark_dirty();
@@ -2265,6 +2271,12 @@ impl App {
 
         let target = self.workspaces[idx].clone();
         self.active_workspace = Some(idx);
+        match target.kind {
+            WorkspaceKind::TradingAccount => { self.right_open = true; self.right_tab = RightTab::Paper; self.dialog = Dialog::None; }
+            WorkspaceKind::Backtesting => { self.dialog = Dialog::Backtest; }
+            WorkspaceKind::StrategyLab => { self.dialog = Dialog::StrategyLab; }
+            WorkspaceKind::Chart => { self.dialog = Dialog::None; }
+        }
 
         if let Some(account) = target.account_index {
             if account < self.paper_accounts.len() && account != self.active_paper {
