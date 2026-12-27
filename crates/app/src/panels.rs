@@ -241,6 +241,9 @@ pub fn top_bar(ctx: &Context, app: &mut App) {
                 if ui.small_button("Workspaces").clicked() {
                     app.dialog = Dialog::Workspace;
                 }
+                if ui.small_button("Backtest").clicked() {
+                    app.dialog = Dialog::Backtest;
+                }
 
                 // ---- symbol selector (ticker + description + caret)
                 let info = symbol_info(&app.symbol);
