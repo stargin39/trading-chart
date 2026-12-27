@@ -99,12 +99,17 @@ pub fn show(ctx: &egui::Context, app: &mut App) {
             std::mem::swap(&mut app.backtest_ui, &mut app.strategy_lab_ui);
             backtest_dialog(ctx, app, true);
             std::mem::swap(&mut app.backtest_ui, &mut app.strategy_lab_ui);
-        },
-        Dialog::RiskCalculator => crate::sidebar::risk_calculator_window(ctx, app),
-        Dialog::Alerts => crate::sidebar::alerts_window(ctx, app),
+        }
+        Dialog::RiskCalculator => {
+            app.right_tab = crate::state::RightTab::Paper;
+            app.dialog = Dialog::None;
+        }
+        Dialog::Alerts => {
+            app.right_tab = crate::state::RightTab::Alerts;
+            app.dialog = Dialog::None;
+        }
     }
 }
-
 
 fn backtest_dialog(ctx: &egui::Context, app: &mut App, strategy_lab: bool) {
     let th = app.th.clone();
@@ -114,7 +119,11 @@ fn backtest_dialog(ctx: &egui::Context, app: &mut App, strategy_lab: bool) {
     let range_loaded = !app.backtest_ui.range_candles.is_empty()
         && app.backtest_ui.range_symbol == app.symbol
         && app.backtest_ui.range_timeframe == app.timeframe;
-    let candle_count = if range_loaded { app.backtest_ui.range_candles.len() } else { app.candles.len() };
+    let candle_count = if range_loaded {
+        app.backtest_ui.range_candles.len()
+    } else {
+        app.candles.len()
+    };
     if candle_count == 0 {
         app.backtest_ui.start_index = 0;
         app.backtest_ui.end_index = 0;
@@ -124,7 +133,10 @@ fn backtest_dialog(ctx: &egui::Context, app: &mut App, strategy_lab: bool) {
         if app.backtest_ui.end_index == 0 && last > 0 {
             app.backtest_ui.end_index = last;
         }
-        app.backtest_ui.end_index = app.backtest_ui.end_index.clamp(app.backtest_ui.start_index, last);
+        app.backtest_ui.end_index = app
+            .backtest_ui
+            .end_index
+            .clamp(app.backtest_ui.start_index, last);
     }
 
     egui::Window::new("dlg_backtest")
@@ -310,13 +322,33 @@ fn backtest_dialog(ctx: &egui::Context, app: &mut App, strategy_lab: bool) {
             parse_f64(&slip_text),
             parse_f64(&commission_text),
         );
-        let (Some(fast), Some(slow), Some(rsi_period), Some(oversold), Some(overbought), Some(qty), Some(sl), Some(tp), Some(balance), Some(spread), Some(slip), Some(commission)) = parsed else {
-            app.backtest_ui.error = Some("Check all numeric inputs; values must be finite numbers.".into());
+        let (
+            Some(fast),
+            Some(slow),
+            Some(rsi_period),
+            Some(oversold),
+            Some(overbought),
+            Some(qty),
+            Some(sl),
+            Some(tp),
+            Some(balance),
+            Some(spread),
+            Some(slip),
+            Some(commission),
+        ) = parsed
+        else {
+            app.backtest_ui.error =
+                Some("Check all numeric inputs; values must be finite numbers.".into());
             app.backtest_ui.report = None;
             return;
         };
-        if candle_count < 2 || start_index >= candle_count || end_index >= candle_count || start_index >= end_index {
-            app.backtest_ui.error = Some("Select a valid historical range containing at least two candles.".into());
+        if candle_count < 2
+            || start_index >= candle_count
+            || end_index >= candle_count
+            || start_index >= end_index
+        {
+            app.backtest_ui.error =
+                Some("Select a valid historical range containing at least two candles.".into());
             app.backtest_ui.report = None;
             return;
         }
@@ -338,11 +370,19 @@ fn backtest_dialog(ctx: &egui::Context, app: &mut App, strategy_lab: bool) {
         };
         let signals = match mode.as_str() {
             "EMA" => rchart_core::ema_crossover_signals(candles, fast, slow, risk),
-            "RSI" => rchart_core::rsi_reversal_signals(candles, rsi_period, oversold, overbought, risk),
-            _ => rchart_core::sma_crossover_signals(candles, rchart_core::SmaCrossConfig {
-                fast_period: fast, slow_period: slow, qty,
-                stop_loss_pct: risk.stop_loss_pct, take_profit_pct: risk.take_profit_pct,
-            }),
+            "RSI" => {
+                rchart_core::rsi_reversal_signals(candles, rsi_period, oversold, overbought, risk)
+            }
+            _ => rchart_core::sma_crossover_signals(
+                candles,
+                rchart_core::SmaCrossConfig {
+                    fast_period: fast,
+                    slow_period: slow,
+                    qty,
+                    stop_loss_pct: risk.stop_loss_pct,
+                    take_profit_pct: risk.take_profit_pct,
+                },
+            ),
         };
         match signals.and_then(|signals| rchart_core::run_backtest(candles, &signals, config)) {
             Ok(report) => {
@@ -1181,53 +1221,133 @@ fn workspace_dialog(ctx: &egui::Context, app: &mut crate::state::App) {
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
                     label(ui, "Create a workspace", 18.0, true, th.p.text);
-                    label(ui, "Choose a workspace type and give this tab a name.", 11.5, false, th.p.text_muted);
+                    label(
+                        ui,
+                        "Choose a workspace type and give this tab a name.",
+                        11.5,
+                        false,
+                        th.p.text_muted,
+                    );
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if icon_btn(ui, Icon::Close, "Close", false, true, &th, 28.0).clicked() { close = true; }
+                    if icon_btn(ui, Icon::Close, "Close", false, true, &th, 28.0).clicked() {
+                        close = true;
+                    }
                 });
             });
             ui.add_space(12.0);
             label(ui, "WORKSPACE NAME", 10.0, true, th.p.text_faint);
             ui.add_space(4.0);
-            ui.add(egui::TextEdit::singleline(&mut app.new_workspace_name).desired_width(f32::INFINITY).hint_text("e.g. Gold analysis"));
+            ui.add(
+                egui::TextEdit::singleline(&mut app.new_workspace_name)
+                    .desired_width(f32::INFINITY)
+                    .hint_text("e.g. Gold analysis"),
+            );
             ui.add_space(14.0);
             label(ui, "CHOOSE WORKSPACE TYPE", 10.0, true, th.p.text_faint);
             ui.add_space(7.0);
             let kinds = [
-                (crate::state::WorkspaceKind::Chart, "Chart", "Technical analysis · symbols · indicators"),
-                (crate::state::WorkspaceKind::TradingAccount, "Trading", "Paper account · orders · positions"),
-                (crate::state::WorkspaceKind::Backtesting, "Backtesting", "Historical strategy testing"),
-                (crate::state::WorkspaceKind::StrategyLab, "Strategy Lab", "Build and evaluate strategies"),
+                (
+                    crate::state::WorkspaceKind::Chart,
+                    "Chart",
+                    "Technical analysis · symbols · indicators",
+                ),
+                (
+                    crate::state::WorkspaceKind::TradingAccount,
+                    "Trading",
+                    "Paper account · orders · positions",
+                ),
+                (
+                    crate::state::WorkspaceKind::Backtesting,
+                    "Backtesting",
+                    "Historical strategy testing",
+                ),
+                (
+                    crate::state::WorkspaceKind::StrategyLab,
+                    "Strategy Lab",
+                    "Build and evaluate strategies",
+                ),
             ];
-            egui::Grid::new("workspace_type_cards").num_columns(2).spacing([10.0, 10.0]).show(ui, |ui| {
-                for (idx, (kind, title, subtitle)) in kinds.iter().enumerate() {
-                    let selected = app.new_workspace_kind == *kind;
-                    Frame::new()
-                        .fill(if selected { th.p.selected } else { th.p.panel })
-                        .stroke(Stroke::new(if selected { 1.5 } else { 1.0 }, if selected { th.p.accent } else { th.p.border }))
-                        .corner_radius(CornerRadius::same(8))
-                        .inner_margin(Margin::same(12))
-                        .show(ui, |ui| {
-                            ui.set_min_width(220.0);
-                            let resp = ui.allocate_response(vec2(ui.available_width(), 58.0), Sense::click());
-                            ui.painter().text(pos2(resp.rect.left(), resp.rect.top()+12.0), Align2::LEFT_CENTER, *title, font(13.0, true), if selected { th.p.sel_text } else { th.p.text });
-                            ui.painter().text(pos2(resp.rect.left(), resp.rect.top()+35.0), Align2::LEFT_CENTER, *subtitle, font(10.0, false), th.p.text_muted);
-                            if resp.clicked() { app.new_workspace_kind = *kind; }
-                            if selected { ui.painter().circle_filled(pos2(resp.rect.right()-8.0,resp.rect.top()+12.0),4.0,th.p.accent); }
-                        });
-                    if idx % 2 == 1 { ui.end_row(); }
-                }
-            });
+            egui::Grid::new("workspace_type_cards")
+                .num_columns(2)
+                .spacing([10.0, 10.0])
+                .show(ui, |ui| {
+                    for (idx, (kind, title, subtitle)) in kinds.iter().enumerate() {
+                        let selected = app.new_workspace_kind == *kind;
+                        Frame::new()
+                            .fill(if selected { th.p.selected } else { th.p.panel })
+                            .stroke(Stroke::new(
+                                if selected { 1.5 } else { 1.0 },
+                                if selected { th.p.accent } else { th.p.border },
+                            ))
+                            .corner_radius(CornerRadius::same(8))
+                            .inner_margin(Margin::same(12))
+                            .show(ui, |ui| {
+                                ui.set_min_width(220.0);
+                                let resp = ui.allocate_response(
+                                    vec2(ui.available_width(), 58.0),
+                                    Sense::click(),
+                                );
+                                ui.painter().text(
+                                    pos2(resp.rect.left(), resp.rect.top() + 12.0),
+                                    Align2::LEFT_CENTER,
+                                    *title,
+                                    font(13.0, true),
+                                    if selected { th.p.sel_text } else { th.p.text },
+                                );
+                                ui.painter().text(
+                                    pos2(resp.rect.left(), resp.rect.top() + 35.0),
+                                    Align2::LEFT_CENTER,
+                                    *subtitle,
+                                    font(10.0, false),
+                                    th.p.text_muted,
+                                );
+                                if resp.clicked() {
+                                    app.new_workspace_kind = *kind;
+                                }
+                                if selected {
+                                    ui.painter().circle_filled(
+                                        pos2(resp.rect.right() - 8.0, resp.rect.top() + 12.0),
+                                        4.0,
+                                        th.p.accent,
+                                    );
+                                }
+                            });
+                        if idx % 2 == 1 {
+                            ui.end_row();
+                        }
+                    }
+                });
             ui.add_space(14.0);
             ui.horizontal(|ui| {
-                label(ui, &format!("{} saved workspace(s)", app.workspaces.len()), 10.5, false, th.p.text_muted);
+                label(
+                    ui,
+                    &format!("{} saved workspace(s)", app.workspaces.len()),
+                    10.5,
+                    false,
+                    th.p.text_muted,
+                );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if btn_primary(ui, "Create workspace", th.p.accent, Color32::WHITE, 150.0, 32.0, !app.new_workspace_name.trim().is_empty()).clicked() {
-                        app.create_workspace(app.new_workspace_name.trim().to_string(), app.new_workspace_kind);
+                    if btn_primary(
+                        ui,
+                        "Create workspace",
+                        th.p.accent,
+                        Color32::WHITE,
+                        150.0,
+                        32.0,
+                        !app.new_workspace_name.trim().is_empty(),
+                    )
+                    .clicked()
+                    {
+                        app.create_workspace(
+                            app.new_workspace_name.trim().to_string(),
+                            app.new_workspace_kind,
+                        );
                         app.dialog = Dialog::None;
                     }
-                    if btn_small(ui, "Cancel", false, true, &th).clicked() { close = true; }
+                    if btn_small(ui, "Cancel", false, true, &th).clicked() {
+                        close = true;
+                    }
                 });
             });
             if !app.workspaces.is_empty() {
@@ -1237,20 +1357,37 @@ fn workspace_dialog(ctx: &egui::Context, app: &mut crate::state::App) {
                 label(ui, "EXISTING WORKSPACES", 10.0, true, th.p.text_faint);
                 let mut activate = None;
                 let mut delete = None;
-                egui::ScrollArea::vertical().max_height(120.0).show(ui, |ui| {
-                    for (i, ws) in app.workspaces.iter().enumerate() {
-                        ui.horizontal(|ui| {
-                            if ui.selectable_label(app.active_workspace == Some(i), &ws.name).clicked() { activate = Some(i); }
-                            label(ui, ws.kind.label(), 10.0, false, th.p.text_muted);
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if btn_small(ui, "×", false, true, &th).clicked() { delete = Some(i); }
+                egui::ScrollArea::vertical()
+                    .max_height(120.0)
+                    .show(ui, |ui| {
+                        for (i, ws) in app.workspaces.iter().enumerate() {
+                            ui.horizontal(|ui| {
+                                if ui
+                                    .selectable_label(app.active_workspace == Some(i), &ws.name)
+                                    .clicked()
+                                {
+                                    activate = Some(i);
+                                }
+                                label(ui, ws.kind.label(), 10.0, false, th.p.text_muted);
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if btn_small(ui, "×", false, true, &th).clicked() {
+                                        delete = Some(i);
+                                    }
+                                });
                             });
-                        });
-                    }
-                });
-                if let Some(i) = activate { app.switch_workspace(i); app.dialog = Dialog::None; }
-                if let Some(i) = delete { app.delete_workspace(i); }
+                        }
+                    });
+                if let Some(i) = activate {
+                    app.switch_workspace(i);
+                    app.dialog = Dialog::None;
+                }
+                if let Some(i) = delete {
+                    app.delete_workspace(i);
+                }
             }
         });
-    if close { app.new_workspace_open = false; app.dialog = Dialog::None; }
+    if close {
+        app.new_workspace_open = false;
+        app.dialog = Dialog::None;
+    }
 }

@@ -43,7 +43,10 @@ pub fn finalize(
                 entry.price - risk * 2.0
             };
             if target_price.is_finite() && target_price > 0.0 {
-                points.push(ChartPoint { ts: points[1].ts, price: target_price });
+                points.push(ChartPoint {
+                    ts: points[1].ts,
+                    price: target_price,
+                });
             }
         }
     }
@@ -258,8 +261,7 @@ pub fn handle(
 
         if resp.drag_started_by(PointerButton::Primary) {
             let press = ptr - resp.drag_delta();
-            if press_draggable && plot.contains(press) && app.draft.is_none()
-            {
+            if press_draggable && plot.contains(press) && app.draft.is_none() {
                 let magnet = app.magnet && kind != DrawingKind::Brush;
                 app.draft = Some(DraftState {
                     kind,

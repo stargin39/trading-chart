@@ -497,7 +497,9 @@ pub fn fetch_klines_range(
     max_candles: usize,
 ) -> Result<Vec<Candle>, String> {
     if start_ms < 0 || end_ms <= start_ms || max_candles == 0 {
-        return Err("Invalid historical range: end must be after start and limit must be positive".into());
+        return Err(
+            "Invalid historical range: end must be after start and limit must be positive".into(),
+        );
     }
     let info = symbol_info(symbol);
     if info.is_crypto() {

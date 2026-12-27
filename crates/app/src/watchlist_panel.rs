@@ -205,7 +205,10 @@ pub fn watchlist(ctx: &Context, app: &mut App) {
                                 ticker_width,
                             );
                             ui.painter().text(
-                                pos2(ticker_left, rect.center().y + if compact { 0.0 } else { -6.0 }),
+                                pos2(
+                                    ticker_left,
+                                    rect.center().y + if compact { 0.0 } else { -6.0 },
+                                ),
                                 Align2::LEFT_CENTER,
                                 ticker,
                                 font(12.0, active),
@@ -239,8 +242,6 @@ pub fn watchlist(ctx: &Context, app: &mut App) {
                                 font(12.0, false),
                                 if active { th.p.sel_text } else { th.p.text },
                             );
-
-
 
                             if resp.clicked() {
                                 open = Some(sym.clone());

@@ -59,20 +59,30 @@ fn build_take_profit_ladder(
             return None;
         }
         previous_price = Some(price);
-        ladder.push(TakeProfitTarget { price, qty, hit: false });
+        ladder.push(TakeProfitTarget {
+            price,
+            qty,
+            hit: false,
+        });
     }
     Some(ladder)
 }
 
 /// Keep unfilled exit allocations within the remaining open quantity after a manual partial close.
 fn reconcile_take_profit_allocations(position: &mut Position) {
-    let allocated: f64 = position.take_profits.iter()
+    let allocated: f64 = position
+        .take_profits
+        .iter()
         .filter(|target| !target.hit)
         .map(|target| target.qty)
         .sum();
     if allocated > position.qty + 1e-12 && allocated > 0.0 {
         let scale = position.qty / allocated;
-        for target in position.take_profits.iter_mut().filter(|target| !target.hit) {
+        for target in position
+            .take_profits
+            .iter_mut()
+            .filter(|target| !target.hit)
+        {
             target.qty *= scale;
         }
     }
@@ -202,7 +212,16 @@ impl PaperAccount {
         stop_loss: Option<f64>,
         take_profit: Option<f64>,
     ) -> Option<u64> {
-        self.place_market_with_ladder(symbol, side, qty, price, ts, stop_loss, take_profit, Vec::new())
+        self.place_market_with_ladder(
+            symbol,
+            side,
+            qty,
+            price,
+            ts,
+            stop_loss,
+            take_profit,
+            Vec::new(),
+        )
     }
 
     /// Open a market position and attach its complete TP ladder in one mutation.
@@ -266,7 +285,17 @@ impl PaperAccount {
         stop_loss: Option<f64>,
         take_profit: Option<f64>,
     ) -> Option<u64> {
-        self.place_pending_with_ladder(symbol, side, order_type, qty, price, ts, stop_loss, take_profit, Vec::new())
+        self.place_pending_with_ladder(
+            symbol,
+            side,
+            order_type,
+            qty,
+            price,
+            ts,
+            stop_loss,
+            take_profit,
+            Vec::new(),
+        )
     }
 
     /// Submit an order with its TP ladder already attached. Pending orders retain
@@ -291,8 +320,16 @@ impl PaperAccount {
         }
         let ladder = build_take_profit_ladder(side, price, qty, targets)?;
         if order_type == OrderType::Market {
-            return self.place_market_with_ladder(symbol, side, qty, price, ts, stop_loss, take_profit,
-                ladder.iter().map(|t| (t.price, t.qty)).collect());
+            return self.place_market_with_ladder(
+                symbol,
+                side,
+                qty,
+                price,
+                ts,
+                stop_loss,
+                take_profit,
+                ladder.iter().map(|t| (t.price, t.qty)).collect(),
+            );
         }
         let id = self.next_id();
         self.orders.push(PendingOrder {
@@ -391,7 +428,16 @@ impl PaperAccount {
         if !notional.is_finite() || notional < 0.0 || notional > limit + 1e-9 {
             return None;
         }
-        self.place_market_with_ladder(symbol, side, qty, price, ts, stop_loss, take_profit, targets)
+        self.place_market_with_ladder(
+            symbol,
+            side,
+            qty,
+            price,
+            ts,
+            stop_loss,
+            take_profit,
+            targets,
+        )
     }
 
     /// Checked pending-order variant; the exposure check and TP validation both
@@ -418,7 +464,17 @@ impl PaperAccount {
         if !notional.is_finite() || notional < 0.0 || notional > limit + 1e-9 {
             return None;
         }
-        self.place_pending_with_ladder(symbol, side, order_type, qty, price, ts, stop_loss, take_profit, targets)
+        self.place_pending_with_ladder(
+            symbol,
+            side,
+            order_type,
+            qty,
+            price,
+            ts,
+            stop_loss,
+            take_profit,
+            targets,
+        )
     }
 
     /// Age of the last quote for a symbol, in milliseconds. Returns None if no
@@ -862,7 +918,10 @@ impl PaperAccount {
             ts,
             pnl: 0.0,
             kind: "trailing_stop".to_string(),
-            note: Some(format!("Trailing stop updated to {}", crate::fmt::fmt_price_auto(candidate))),
+            note: Some(format!(
+                "Trailing stop updated to {}",
+                crate::fmt::fmt_price_auto(candidate)
+            )),
         });
         true
     }
@@ -910,7 +969,12 @@ impl PaperAccount {
             .iter()
             .rev()
             .take_while(|fill| fill.kind != "reset")
-            .filter(|fill| matches!(fill.kind.as_str(), "close" | "sl" | "tp" | "tp_partial" | "partial_close"))
+            .filter(|fill| {
+                matches!(
+                    fill.kind.as_str(),
+                    "close" | "sl" | "tp" | "tp_partial" | "partial_close"
+                )
+            })
             .map(|fill| fill.pnl)
             .sum()
     }
@@ -1064,20 +1128,36 @@ mod tests {
     #[test]
     fn market_order_attaches_multi_tp_ladder_atomically() {
         let mut a = acct();
-        let id = a.place_market_with_ladder(
-            BTC, Side::Buy, 1.0, 100.0, 1, Some(90.0), None,
-            vec![(110.0, 0.25), (120.0, 0.25), (130.0, 0.30), (140.0, 0.20)],
-        ).expect("market order with ladder");
+        let id = a
+            .place_market_with_ladder(
+                BTC,
+                Side::Buy,
+                1.0,
+                100.0,
+                1,
+                Some(90.0),
+                None,
+                vec![(110.0, 0.25), (120.0, 0.25), (130.0, 0.30), (140.0, 0.20)],
+            )
+            .expect("market order with ladder");
         let p = a.positions.iter().find(|p| p.id == id).unwrap();
         assert_eq!(p.take_profits.len(), 4);
         assert_eq!(p.take_profits.iter().map(|t| t.qty).sum::<f64>(), 1.0);
 
         let positions_before = a.positions.clone();
         let history_before = a.history.clone();
-        assert!(a.place_market_with_ladder(
-            BTC, Side::Buy, 1.0, 100.0, 2, None, None,
-            vec![(110.0, 0.8), (109.0, 0.4)],
-        ).is_none());
+        assert!(a
+            .place_market_with_ladder(
+                BTC,
+                Side::Buy,
+                1.0,
+                100.0,
+                2,
+                None,
+                None,
+                vec![(110.0, 0.8), (109.0, 0.4)],
+            )
+            .is_none());
         assert_eq!(a.positions, positions_before);
         assert_eq!(a.history, history_before);
     }
@@ -1085,30 +1165,70 @@ mod tests {
     #[test]
     fn checked_ladder_orders_enforce_equity_limit_without_mutation() {
         let mut a = acct();
-        assert!(a.place_market_checked_with_ladder(
-            BTC, Side::Buy, 2.0, 100.0, 1, None, None, 100.0, 1.0,
-            vec![(110.0, 1.0)],
-        ).is_none());
-        assert!(a.place_pending_checked_with_ladder(
-            BTC, Side::Buy, OrderType::Limit, 2.0, 100.0, 1, None, None, 100.0, 1.0,
-            vec![(110.0, 1.0)],
-        ).is_none());
+        assert!(a
+            .place_market_checked_with_ladder(
+                BTC,
+                Side::Buy,
+                2.0,
+                100.0,
+                1,
+                None,
+                None,
+                100.0,
+                1.0,
+                vec![(110.0, 1.0)],
+            )
+            .is_none());
+        assert!(a
+            .place_pending_checked_with_ladder(
+                BTC,
+                Side::Buy,
+                OrderType::Limit,
+                2.0,
+                100.0,
+                1,
+                None,
+                None,
+                100.0,
+                1.0,
+                vec![(110.0, 1.0)],
+            )
+            .is_none());
         assert!(a.positions.is_empty());
         assert!(a.orders.is_empty());
         assert!(a.history.is_empty());
-        assert!(a.place_market_checked_with_ladder(
-            BTC, Side::Buy, 1.0, 100.0, 1, None, None, 100.0, 1.0,
-            vec![(110.0, 1.0)],
-        ).is_some());
+        assert!(a
+            .place_market_checked_with_ladder(
+                BTC,
+                Side::Buy,
+                1.0,
+                100.0,
+                1,
+                None,
+                None,
+                100.0,
+                1.0,
+                vec![(110.0, 1.0)],
+            )
+            .is_some());
     }
 
     #[test]
     fn pending_order_preserves_tp_ladder_when_activated() {
         let mut a = acct();
-        let order_id = a.place_pending_with_ladder(
-            BTC, Side::Buy, OrderType::Limit, 1.0, 95.0, 1, Some(90.0), None,
-            vec![(110.0, 0.4), (120.0, 0.6)],
-        ).expect("pending order");
+        let order_id = a
+            .place_pending_with_ladder(
+                BTC,
+                Side::Buy,
+                OrderType::Limit,
+                1.0,
+                95.0,
+                1,
+                Some(90.0),
+                None,
+                vec![(110.0, 0.4), (120.0, 0.6)],
+            )
+            .expect("pending order");
         assert_eq!(a.orders[0].take_profits.len(), 2);
 
         a.on_price(BTC, 100.0, 94.0, 95.0, 2);
@@ -1122,10 +1242,18 @@ mod tests {
     #[test]
     fn manual_partial_close_reconciles_unfilled_tp_allocations() {
         let mut a = acct();
-        let id = a.place_market_with_ladder(
-            BTC, Side::Buy, 1.0, 100.0, 1, None, None,
-            vec![(110.0, 0.5), (120.0, 0.5)],
-        ).unwrap();
+        let id = a
+            .place_market_with_ladder(
+                BTC,
+                Side::Buy,
+                1.0,
+                100.0,
+                1,
+                None,
+                None,
+                vec![(110.0, 0.5), (120.0, 0.5)],
+            )
+            .unwrap();
         assert!(a.close_position_partial(id, 0.5, 105.0, 2));
         let p = &a.positions[0];
         assert!((p.qty - 0.5).abs() < 1e-12);
@@ -1143,7 +1271,9 @@ mod tests {
     #[test]
     fn multi_take_profit_closes_configured_quantities_automatically() {
         let mut a = acct();
-        let id = a.place_market(BTC, Side::Buy, 1.0, 100.0, 1, Some(90.0), None).unwrap();
+        let id = a
+            .place_market(BTC, Side::Buy, 1.0, 100.0, 1, Some(90.0), None)
+            .unwrap();
         assert!(a.set_take_profit_ladder(id, vec![(110.0, 0.4), (120.0, 0.6)]));
         a.on_price(BTC, 111.0, 109.0, 110.0, 2);
         assert_eq!(a.positions[0].qty, 0.6);
@@ -1158,7 +1288,9 @@ mod tests {
     #[test]
     fn take_profit_ladder_rejects_bad_order_and_overallocation() {
         let mut a = acct();
-        let id = a.place_market(BTC, Side::Buy, 1.0, 100.0, 1, None, None).unwrap();
+        let id = a
+            .place_market(BTC, Side::Buy, 1.0, 100.0, 1, None, None)
+            .unwrap();
         assert!(!a.set_take_profit_ladder(id, vec![(110.0, 0.7), (109.0, 0.4)]));
         assert!(!a.set_take_profit_ladder(id, vec![(110.0, 1.1)]));
         assert!(a.positions[0].take_profits.is_empty());
@@ -1167,7 +1299,9 @@ mod tests {
     #[test]
     fn break_even_moves_stop_to_entry_only_after_price_is_favorable() {
         let mut a = acct();
-        let id = a.place_market(BTC, Side::Buy, 1.0, 100.0, 1, Some(90.0), None).unwrap();
+        let id = a
+            .place_market(BTC, Side::Buy, 1.0, 100.0, 1, Some(90.0), None)
+            .unwrap();
         assert!(!a.move_stop_to_breakeven(id, 100.0, 2));
         assert!(a.move_stop_to_breakeven(id, 105.0, 3));
         assert_eq!(a.positions[0].stop_loss, Some(100.0));
@@ -1177,7 +1311,9 @@ mod tests {
     #[test]
     fn trailing_stop_only_ratchets_in_the_protective_direction() {
         let mut a = acct();
-        let id = a.place_market(BTC, Side::Buy, 1.0, 100.0, 1, None, Some(130.0)).unwrap();
+        let id = a
+            .place_market(BTC, Side::Buy, 1.0, 100.0, 1, None, Some(130.0))
+            .unwrap();
         assert!(a.update_trailing_stop(id, 110.0, 5.0, 2));
         assert_eq!(a.positions[0].stop_loss, Some(105.0));
         assert!(!a.update_trailing_stop(id, 108.0, 5.0, 3));

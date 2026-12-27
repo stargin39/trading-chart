@@ -611,10 +611,20 @@ pub fn paint_icon(painter: &Painter, icon: Icon, rect: Rect, color: Color32, bg:
         Icon::Calculator => {
             // Calculator: body with display screen and grid of buttons
             let body = Rect::from_min_max(p(0.18, 0.10), p(0.82, 0.90));
-            painter.rect_stroke(body, CornerRadius::same(2), stroke, egui::StrokeKind::Middle);
+            painter.rect_stroke(
+                body,
+                CornerRadius::same(2),
+                stroke,
+                egui::StrokeKind::Middle,
+            );
             let display = Rect::from_min_max(p(0.24, 0.18), p(0.76, 0.30));
             painter.rect_filled(display, CornerRadius::same(1), alpha(color, 0.20));
-            painter.rect_stroke(display, CornerRadius::same(1), thin, egui::StrokeKind::Middle);
+            painter.rect_stroke(
+                display,
+                CornerRadius::same(1),
+                thin,
+                egui::StrokeKind::Middle,
+            );
             // buttons grid
             for row in 0..4 {
                 for col in 0..3 {

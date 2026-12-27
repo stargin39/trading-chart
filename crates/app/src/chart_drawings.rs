@@ -690,7 +690,9 @@ pub fn hit_drawing(
                     let (_, default_reward) = position_risk_reward(d.points[0], d.points[1]);
                     // Keep legacy 3-anchor drawings editable; new position drawings
                     // use two anchors and derive a 2R target.
-                    let reward_ps = d.points.get(2)
+                    let reward_ps = d
+                        .points
+                        .get(2)
                         .map(|target| (target.price - d.points[0].price).abs())
                         .unwrap_or(default_reward);
                     let target = if d.kind == DrawingKind::LongPosition {

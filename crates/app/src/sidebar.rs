@@ -13,8 +13,8 @@ use egui::{
     Sense, Stroke, Ui,
 };
 use rchart_core::{
-    fmt_price, fmt_price_auto, fmt_utc_date, fmt_utc_datetime, fmt_volume, Candle,
-    DrawingKind, OrderType, Side,
+    fmt_price, fmt_price_auto, fmt_utc_date, fmt_utc_datetime, fmt_volume, Candle, DrawingKind,
+    OrderType, Side,
 };
 use rchart_data::{symbol_info, validate_contract_qty};
 
@@ -80,6 +80,7 @@ pub fn right_sidebar(ctx: &Context, app: &mut App) {
                             RightTab::Details => details_tab(ui, app, &th),
                             RightTab::Alerts => alerts_tab(ui, app, &th),
                             RightTab::Paper => paper_tab(ui, app, &th),
+                            RightTab::History => paper_tab(ui, app, &th),
                             RightTab::Broker => broker_tab(ui, app, &th),
                         });
                 });
@@ -1107,15 +1108,33 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
     });
     ui.add_space(4.0);
     ui.horizontal(|ui| {
-        label(ui, "PARTIAL TAKE-PROFIT LADDER", 10.0, true, th.p.text_faint);
+        label(
+            ui,
+            "PARTIAL TAKE-PROFIT LADDER",
+            10.0,
+            true,
+            th.p.text_faint,
+        );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            label(ui, &format!("{}/4", app.paper_tp_levels.len()), 10.0, false, th.p.text_muted);
+            label(
+                ui,
+                &format!("{}/4", app.paper_tp_levels.len()),
+                10.0,
+                false,
+                th.p.text_muted,
+            );
         });
     });
     let mut remove_tp_level = None;
     for (index, (target_price, target_qty)) in app.paper_tp_levels.iter_mut().enumerate() {
         ui.horizontal(|ui| {
-            label(ui, &format!("TP{}", index + 1), 11.0, false, th.p.text_muted);
+            label(
+                ui,
+                &format!("TP{}", index + 1),
+                11.0,
+                false,
+                th.p.text_muted,
+            );
             text_field(ui, target_price, "Target price", 92.0, th);
             text_field(ui, target_qty, "Exit qty", 72.0, th);
             if btn_small(ui, "×", false, true, th).clicked() {
@@ -1130,7 +1149,9 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
         app.paper_tp_levels.push((String::new(), String::new()));
     }
     if !app.paper_tp_levels.is_empty() {
-        let allocated: f64 = app.paper_tp_levels.iter()
+        let allocated: f64 = app
+            .paper_tp_levels
+            .iter()
             .filter_map(|(_, qty)| crate::state::parse_num(qty))
             .filter(|qty| *qty > 0.0)
             .sum();
@@ -1138,12 +1159,26 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
         let remaining = (order_qty - allocated).max(0.0);
         label(
             ui,
-            &format!("Allocated: {} · Unallocated: {}", fmt_qty(allocated), fmt_qty(remaining)),
+            &format!(
+                "Allocated: {} · Unallocated: {}",
+                fmt_qty(allocated),
+                fmt_qty(remaining)
+            ),
             10.0,
             false,
-            if allocated > order_qty { th.p.down } else { th.p.text_faint },
+            if allocated > order_qty {
+                th.p.down
+            } else {
+                th.p.text_faint
+            },
         );
-        label(ui, "Targets are validated and attached before the order is submitted.", 9.5, false, th.p.text_faint);
+        label(
+            ui,
+            "Targets are validated and attached before the order is submitted.",
+            9.5,
+            false,
+            th.p.text_faint,
+        );
     }
     // estimated order value vs buying power
     {

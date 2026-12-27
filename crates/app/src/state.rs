@@ -6,13 +6,13 @@ use crate::tools::{Tool, ToolGroup};
 use rchart_broker::{BrokerAdapter, CredentialStore, OandaBroker};
 use rchart_core::{
     evaluate_alerts, fmt_price, fmt_price_auto, fmt_qty, merge_live_candle, Alert, AlertCondition,
-    Candle, ChartPoint, Drawing, DrawingKind, DrawingStore, Fill, IndicatorDef, OrderType,
-    BacktestReport, PaperAccount, PendingOrder, Plot, Position, Side, Timeframe, Ts,
+    BacktestReport, Candle, ChartPoint, Drawing, DrawingKind, DrawingStore, Fill, IndicatorDef,
+    OrderType, PaperAccount, PendingOrder, Plot, Position, Side, Timeframe, Ts,
 };
 use rchart_data::{
-    config_dir, default_watchlist, fetch_klines, fetch_klines_range, fetch_tickers, load_cached_klines,
-    save_cached_klines, spawn_stream, symbol_info, validate_contract_qty, ContractSpec,
-    StreamEvent, StreamHandle, Ticker,
+    config_dir, default_watchlist, fetch_klines, fetch_klines_range, fetch_tickers,
+    load_cached_klines, save_cached_klines, spawn_stream, symbol_info, validate_contract_qty,
+    ContractSpec, StreamEvent, StreamHandle, Ticker,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -50,7 +50,11 @@ fn parse_utc_date_ms(input: &str) -> Option<i64> {
     let year = parts.next()?.parse::<i32>().ok()?;
     let month = parts.next()?.parse::<u32>().ok()?;
     let day = parts.next()?.parse::<u32>().ok()?;
-    if parts.next().is_some() || !(1970..=9999).contains(&year) || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+    if parts.next().is_some()
+        || !(1970..=9999).contains(&year)
+        || !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+    {
         return None;
     }
     let ts = rchart_core::ymd_to_ts(year, month, day);
@@ -100,8 +104,11 @@ pub enum PaperSection {
 
 impl PaperSection {
     pub const ALL: [PaperSection; 5] = [
-        PaperSection::Overview, PaperSection::OrderTicket, PaperSection::Positions,
-        PaperSection::Orders, PaperSection::History,
+        PaperSection::Overview,
+        PaperSection::OrderTicket,
+        PaperSection::Positions,
+        PaperSection::Orders,
+        PaperSection::History,
     ];
     pub fn label(self) -> &'static str {
         match self {
@@ -124,12 +131,7 @@ pub enum RightTab {
 }
 
 impl RightTab {
-    pub const ALL: [RightTab; 4] = [
-        RightTab::Details,
-        RightTab::Paper,
-        RightTab::History,
-        RightTab::Broker,
-    ];
+    pub const ALL: [RightTab; 3] = [RightTab::Details, RightTab::Paper, RightTab::Broker];
     pub fn label(self) -> &'static str {
         match self {
             RightTab::Details => "Details",
@@ -493,7 +495,6 @@ pub struct Workspace {
     pub drawings: Vec<Drawing>,
     pub created_at: i64,
 }
-
 
 #[derive(Clone, Debug)]
 pub struct BacktestUiState {
@@ -876,12 +877,16 @@ impl App {
                 timeframe: self.timeframe,
                 account_index: Some(self.active_paper),
                 chart_type: Some(self.chart_type),
-                indicators: self.indicators.iter().map(|i| PersistedIndicator {
-                    id: i.def.id.clone(),
-                    params: i.params.clone(),
-                    colors: i.colors.clone(),
-                    visible: i.visible,
-                }).collect(),
+                indicators: self
+                    .indicators
+                    .iter()
+                    .map(|i| PersistedIndicator {
+                        id: i.def.id.clone(),
+                        params: i.params.clone(),
+                        colors: i.colors.clone(),
+                        visible: i.visible,
+                    })
+                    .collect(),
                 drawings: self.drawings.snapshot(),
                 created_at: now_ms(),
             });
@@ -889,7 +894,10 @@ impl App {
             self.active_workspace = Some(0);
             self.mark_dirty();
         } else {
-            let active = self.active_workspace.unwrap_or(0).min(self.workspaces.len() - 1);
+            let active = self
+                .active_workspace
+                .unwrap_or(0)
+                .min(self.workspaces.len() - 1);
             self.switch_workspace(active);
         }
     }
@@ -1268,16 +1276,19 @@ impl App {
         // rendering; the response is routed by this flag once the swap is done.
         let strategy_lab = self.dialog == Dialog::StrategyLab;
         let Some(start_ms) = parse_utc_date_ms(&self.backtest_ui.range_start_date) else {
-            self.backtest_ui.range_error = Some("Start date must use YYYY-MM-DD and be a valid calendar date.".into());
+            self.backtest_ui.range_error =
+                Some("Start date must use YYYY-MM-DD and be a valid calendar date.".into());
             return;
         };
         let Some(end_day_ms) = parse_utc_date_ms(&self.backtest_ui.range_end_date) else {
-            self.backtest_ui.range_error = Some("End date must use YYYY-MM-DD and be a valid calendar date.".into());
+            self.backtest_ui.range_error =
+                Some("End date must use YYYY-MM-DD and be a valid calendar date.".into());
             return;
         };
         let end_ms = end_day_ms.saturating_add(86_400_000 - 1);
         if end_ms < start_ms {
-            self.backtest_ui.range_error = Some("End date must be on or after the start date.".into());
+            self.backtest_ui.range_error =
+                Some("End date must be on or after the start date.".into());
             return;
         }
         let symbol = self.symbol.clone();
@@ -1294,11 +1305,18 @@ impl App {
             .name("rchart-backtest-range".into())
             .spawn(move || {
                 let result = fetch_klines_range(&symbol, tf, start_ms, end_ms, 100_000);
-                let _ = tx.send(FetchMsg::BacktestRange { request_id, strategy_lab, symbol, tf, result });
+                let _ = tx.send(FetchMsg::BacktestRange {
+                    request_id,
+                    strategy_lab,
+                    symbol,
+                    tf,
+                    result,
+                });
             })
         {
             self.backtest_ui.range_loading = false;
-            self.backtest_ui.range_error = Some(format!("Could not start historical download: {error}"));
+            self.backtest_ui.range_error =
+                Some(format!("Could not start historical download: {error}"));
         }
     }
 
@@ -1392,8 +1410,18 @@ impl App {
                         }
                     }
                 }
-                FetchMsg::BacktestRange { request_id, strategy_lab, symbol, tf, result } => {
-                    let target = if strategy_lab { &mut self.strategy_lab_ui } else { &mut self.backtest_ui };
+                FetchMsg::BacktestRange {
+                    request_id,
+                    strategy_lab,
+                    symbol,
+                    tf,
+                    result,
+                } => {
+                    let target = if strategy_lab {
+                        &mut self.strategy_lab_ui
+                    } else {
+                        &mut self.backtest_ui
+                    };
                     if request_id != target.range_request_id {
                         continue;
                     }
@@ -1410,7 +1438,8 @@ impl App {
                         }
                         Ok(_) => {
                             target.range_candles.clear();
-                            target.range_error = Some("The selected range returned fewer than two candles.".into());
+                            target.range_error =
+                                Some("The selected range returned fewer than two candles.".into());
                         }
                         Err(error) => {
                             target.range_error = Some(error);
@@ -1920,7 +1949,10 @@ impl App {
                 return;
             };
             let Some(target_qty_input) = parse_num(qty_text).filter(|v| *v > 0.0) else {
-                self.paper_msg = Some((format!("Enter a valid quantity for TP {}", index + 1), false));
+                self.paper_msg = Some((
+                    format!("Enter a valid quantity for TP {}", index + 1),
+                    false,
+                ));
                 return;
             };
             let target_qty = contract.qty_to_base(target_qty_input);
@@ -1958,8 +1990,17 @@ impl App {
             }
         }
         if let Some(last_target) = tp_targets.last().map(|(target, _)| *target) {
-            if tp.is_some_and(|final_tp| if long { final_tp <= last_target } else { final_tp >= last_target }) {
-                self.paper_msg = Some(("The single take-profit must be beyond the final ladder target".into(), false));
+            if tp.is_some_and(|final_tp| {
+                if long {
+                    final_tp <= last_target
+                } else {
+                    final_tp >= last_target
+                }
+            }) {
+                self.paper_msg = Some((
+                    "The single take-profit must be beyond the final ladder target".into(),
+                    false,
+                ));
                 return;
             }
         }
@@ -1991,20 +2032,47 @@ impl App {
         prices.insert(sym.clone(), price);
         let equity = self.paper.equity(&prices);
         let res = match self.paper_type {
-            OrderType::Market => self.paper
+            OrderType::Market => self
+                .paper
                 .place_market_checked_with_ladder(
-                    &sym, self.paper_side, qty, price, ts, sl, tp, equity, 1.0, tp_targets.clone(),
+                    &sym,
+                    self.paper_side,
+                    qty,
+                    price,
+                    ts,
+                    sl,
+                    tp,
+                    equity,
+                    1.0,
+                    tp_targets.clone(),
                 )
                 .map(|_| format!("Paper market order filled at {}", fmt_price_auto(price))),
-            other => self.paper
+            other => self
+                .paper
                 .place_pending_checked_with_ladder(
-                    &sym, self.paper_side, other, qty, price, ts, sl, tp, equity, 1.0, tp_targets.clone(),
+                    &sym,
+                    self.paper_side,
+                    other,
+                    qty,
+                    price,
+                    ts,
+                    sl,
+                    tp,
+                    equity,
+                    1.0,
+                    tp_targets.clone(),
                 )
-                .map(|_| format!(
-                    "Paper {} order placed at {}",
-                    if matches!(other, OrderType::Limit) { "limit" } else { "stop" },
-                    fmt_price_auto(price)
-                )),
+                .map(|_| {
+                    format!(
+                        "Paper {} order placed at {}",
+                        if matches!(other, OrderType::Limit) {
+                            "limit"
+                        } else {
+                            "stop"
+                        },
+                        fmt_price_auto(price)
+                    )
+                }),
         };
         match res {
             Some(msg) => {
@@ -2267,12 +2335,16 @@ impl App {
             timeframe: self.timeframe,
             account_index: (kind == WorkspaceKind::TradingAccount).then_some(self.active_paper),
             chart_type: Some(self.chart_type),
-            indicators: self.indicators.iter().map(|i| PersistedIndicator {
-                id: i.def.id.clone(),
-                params: i.params.clone(),
-                colors: i.colors.clone(),
-                visible: i.visible,
-            }).collect(),
+            indicators: self
+                .indicators
+                .iter()
+                .map(|i| PersistedIndicator {
+                    id: i.def.id.clone(),
+                    params: i.params.clone(),
+                    colors: i.colors.clone(),
+                    visible: i.visible,
+                })
+                .collect(),
             drawings: self.drawings.snapshot(),
             created_at: now_ms(),
         };
@@ -2280,10 +2352,20 @@ impl App {
         self.workspaces.push(ws);
         self.active_workspace = Some(self.workspaces.len() - 1);
         match kind {
-            WorkspaceKind::TradingAccount => { self.right_open = true; self.right_tab = RightTab::Paper; self.dialog = Dialog::None; }
-            WorkspaceKind::Backtesting => { self.dialog = Dialog::Backtest; }
-            WorkspaceKind::StrategyLab => { self.dialog = Dialog::StrategyLab; }
-            WorkspaceKind::Chart => { self.dialog = Dialog::None; }
+            WorkspaceKind::TradingAccount => {
+                self.right_open = true;
+                self.right_tab = RightTab::Paper;
+                self.dialog = Dialog::None;
+            }
+            WorkspaceKind::Backtesting => {
+                self.dialog = Dialog::Backtest;
+            }
+            WorkspaceKind::StrategyLab => {
+                self.dialog = Dialog::StrategyLab;
+            }
+            WorkspaceKind::Chart => {
+                self.dialog = Dialog::None;
+            }
         }
         self.new_workspace_open = false;
         self.new_workspace_name.clear();
@@ -2312,14 +2394,19 @@ impl App {
                 }
                 current.symbol = self.symbol.clone();
                 current.timeframe = self.timeframe;
-                current.account_index = (current.kind == WorkspaceKind::TradingAccount).then_some(self.active_paper);
+                current.account_index =
+                    (current.kind == WorkspaceKind::TradingAccount).then_some(self.active_paper);
                 current.chart_type = Some(self.chart_type);
-                current.indicators = self.indicators.iter().map(|i| PersistedIndicator {
-                    id: i.def.id.clone(),
-                    params: i.params.clone(),
-                    colors: i.colors.clone(),
-                    visible: i.visible,
-                }).collect();
+                current.indicators = self
+                    .indicators
+                    .iter()
+                    .map(|i| PersistedIndicator {
+                        id: i.def.id.clone(),
+                        params: i.params.clone(),
+                        colors: i.colors.clone(),
+                        visible: i.visible,
+                    })
+                    .collect();
                 current.drawings = self.drawings.snapshot();
             }
         }
@@ -2333,14 +2420,19 @@ impl App {
                 }
                 current.symbol = self.symbol.clone();
                 current.timeframe = self.timeframe;
-                current.account_index = (current.kind == WorkspaceKind::TradingAccount).then_some(self.active_paper);
+                current.account_index =
+                    (current.kind == WorkspaceKind::TradingAccount).then_some(self.active_paper);
                 current.chart_type = Some(self.chart_type);
-                current.indicators = self.indicators.iter().map(|i| PersistedIndicator {
-                    id: i.def.id.clone(),
-                    params: i.params.clone(),
-                    colors: i.colors.clone(),
-                    visible: i.visible,
-                }).collect();
+                current.indicators = self
+                    .indicators
+                    .iter()
+                    .map(|i| PersistedIndicator {
+                        id: i.def.id.clone(),
+                        params: i.params.clone(),
+                        colors: i.colors.clone(),
+                        visible: i.visible,
+                    })
+                    .collect();
                 current.drawings = self.drawings.snapshot();
             }
         }
@@ -2357,17 +2449,27 @@ impl App {
         let target = self.workspaces[idx].clone();
         self.active_workspace = Some(idx);
         match target.kind {
-            WorkspaceKind::TradingAccount => { self.right_open = true; self.right_tab = RightTab::Paper; self.dialog = Dialog::None; }
-            WorkspaceKind::Backtesting => { self.dialog = Dialog::Backtest; }
-            WorkspaceKind::StrategyLab => { self.dialog = Dialog::StrategyLab; }
-            WorkspaceKind::Chart => { self.dialog = Dialog::None; }
+            WorkspaceKind::TradingAccount => {
+                self.right_open = true;
+                self.right_tab = RightTab::Paper;
+                self.dialog = Dialog::None;
+            }
+            WorkspaceKind::Backtesting => {
+                self.dialog = Dialog::Backtest;
+            }
+            WorkspaceKind::StrategyLab => {
+                self.dialog = Dialog::StrategyLab;
+            }
+            WorkspaceKind::Chart => {
+                self.dialog = Dialog::None;
+            }
         }
 
         if target.kind == WorkspaceKind::TradingAccount {
             if let Some(account) = target.account_index {
-            if account < self.paper_accounts.len() && account != self.active_paper {
-                self.switch_paper_account(account);
-            }
+                if account < self.paper_accounts.len() && account != self.active_paper {
+                    self.switch_paper_account(account);
+                }
             }
         }
         if !target.symbol.is_empty()
@@ -2378,18 +2480,22 @@ impl App {
         if let Some(chart_type) = target.chart_type {
             self.chart_type = chart_type;
         }
-        self.indicators = target.indicators.iter().filter_map(|pi| {
-            let mut inst = IndicatorInstance::new(&pi.id)?;
-            for (key, value) in &pi.params {
-                inst.params.insert(key.clone(), *value);
-            }
-            if !pi.colors.is_empty() {
-                inst.colors = pi.colors.clone();
-            }
-            inst.visible = pi.visible;
-            inst.recompute(&self.candles);
-            Some(inst)
-        }).collect();
+        self.indicators = target
+            .indicators
+            .iter()
+            .filter_map(|pi| {
+                let mut inst = IndicatorInstance::new(&pi.id)?;
+                for (key, value) in &pi.params {
+                    inst.params.insert(key.clone(), *value);
+                }
+                if !pi.colors.is_empty() {
+                    inst.colors = pi.colors.clone();
+                }
+                inst.visible = pi.visible;
+                inst.recompute(&self.candles);
+                Some(inst)
+            })
+            .collect();
         self.drawings.restore(target.drawings);
         // Workspace kinds open their own working surface instead of all
         // behaving like a generic chart with a label.
@@ -2410,7 +2516,10 @@ impl App {
                 self.dialog = crate::dialogs::Dialog::Backtest;
             }
         }
-        self.drawings.next_id = self.drawings.drawings.iter()
+        self.drawings.next_id = self
+            .drawings
+            .drawings
+            .iter()
             .map(|drawing| drawing.id)
             .max()
             .map(|max_id| max_id.saturating_add(1))
@@ -2567,7 +2676,10 @@ mod tests {
 
     #[test]
     fn utc_date_parser_accepts_leap_days_and_rejects_invalid_calendar_dates() {
-        assert_eq!(parse_utc_date_ms("2024-02-29"), Some(rchart_core::ymd_to_ts(2024, 2, 29)));
+        assert_eq!(
+            parse_utc_date_ms("2024-02-29"),
+            Some(rchart_core::ymd_to_ts(2024, 2, 29))
+        );
         assert!(parse_utc_date_ms("2023-02-29").is_none());
         assert!(parse_utc_date_ms("2024-02-30").is_none());
         assert!(parse_utc_date_ms("2024-13-01").is_none());
