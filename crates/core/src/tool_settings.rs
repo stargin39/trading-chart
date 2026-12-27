@@ -202,19 +202,31 @@ pub fn calculate_position_size(input: PositionSizeInput, reward_risk: f64) -> Re
 
     let risk_budget = input.equity * input.risk_percent / 100.0;
     let risk_per_unit = stop_distance * input.value_per_price_unit;
+    if !risk_budget.is_finite() || !risk_per_unit.is_finite() || risk_per_unit <= 0.0 {
+        return Err(PositionSizeError::InvalidInput);
+    }
+
     let raw_quantity = risk_budget / risk_per_unit;
-    let steps = (raw_quantity / input.quantity_step + 1e-10).floor();
+    if !raw_quantity.is_finite() {
+        return Err(PositionSizeError::InvalidInput);
+    }
+    let steps = (raw_quantity / input.quantity_step).floor();
     let quantity = steps * input.quantity_step;
 
-    if !quantity.is_finite() || quantity + 1e-10 < input.min_quantity {
+    if !quantity.is_finite() || quantity < input.min_quantity {
         return Err(PositionSizeError::BelowMinimumQuantity);
     }
 
     let risk_amount = quantity * risk_per_unit;
+    let reward_amount = risk_amount * reward_risk;
+    if !risk_amount.is_finite() || !reward_amount.is_finite() || risk_amount > risk_budget {
+        return Err(PositionSizeError::InvalidInput);
+    }
+
     Ok(PositionSize {
         quantity,
         risk_amount,
-        reward_amount: risk_amount * reward_risk,
+        reward_amount,
         risk_per_unit,
     })
 }
