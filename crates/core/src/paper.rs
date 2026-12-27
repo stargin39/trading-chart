@@ -444,8 +444,9 @@ mod tests {
 
     #[test]
     fn balance_adjustment_is_audited_and_not_counted_as_trading_pnl() {
-        let mut a = acct();
-        a.place_market(BTC, Side::Buy, 1.0, 100.0, 1, None, None).expect("open");
+        let mut a = PaperAccount::new(1_000.0);
+        a.place_market(BTC, Side::Buy, 1.0, 100.0, 1, None, None)
+            .expect("open");
         let id = a.positions[0].id;
         assert!(a.close_position(id, 110.0, 2));
         assert_eq!(a.realized_pnl(), 10.0);
@@ -456,14 +457,16 @@ mod tests {
         assert_eq!(a.realized_pnl(), 10.0);
         let event = a.history.last().expect("cash flow event");
         assert_eq!(event.kind, "balance");
-        assert_eq!(event.pnl, 990.0);
+        assert_eq!(event.pnl, 90.0);
         assert_eq!(event.price, 1_100.0);
     }
 
     #[test]
     fn reset_preserves_history_and_starts_a_new_performance_period() {
         let mut a = acct();
-        let id = a.place_market(BTC, Side::Buy, 1.0, 100.0, 1, None, None).expect("open");
+        let id = a
+            .place_market(BTC, Side::Buy, 1.0, 100.0, 1, None, None)
+            .expect("open");
         assert!(a.close_position(id, 90.0, 2));
         let old_history_len = a.history.len();
 
@@ -491,12 +494,30 @@ mod tests {
     #[test]
     fn place_market_validation() {
         let mut a = acct();
-        assert_eq!(a.place_market(BTC, Side::Buy, 0.0, 100.0, 1, None, None), None);
-        assert_eq!(a.place_market(BTC, Side::Buy, -1.0, 100.0, 1, None, None), None);
-        assert_eq!(a.place_market(BTC, Side::Buy, f64::NAN, 100.0, 1, None, None), None);
-        assert_eq!(a.place_market(BTC, Side::Buy, 1.0, 0.0, 1, None, None), None);
-        assert_eq!(a.place_market(BTC, Side::Buy, 1.0, -5.0, 1, None, None), None);
-        assert_eq!(a.place_market(BTC, Side::Buy, 1.0, f64::INFINITY, 1, None, None), None);
+        assert_eq!(
+            a.place_market(BTC, Side::Buy, 0.0, 100.0, 1, None, None),
+            None
+        );
+        assert_eq!(
+            a.place_market(BTC, Side::Buy, -1.0, 100.0, 1, None, None),
+            None
+        );
+        assert_eq!(
+            a.place_market(BTC, Side::Buy, f64::NAN, 100.0, 1, None, None),
+            None
+        );
+        assert_eq!(
+            a.place_market(BTC, Side::Buy, 1.0, 0.0, 1, None, None),
+            None
+        );
+        assert_eq!(
+            a.place_market(BTC, Side::Buy, 1.0, -5.0, 1, None, None),
+            None
+        );
+        assert_eq!(
+            a.place_market(BTC, Side::Buy, 1.0, f64::INFINITY, 1, None, None),
+            None
+        );
         assert!(a.positions.is_empty());
         assert!(a.history.is_empty());
     }
@@ -526,7 +547,9 @@ mod tests {
         assert_eq!(f.ts, 1000);
         assert_eq!(f.pnl, 0.0);
         // Second trade gets distinct ids for positions and fills.
-        let id2 = a.place_market(ETH, Side::Sell, 1.0, 200.0, 2000, None, None).expect("id");
+        let id2 = a
+            .place_market(ETH, Side::Sell, 1.0, 200.0, 2000, None, None)
+            .expect("id");
         assert!(id2 > 1);
         let ids: std::collections::HashSet<u64> = a.history.iter().map(|f| f.id).collect();
         assert_eq!(ids.len(), 2);
@@ -539,10 +562,24 @@ mod tests {
     #[test]
     fn long_and_short_unrealized_pnl() {
         let mut a = acct();
-        let long_id = a.place_market(BTC, Side::Buy, 2.0, 100.0, 1, None, None).expect("id");
-        let short_id = a.place_market(ETH, Side::Sell, 3.0, 100.0, 1, None, None).expect("id");
-        let long = a.positions.iter().find(|p| p.id == long_id).cloned().expect("long");
-        let short = a.positions.iter().find(|p| p.id == short_id).cloned().expect("short");
+        let long_id = a
+            .place_market(BTC, Side::Buy, 2.0, 100.0, 1, None, None)
+            .expect("id");
+        let short_id = a
+            .place_market(ETH, Side::Sell, 3.0, 100.0, 1, None, None)
+            .expect("id");
+        let long = a
+            .positions
+            .iter()
+            .find(|p| p.id == long_id)
+            .cloned()
+            .expect("long");
+        let short = a
+            .positions
+            .iter()
+            .find(|p| p.id == short_id)
+            .cloned()
+            .expect("short");
         assert_eq!(a.position_pnl(&long, 110.0), 20.0);
         assert_eq!(a.position_pnl(&long, 90.0), -20.0);
         assert_eq!(a.position_pnl(&short, 90.0), 30.0);
@@ -556,8 +593,10 @@ mod tests {
     #[test]
     fn unrealized_all_and_equity_with_prices() {
         let mut a = acct();
-        a.place_market(BTC, Side::Buy, 2.0, 100.0, 1, None, None).expect("long");
-        a.place_market(ETH, Side::Sell, 1.0, 200.0, 1, None, None).expect("short");
+        a.place_market(BTC, Side::Buy, 2.0, 100.0, 1, None, None)
+            .expect("long");
+        a.place_market(ETH, Side::Sell, 1.0, 200.0, 1, None, None)
+            .expect("short");
         let mut prices = HashMap::new();
         prices.insert(BTC.to_string(), 110.0);
         prices.insert(ETH.to_string(), 190.0);
@@ -576,7 +615,16 @@ mod tests {
     fn pending_limit_buy_triggers_on_low() {
         let mut a = acct();
         let oid = a
-            .place_pending(BTC, Side::Buy, OrderType::Limit, 1.0, 95.0, 10, Some(90.0), Some(120.0))
+            .place_pending(
+                BTC,
+                Side::Buy,
+                OrderType::Limit,
+                1.0,
+                95.0,
+                10,
+                Some(90.0),
+                Some(120.0),
+            )
             .expect("order");
         assert_eq!(oid, 1);
         assert_eq!(a.orders.len(), 1);
@@ -609,7 +657,17 @@ mod tests {
     #[test]
     fn pending_limit_sell_triggers_on_high() {
         let mut a = acct();
-        a.place_pending(BTC, Side::Sell, OrderType::Limit, 2.0, 105.0, 10, None, None).expect("order");
+        a.place_pending(
+            BTC,
+            Side::Sell,
+            OrderType::Limit,
+            2.0,
+            105.0,
+            10,
+            None,
+            None,
+        )
+        .expect("order");
         a.on_price(BTC, 104.0, 99.0, 103.0, 20);
         assert_eq!(a.orders.len(), 1);
         assert!(a.positions.is_empty());
@@ -624,7 +682,8 @@ mod tests {
     #[test]
     fn pending_stop_buy_and_sell() {
         let mut a = acct();
-        a.place_pending(BTC, Side::Buy, OrderType::Stop, 1.0, 101.0, 10, None, None).expect("buy stop");
+        a.place_pending(BTC, Side::Buy, OrderType::Stop, 1.0, 101.0, 10, None, None)
+            .expect("buy stop");
         a.on_price(BTC, 100.5, 99.0, 100.0, 20);
         assert!(a.positions.is_empty());
         a.on_price(BTC, 101.0, 99.5, 101.0, 30);
@@ -633,7 +692,8 @@ mod tests {
         assert_eq!(a.positions[0].entry, 101.0);
 
         let mut b = acct();
-        b.place_pending(ETH, Side::Sell, OrderType::Stop, 1.0, 99.0, 10, None, None).expect("sell stop");
+        b.place_pending(ETH, Side::Sell, OrderType::Stop, 1.0, 99.0, 10, None, None)
+            .expect("sell stop");
         b.on_price(ETH, 101.0, 99.5, 100.0, 20);
         assert!(b.positions.is_empty());
         b.on_price(ETH, 100.0, 99.0, 99.2, 30);
@@ -646,7 +706,16 @@ mod tests {
     fn pending_market_fills_immediately() {
         let mut a = acct();
         let id = a
-            .place_pending(BTC, Side::Buy, OrderType::Market, 1.5, 100.0, 55, Some(95.0), None)
+            .place_pending(
+                BTC,
+                Side::Buy,
+                OrderType::Market,
+                1.5,
+                100.0,
+                55,
+                Some(95.0),
+                None,
+            )
             .expect("market");
         assert_eq!(id, 1);
         assert!(a.orders.is_empty());
@@ -655,17 +724,40 @@ mod tests {
         assert_eq!(a.history.len(), 1);
         assert_eq!(a.history[0].kind, "open");
         // Invalid quantities/prices reject market and pending orders alike.
-        assert_eq!(a.place_pending(BTC, Side::Buy, OrderType::Market, 0.0, 100.0, 1, None, None), None);
-        assert_eq!(a.place_pending(BTC, Side::Buy, OrderType::Limit, -1.0, 100.0, 1, None, None), None);
-        assert_eq!(a.place_pending(BTC, Side::Buy, OrderType::Stop, 1.0, 0.0, 1, None, None), None);
-        assert_eq!(a.place_pending(BTC, Side::Buy, OrderType::Limit, 1.0, f64::NAN, 1, None, None), None);
+        assert_eq!(
+            a.place_pending(BTC, Side::Buy, OrderType::Market, 0.0, 100.0, 1, None, None),
+            None
+        );
+        assert_eq!(
+            a.place_pending(BTC, Side::Buy, OrderType::Limit, -1.0, 100.0, 1, None, None),
+            None
+        );
+        assert_eq!(
+            a.place_pending(BTC, Side::Buy, OrderType::Stop, 1.0, 0.0, 1, None, None),
+            None
+        );
+        assert_eq!(
+            a.place_pending(
+                BTC,
+                Side::Buy,
+                OrderType::Limit,
+                1.0,
+                f64::NAN,
+                1,
+                None,
+                None
+            ),
+            None
+        );
         assert_eq!(a.orders.len(), 0);
     }
 
     #[test]
     fn cancel_order_works_and_prevents_fill() {
         let mut a = acct();
-        let id = a.place_pending(BTC, Side::Buy, OrderType::Limit, 1.0, 95.0, 1, None, None).expect("order");
+        let id = a
+            .place_pending(BTC, Side::Buy, OrderType::Limit, 1.0, 95.0, 1, None, None)
+            .expect("order");
         assert!(a.cancel_order(id));
         assert!(!a.cancel_order(id));
         assert!(a.orders.is_empty());
@@ -678,7 +770,8 @@ mod tests {
     fn long_stop_loss_and_take_profit() {
         // Stop loss.
         let mut a = acct();
-        a.place_market(BTC, Side::Buy, 1.0, 100.0, 1, Some(95.0), Some(110.0)).expect("open");
+        a.place_market(BTC, Side::Buy, 1.0, 100.0, 1, Some(95.0), Some(110.0))
+            .expect("open");
         a.on_price(BTC, 105.0, 99.0, 104.0, 2);
         assert_eq!(a.positions.len(), 1);
         assert_eq!(a.balance, 10_000.0);
@@ -695,7 +788,8 @@ mod tests {
 
         // Take profit.
         let mut b = acct();
-        b.place_market(BTC, Side::Buy, 1.0, 100.0, 1, Some(95.0), Some(110.0)).expect("open");
+        b.place_market(BTC, Side::Buy, 1.0, 100.0, 1, Some(95.0), Some(110.0))
+            .expect("open");
         b.on_price(BTC, 110.0, 99.0, 109.5, 4);
         assert!(b.positions.is_empty());
         assert_eq!(b.balance, 10_010.0);
@@ -707,7 +801,8 @@ mod tests {
     #[test]
     fn both_stop_and_target_hit_uses_stop_first() {
         let mut a = acct();
-        a.place_market(BTC, Side::Buy, 2.0, 100.0, 1, Some(95.0), Some(110.0)).expect("open");
+        a.place_market(BTC, Side::Buy, 2.0, 100.0, 1, Some(95.0), Some(110.0))
+            .expect("open");
         a.on_price(BTC, 120.0, 90.0, 100.0, 2);
         assert!(a.positions.is_empty());
         assert_eq!(a.history.last().map(|f| f.kind.as_str()), Some("sl"));
@@ -718,7 +813,8 @@ mod tests {
     #[test]
     fn short_stop_loss_and_take_profit() {
         let mut a = acct();
-        a.place_market(BTC, Side::Sell, 1.0, 100.0, 1, Some(105.0), Some(90.0)).expect("open");
+        a.place_market(BTC, Side::Sell, 1.0, 100.0, 1, Some(105.0), Some(90.0))
+            .expect("open");
         a.on_price(BTC, 104.0, 98.0, 101.0, 2);
         assert_eq!(a.positions.len(), 1);
         a.on_price(BTC, 106.0, 99.0, 105.5, 3);
@@ -728,7 +824,8 @@ mod tests {
         assert_eq!(a.balance, 9_995.0);
 
         let mut b = acct();
-        b.place_market(BTC, Side::Sell, 1.0, 100.0, 1, Some(105.0), Some(90.0)).expect("open");
+        b.place_market(BTC, Side::Sell, 1.0, 100.0, 1, Some(105.0), Some(90.0))
+            .expect("open");
         b.on_price(BTC, 101.0, 89.0, 90.5, 4);
         assert!(b.positions.is_empty());
         assert_eq!(b.history.last().map(|f| f.kind.as_str()), Some("tp"));
@@ -739,9 +836,13 @@ mod tests {
     #[test]
     fn close_position_and_close_all() {
         let mut a = acct();
-        let btc1 = a.place_market(BTC, Side::Buy, 2.0, 100.0, 1, None, None).expect("btc1");
-        a.place_market(ETH, Side::Sell, 1.0, 200.0, 1, None, None).expect("eth");
-        a.place_market(BTC, Side::Buy, 1.0, 110.0, 1, None, None).expect("btc2");
+        let btc1 = a
+            .place_market(BTC, Side::Buy, 2.0, 100.0, 1, None, None)
+            .expect("btc1");
+        a.place_market(ETH, Side::Sell, 1.0, 200.0, 1, None, None)
+            .expect("eth");
+        a.place_market(BTC, Side::Buy, 1.0, 110.0, 1, None, None)
+            .expect("btc2");
         assert!(a.close_position(btc1, 120.0, 2));
         assert_eq!(a.balance, 10_040.0);
         let last = a.history.last().expect("close fill");
@@ -765,8 +866,10 @@ mod tests {
     #[test]
     fn on_price_ignores_other_symbols() {
         let mut a = acct();
-        a.place_market(BTC, Side::Buy, 1.0, 100.0, 1, Some(95.0), Some(110.0)).expect("open");
-        a.place_pending(BTC, Side::Buy, OrderType::Limit, 1.0, 90.0, 1, None, None).expect("order");
+        a.place_market(BTC, Side::Buy, 1.0, 100.0, 1, Some(95.0), Some(110.0))
+            .expect("open");
+        a.place_pending(BTC, Side::Buy, OrderType::Limit, 1.0, 90.0, 1, None, None)
+            .expect("order");
         a.on_price(ETH, 200.0, 50.0, 150.0, 2);
         assert_eq!(a.positions.len(), 1);
         assert_eq!(a.orders.len(), 1);
@@ -776,7 +879,17 @@ mod tests {
     #[test]
     fn triggered_order_can_hit_stop_on_same_candle() {
         let mut a = acct();
-        a.place_pending(BTC, Side::Buy, OrderType::Limit, 1.0, 95.0, 1, Some(90.0), Some(120.0)).expect("order");
+        a.place_pending(
+            BTC,
+            Side::Buy,
+            OrderType::Limit,
+            1.0,
+            95.0,
+            1,
+            Some(90.0),
+            Some(120.0),
+        )
+        .expect("order");
         a.on_price(BTC, 96.0, 89.0, 91.0, 2);
         // Step 1 fills the limit at 95; step 2 checks SL/TP and stops out at 90.
         assert!(a.orders.is_empty());
@@ -792,7 +905,8 @@ mod tests {
     #[test]
     fn non_finite_price_update_is_ignored() {
         let mut a = acct();
-        a.place_market(BTC, Side::Buy, 1.0, 100.0, 1, Some(95.0), Some(110.0)).expect("open");
+        a.place_market(BTC, Side::Buy, 1.0, 100.0, 1, Some(95.0), Some(110.0))
+            .expect("open");
         a.on_price(BTC, 120.0, 90.0, f64::NAN, 2);
         assert_eq!(a.positions.len(), 1);
         assert_eq!(a.balance, 10_000.0);
@@ -804,8 +918,10 @@ mod tests {
     #[test]
     fn account_serde_roundtrip() {
         let mut a = acct();
-        a.place_market(BTC, Side::Buy, 1.0, 100.0, 1, Some(95.0), Some(110.0)).expect("open");
-        a.place_pending(ETH, Side::Sell, OrderType::Stop, 2.0, 190.0, 5, None, None).expect("order");
+        a.place_market(BTC, Side::Buy, 1.0, 100.0, 1, Some(95.0), Some(110.0))
+            .expect("open");
+        a.place_pending(ETH, Side::Sell, OrderType::Stop, 2.0, 190.0, 5, None, None)
+            .expect("order");
         let json = serde_json::to_string(&a).expect("serialize");
         let back: PaperAccount = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(back, a);
