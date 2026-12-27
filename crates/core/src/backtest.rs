@@ -182,7 +182,7 @@ pub fn run_backtest(
         let mut exit_price = candles.last().expect("non-empty candles").close;
         let mut exit_index = candles.len() - 1;
         let mut exit_reason = "end_of_data".to_string();
-        for (i, candle) in candles.iter().enumerate().skip(signal.entry_index + 1) {
+        for (i, candle) in candles.iter().enumerate().skip(signal.entry_index) {
             let sl_hit = signal.stop_loss.map(|sl| match signal.side {
                 Side::Buy => candle.low <= sl,
                 Side::Sell => candle.high >= sl,
@@ -387,6 +387,24 @@ mod tests {
             stop_loss_pct: None, take_profit_pct: None,
         });
         assert_eq!(result, Err(BacktestError::InvalidSignal));
+    }
+
+    #[test]
+    fn checks_stop_and_target_on_entry_candle() {
+        let candles = vec![
+            c(1, 100.0, 112.0, 89.0, 105.0),
+            c(2, 105.0, 106.0, 104.0, 105.0),
+        ];
+        let signals = vec![BacktestSignal {
+            entry_index: 0,
+            side: Side::Buy,
+            qty: 1.0,
+            stop_loss: Some(90.0),
+            take_profit: Some(110.0),
+        }];
+        let report = run_backtest(&candles, &signals, BacktestConfig::default()).unwrap();
+        assert_eq!(report.trades[0].exit_reason, "stop_loss");
+        assert_eq!(report.trades[0].exit_ts, candles[0].ts);
     }
 
     #[test]
