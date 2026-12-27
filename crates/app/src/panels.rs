@@ -794,8 +794,7 @@ pub fn top_bar(ctx: &Context, app: &mut App) {
                     )
                     .clicked()
                     {
-                        app.right_tab = crate::state::RightTab::Paper;
-                        app.dialog = Dialog::None;
+                        app.dialog = Dialog::RiskCalculator;
                     }
 
                     if flat_icon_btn(
