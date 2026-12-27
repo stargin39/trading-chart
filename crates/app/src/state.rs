@@ -438,6 +438,12 @@ pub struct Workspace {
     pub symbol: String,
     pub timeframe: Timeframe,
     pub account_index: Option<usize>,
+    #[serde(default)]
+    pub chart_type: Option<ChartType>,
+    #[serde(default)]
+    pub indicators: Vec<PersistedIndicator>,
+    #[serde(default)]
+    pub drawings: Vec<Drawing>,
     pub created_at: i64,
 }
 
@@ -2038,6 +2044,14 @@ impl App {
             symbol: self.symbol.clone(),
             timeframe: self.timeframe,
             account_index: Some(self.active_paper),
+            chart_type: Some(self.chart_type),
+            indicators: self.indicators.iter().map(|i| PersistedIndicator {
+                id: i.def.id.clone(),
+                params: i.params.clone(),
+                colors: i.colors.clone(),
+                visible: i.visible,
+            }).collect(),
+            drawings: self.drawings.snapshot(),
             created_at: now_ms(),
         };
         self.next_workspace_id += 1;
@@ -2060,6 +2074,14 @@ impl App {
                 current.symbol = self.symbol.clone();
                 current.timeframe = self.timeframe;
                 current.account_index = Some(self.active_paper);
+                current.chart_type = Some(self.chart_type);
+                current.indicators = self.indicators.iter().map(|i| PersistedIndicator {
+                    id: i.def.id.clone(),
+                    params: i.params.clone(),
+                    colors: i.colors.clone(),
+                    visible: i.visible,
+                }).collect();
+                current.drawings = self.drawings.snapshot();
             }
         }
 
@@ -2074,8 +2096,32 @@ impl App {
         if !target.symbol.is_empty()
             && (target.symbol != self.symbol || target.timeframe != self.timeframe)
         {
-            self.apply_symbol(target.symbol, target.timeframe);
+            self.apply_symbol(target.symbol.clone(), target.timeframe);
         }
+        if let Some(chart_type) = target.chart_type {
+            self.chart_type = chart_type;
+        }
+        self.indicators = target.indicators.iter().filter_map(|pi| {
+            let mut inst = IndicatorInstance::new(&pi.id)?;
+            for (key, value) in &pi.params {
+                inst.params.insert(key.clone(), *value);
+            }
+            if !pi.colors.is_empty() {
+                inst.colors = pi.colors.clone();
+            }
+            inst.visible = pi.visible;
+            inst.recompute(&self.candles);
+            Some(inst)
+        }).collect();
+        self.drawings.restore(target.drawings);
+        self.drawings.next_id = self.drawings.drawings.iter()
+            .map(|drawing| drawing.id)
+            .max()
+            .map(|max_id| max_id.saturating_add(1))
+            .unwrap_or(1);
+        self.undo.clear();
+        self.redo.clear();
+        self.selected = None;
         self.mark_dirty();
     }
 
