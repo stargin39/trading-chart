@@ -285,6 +285,8 @@ pub struct PersistedLayout {
     #[serde(default)]
     pub active_paper: usize,
     #[serde(default)]
+    pub paper_account_names: Vec<String>,
+    #[serde(default)]
     pub workspaces: Vec<Workspace>,
     #[serde(default)]
     pub active_workspace: Option<usize>,
@@ -330,6 +332,7 @@ impl Default for PersistedLayout {
             paper: None,
             paper_accounts: Vec::new(),
             active_paper: 0,
+            paper_account_names: Vec::new(),
             workspaces: Vec::new(),
             active_workspace: None,
             next_workspace_id: 1,
@@ -827,11 +830,28 @@ impl App {
                 self.toast("Paper account data was invalid and was reset");
             }
         }
+        if !l.paper_account_names.is_empty()
+            && l.paper_account_names.len() == self.paper_accounts.len()
+        {
+            self.paper_account_names = l.paper_account_names;
+        }
         if self.paper_account_names.len() != self.paper_accounts.len() {
             self.paper_account_names = (0..self.paper_accounts.len())
-                .map(|i| format!("Account {}", i + 1))
+                .map(|i| if i == 0 { "Default".to_string() } else { format!("Account {}", i + 1) })
                 .collect();
         }
+        self.workspaces = l.workspaces;
+        for workspace in &mut self.workspaces {
+            workspace.account_index = workspace
+                .account_index
+                .filter(|&idx| idx < self.paper_accounts.len());
+        }
+        self.active_workspace = l
+            .active_workspace
+            .filter(|&idx| idx < self.workspaces.len());
+        self.next_workspace_id = l.next_workspace_id.max(
+            self.workspaces.iter().map(|w| w.id).max().unwrap_or(0).saturating_add(1),
+        );
         self.paper_balance_input = fmt_balance_input(self.paper.initial_balance);
         self.right_tab = l.right_tab;
         self.right_open = l.right_open;
@@ -900,6 +920,7 @@ impl App {
             paper: Some(self.paper.clone()),
             paper_accounts: self.paper_accounts.clone(),
             active_paper: self.active_paper,
+            paper_account_names: self.paper_account_names.clone(),
             workspaces: self.workspaces.clone(),
             active_workspace: self.active_workspace,
             next_workspace_id: self.next_workspace_id,
@@ -2021,14 +2042,12 @@ impl App {
             return;
         }
         self.workspaces.remove(idx);
-        self.active_workspace = if self.workspaces.is_empty() {
-            None
-        } else {
-            Some(
-                self.active_workspace
-                    .unwrap_or(0)
-                    .min(self.workspaces.len() - 1),
-            )
+        self.active_workspace = match self.active_workspace {
+            None => None,
+            Some(_) if self.workspaces.is_empty() => None,
+            Some(active) if active == idx => Some(idx.min(self.workspaces.len() - 1)),
+            Some(active) if active > idx => Some(active - 1),
+            Some(active) => Some(active),
         };
         self.mark_dirty();
     }
@@ -2039,8 +2058,17 @@ impl App {
         }
         self.paper_accounts.remove(idx);
         self.paper_account_names.remove(idx);
-        if self.active_paper >= self.paper_accounts.len() {
-            self.active_paper = self.paper_accounts.len() - 1;
+        for workspace in &mut self.workspaces {
+            workspace.account_index = match workspace.account_index {
+                Some(account) if account == idx => None,
+                Some(account) if account > idx => Some(account - 1),
+                other => other,
+            };
+        }
+        if self.active_paper > idx {
+            self.active_paper -= 1;
+        } else if self.active_paper == idx {
+            self.active_paper = idx.min(self.paper_accounts.len() - 1);
         }
         self.paper = self.paper_accounts[self.active_paper].clone();
         self.paper_balance_input = fmt_balance_input(self.paper.initial_balance);
