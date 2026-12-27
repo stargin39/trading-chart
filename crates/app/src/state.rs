@@ -369,8 +369,6 @@ pub struct PersistedLayout {
     pub next_alert_id: u64,
     #[serde(default)]
     pub tool_settings: ToolSettings,
-    /// Per-drawing alert edge state; prevents repeated notifications while price remains at a level.
-    pub drawing_alert_states: HashMap<u64, u8>,
 }
 
 impl Default for PersistedLayout {
@@ -626,6 +624,8 @@ pub struct App {
     /// Last tool used inside each toolbar section (shown as the section icon).
     pub group_last: [Tool; ToolGroup::ALL.len()],
     pub drawings: DrawingStore,
+    /// Per-drawing alert edge state; prevents repeated notifications while price remains at a level.
+    pub drawing_alert_states: HashMap<u64, u8>,
     pub tool_settings: ToolSettings,
     /// Saved drawing books for other symbols (active symbol lives in `drawings`).
     pub drawing_books: HashMap<String, DrawingStore>,
