@@ -10,8 +10,8 @@ use crate::widgets::{
     text_field, truncate_to_width,
 };
 use egui::{
-    pos2, vec2, Align, Align2, Color32, CornerRadius, Id, Key, Layout, Order, Rect, RichText,
-    Sense, Stroke, Ui,
+    pos2, vec2, Align, Align2, Color32, CornerRadius, Frame, Id, Key, Layout, Margin, Order, Rect,
+    RichText, Sense, Stroke, Ui,
 };
 use rchart_core::{fmt_price, fmt_qty, fmt_utc_datetime, AlertCondition, IndicatorCategory};
 use rchart_data::{search_symbols, symbol_info};
