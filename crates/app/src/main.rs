@@ -202,6 +202,7 @@ fn main() -> eframe::Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_title("RustChart")
             .with_app_id("rustchart")
+            .with_decorations(false)
             .with_icon(Some(std::sync::Arc::new(app_icon)))
             .with_inner_size([1400.0, 840.0])
             .with_min_inner_size([960.0, 580.0]),
