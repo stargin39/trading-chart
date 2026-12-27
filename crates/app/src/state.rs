@@ -93,14 +93,16 @@ pub enum RightTab {
     Details,
     Alerts,
     Paper,
+    History,
     Broker,
 }
 
 impl RightTab {
-    pub const ALL: [RightTab; 4] = [
+    pub const ALL: [RightTab; 5] = [
         RightTab::Details,
         RightTab::Alerts,
         RightTab::Paper,
+        RightTab::History,
         RightTab::Broker,
     ];
     pub fn label(self) -> &'static str {
@@ -108,6 +110,7 @@ impl RightTab {
             RightTab::Details => "Details",
             RightTab::Alerts => "Alerts",
             RightTab::Paper => "Paper",
+            RightTab::History => "History",
             RightTab::Broker => "Broker",
         }
     }
