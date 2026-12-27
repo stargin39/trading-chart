@@ -6,6 +6,7 @@
 //! `/home/stapa/OpenBot/Shared/rustchart-specs/CORE_API.md`.
 
 pub mod account_mode;
+pub mod backtest;
 pub mod alerts;
 pub mod candles;
 pub mod drawings;
@@ -15,6 +16,7 @@ pub mod paper;
 pub mod time;
 
 pub use alerts::{evaluate_alerts, Alert, AlertCondition};
+pub use backtest::{run_backtest, sma_crossover_signals, BacktestConfig, BacktestError, BacktestReport, BacktestSignal, BacktestTrade, EquityPoint, SmaCrossConfig};
 pub use candles::{aggregate, heikin_ashi, merge_live_candle, Candle, Ts};
 pub use drawings::{
     fib_extension_price, fib_label, fib_price, gann_price, measure_info, position_risk_reward,

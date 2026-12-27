@@ -241,6 +241,9 @@ pub fn top_bar(ctx: &Context, app: &mut App) {
                 if ui.small_button("Workspaces").clicked() {
                     app.dialog = Dialog::Workspace;
                 }
+                if ui.small_button("Backtest").clicked() {
+                    app.dialog = Dialog::Backtest;
+                }
 
                 // ---- symbol selector (ticker + description + caret)
                 let info = symbol_info(&app.symbol);
@@ -1018,7 +1021,9 @@ pub fn status_bar(ctx: &Context, app: &mut App) {
 /// Floating replay control bar at the bottom of the main plot.
 pub fn replay_bar(ctx: &Context, app: &mut App, geom: &crate::chart_geo::Geom) {
     let th = app.th.clone();
-    let n = app.effective_candles_slice().len();
+    // Replay navigation must use the full history length, not the visible
+    // replay slice (which is intentionally truncated at the current cursor).
+    let n = app.candles.len();
     let pos = pos2(
         (geom.plot.center().x - 170.0).max(geom.plot.left() + 8.0),
         (geom.plot.bottom() - 48.0).max(geom.plot.top() + 8.0),
@@ -1039,6 +1044,7 @@ pub fn replay_bar(ctx: &Context, app: &mut App, geom: &crate::chart_geo::Geom) {
                     color: Color32::from_black_alpha(80),
                 })
                 .show(ui, |ui| {
+                    ui.vertical(|ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
                         let playing = app.replay.playing;
@@ -1105,6 +1111,20 @@ pub fn replay_bar(ctx: &Context, app: &mut App, geom: &crate::chart_geo::Geom) {
                         if btn_small(ui, "Exit", false, true, &th).clicked() {
                             app.exit_replay();
                         }
+                    });
+                    if n > 1 {
+                        let mut seek = app.replay.pos.min(n - 1);
+                        let response = ui.add_sized(
+                            vec2(300.0, 16.0),
+                            egui::Slider::new(&mut seek, 0..=n - 1).show_value(false),
+                        );
+                        if response.changed() {
+                            app.replay.playing = false;
+                            app.replay.pos = seek;
+                            app.recompute_indicators();
+                        }
+                        response.on_hover_text("Seek to any historical candle");
+                    }
                     });
                 });
         });

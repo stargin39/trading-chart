@@ -13,7 +13,7 @@ use egui::{
     pos2, vec2, Align, Align2, Color32, CornerRadius, Id, Key, Layout, Order, Rect, RichText,
     Sense, Stroke, Ui,
 };
-use rchart_core::{fmt_price, fmt_qty, AlertCondition, IndicatorCategory};
+use rchart_core::{fmt_price, fmt_qty, fmt_utc_datetime, AlertCondition, IndicatorCategory};
 use rchart_data::{search_symbols, symbol_info};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -26,6 +26,7 @@ pub enum Dialog {
     TextNote,
     Shortcuts,
     Workspace,
+    Backtest,
 }
 
 fn window_frame(th: &Theme) -> egui::Frame {
@@ -90,6 +91,198 @@ pub fn show(ctx: &egui::Context, app: &mut App) {
         Dialog::TextNote => text_note_dialog(ctx, app),
         Dialog::Shortcuts => shortcuts_dialog(ctx, app),
         Dialog::Workspace => workspace_dialog(ctx, app),
+        Dialog::Backtest => backtest_dialog(ctx, app),
+    }
+}
+
+
+fn backtest_dialog(ctx: &egui::Context, app: &mut App) {
+    let th = app.th.clone();
+    let mut close = false;
+    let mut run_clicked = false;
+    if app.candles.is_empty() {
+        app.backtest_ui.start_index = 0;
+        app.backtest_ui.end_index = 0;
+    } else {
+        let last = app.candles.len() - 1;
+        app.backtest_ui.start_index = app.backtest_ui.start_index.min(last);
+        if app.backtest_ui.end_index == 0 && last > 0 {
+            app.backtest_ui.end_index = last;
+        }
+        app.backtest_ui.end_index = app.backtest_ui.end_index.clamp(app.backtest_ui.start_index, last);
+    }
+
+    egui::Window::new("dlg_backtest")
+        .title_bar(false)
+        .order(Order::Foreground)
+        .collapsible(false)
+        .resizable(true)
+        .default_size([620.0, 680.0])
+        .anchor(Align2::CENTER_CENTER, [0.0, -10.0])
+        .frame(window_frame(&th))
+        .show(ctx, |ui| {
+            header(ui, "Historical Backtest", &th, &mut close);
+            ui.label(RichText::new(format!(
+                "{} · {} · {} loaded candles",
+                app.symbol,
+                app.timeframe.label(),
+                app.candles.len()
+            )).color(th.p.text_muted));
+            ui.add_space(8.0);
+
+            ui.label(RichText::new("STRATEGY · SMA CROSSOVER").strong().color(th.p.text_faint));
+            egui::Grid::new("backtest_strategy_grid").num_columns(4).spacing([8.0, 6.0]).show(ui, |ui| {
+                ui.label("Fast SMA");
+                ui.text_edit_singleline(&mut app.backtest_ui.fast_period);
+                ui.label("Slow SMA");
+                ui.text_edit_singleline(&mut app.backtest_ui.slow_period);
+                ui.end_row();
+                ui.label("Quantity");
+                ui.text_edit_singleline(&mut app.backtest_ui.qty);
+                ui.label("Stop loss %");
+                ui.text_edit_singleline(&mut app.backtest_ui.stop_loss_pct);
+                ui.end_row();
+                ui.label("Take profit %");
+                ui.text_edit_singleline(&mut app.backtest_ui.take_profit_pct);
+                ui.label("Initial balance");
+                ui.text_edit_singleline(&mut app.backtest_ui.initial_balance);
+                ui.end_row();
+            });
+            ui.add_space(8.0);
+            ui.label(RichText::new("EXECUTION COSTS · BASIS POINTS").strong().color(th.p.text_faint));
+            egui::Grid::new("backtest_cost_grid").num_columns(6).spacing([8.0, 6.0]).show(ui, |ui| {
+                ui.label("Spread");
+                ui.text_edit_singleline(&mut app.backtest_ui.spread_bps);
+                ui.label("Slippage");
+                ui.text_edit_singleline(&mut app.backtest_ui.slippage_bps);
+                ui.label("Commission");
+                ui.text_edit_singleline(&mut app.backtest_ui.commission_bps);
+            });
+            ui.add_space(10.0);
+            ui.label(RichText::new("HISTORICAL RANGE").strong().color(th.p.text_faint));
+            if app.candles.len() >= 2 {
+                let max = app.candles.len() - 1;
+                ui.add(egui::Slider::new(&mut app.backtest_ui.start_index, 0..=max).text("From bar"));
+                app.backtest_ui.end_index = app.backtest_ui.end_index.max(app.backtest_ui.start_index);
+                ui.add(egui::Slider::new(&mut app.backtest_ui.end_index, app.backtest_ui.start_index..=max).text("To bar"));
+                let first = &app.candles[app.backtest_ui.start_index];
+                let last = &app.candles[app.backtest_ui.end_index];
+                ui.label(RichText::new(format!("{} → {}", fmt_utc_datetime(first.ts), fmt_utc_datetime(last.ts))).color(th.p.text_muted));
+            } else {
+                ui.label(RichText::new("At least two loaded candles are required.").color(th.p.down));
+            }
+
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if btn_primary(ui, "Run backtest", th.p.accent, Color32::WHITE, 130.0, 32.0, !app.candles.is_empty()).clicked() {
+                    run_clicked = true;
+                }
+                if btn_small(ui, "Clear results", false, true, &th).clicked() {
+                    app.backtest_ui.report = None;
+                    app.backtest_ui.error = None;
+                }
+            });
+            if let Some(error) = &app.backtest_ui.error {
+                ui.colored_label(th.p.down, error);
+            }
+            if let Some(report) = &app.backtest_ui.report {
+                ui.separator();
+                ui.label(RichText::new("RESULTS").strong().color(th.p.text_faint));
+                egui::Grid::new("backtest_metrics_grid").num_columns(4).spacing([12.0, 7.0]).show(ui, |ui| {
+                    ui.label("Net P&L"); ui.label(format!("{:.2}", report.net_profit));
+                    ui.label("Return"); ui.label(format!("{:.2}%", report.return_pct)); ui.end_row();
+                    ui.label("Trades"); ui.label(report.total_trades.to_string());
+                    ui.label("Win rate"); ui.label(format!("{:.1}%", report.win_rate_pct)); ui.end_row();
+                    ui.label("Max drawdown"); ui.label(format!("{:.2} ({:.2}%)", report.max_drawdown, report.max_drawdown_pct));
+                    ui.label("Profit factor"); ui.label(report.profit_factor.map(|v| format!("{v:.2}")).unwrap_or_else(|| "—".into())); ui.end_row();
+                    ui.label("Final balance"); ui.label(format!("{:.2}", report.final_balance));
+                    ui.label("Wins / losses"); ui.label(format!("{} / {}", report.winning_trades, report.losing_trades)); ui.end_row();
+                });
+                ui.add_space(8.0);
+                ui.label(RichText::new("TRADE LOG").strong().color(th.p.text_faint));
+                egui::ScrollArea::vertical().max_height(190.0).show(ui, |ui| {
+                    egui::Grid::new("backtest_trade_log").striped(true).num_columns(6).show(ui, |ui| {
+                        for heading in ["Entry", "Exit", "Side", "Entry price", "Exit price", "Net P&L"] {
+                            ui.label(RichText::new(heading).strong());
+                        }
+                        ui.end_row();
+                        for trade in report.trades.iter().rev().take(100) {
+                            ui.label(trade.entry_ts.to_string());
+                            ui.label(trade.exit_ts.to_string());
+                            ui.label(format!("{:?}", trade.side));
+                            ui.label(format!("{:.5}", trade.entry_price));
+                            ui.label(format!("{:.5}", trade.exit_price));
+                            ui.label(format!("{:.2}", trade.net_pnl));
+                            ui.end_row();
+                        }
+                    });
+                });
+            }
+        });
+    if close {
+        app.dialog = Dialog::None;
+    }
+    if run_clicked {
+        let parse_f64 = |s: &str| s.trim().parse::<f64>().ok().filter(|v| v.is_finite());
+        let parse_usize = |s: &str| s.trim().parse::<usize>().ok();
+        let fast_text = app.backtest_ui.fast_period.clone();
+        let slow_text = app.backtest_ui.slow_period.clone();
+        let qty_text = app.backtest_ui.qty.clone();
+        let sl_text = app.backtest_ui.stop_loss_pct.clone();
+        let tp_text = app.backtest_ui.take_profit_pct.clone();
+        let balance_text = app.backtest_ui.initial_balance.clone();
+        let spread_text = app.backtest_ui.spread_bps.clone();
+        let slip_text = app.backtest_ui.slippage_bps.clone();
+        let commission_text = app.backtest_ui.commission_bps.clone();
+        let start_index = app.backtest_ui.start_index;
+        let end_index = app.backtest_ui.end_index;
+        let parsed = (
+            parse_usize(&fast_text),
+            parse_usize(&slow_text),
+            parse_f64(&qty_text),
+            parse_f64(&sl_text),
+            parse_f64(&tp_text),
+            parse_f64(&balance_text),
+            parse_f64(&spread_text),
+            parse_f64(&slip_text),
+            parse_f64(&commission_text),
+        );
+        let (Some(fast), Some(slow), Some(qty), Some(sl), Some(tp), Some(balance), Some(spread), Some(slip), Some(commission)) = parsed else {
+            app.backtest_ui.error = Some("Check all numeric inputs; values must be finite numbers.".into());
+            app.backtest_ui.report = None;
+            return;
+        };
+        if app.candles.len() < 2 || start_index >= app.candles.len() || end_index >= app.candles.len() || start_index >= end_index {
+            app.backtest_ui.error = Some("Select a valid historical range containing at least two candles.".into());
+            app.backtest_ui.report = None;
+            return;
+        }
+        let candles = &app.candles[start_index..=end_index];
+        let strategy = rchart_core::SmaCrossConfig {
+            fast_period: fast,
+            slow_period: slow,
+            qty,
+            stop_loss_pct: if sl > 0.0 { Some(sl / 100.0) } else { None },
+            take_profit_pct: if tp > 0.0 { Some(tp / 100.0) } else { None },
+        };
+        let config = rchart_core::BacktestConfig {
+            initial_balance: balance,
+            spread_bps: spread,
+            slippage_bps: slip,
+            commission_bps: commission,
+        };
+        match rchart_core::sma_crossover_signals(candles, strategy)
+            .and_then(|signals| rchart_core::run_backtest(candles, &signals, config))
+        {
+            Ok(report) => {
+                app.backtest_ui.report = Some(report);
+                app.backtest_ui.error = None;
+            }
+            Err(error) => {
+                app.backtest_ui.report = None;
+                app.backtest_ui.error = Some(format!("Backtest could not run: {:?}", error));
+            }
+        }
     }
 }
 
@@ -951,17 +1144,29 @@ fn workspace_dialog(ctx: &egui::Context, app: &mut crate::state::App) {
                 ui.separator();
             }
             let mut to_delete = None;
+            let mut to_activate = None;
             for (i, ws) in app.workspaces.iter().enumerate() {
                 ui.horizontal(|ui| {
                     let active = app.active_workspace == Some(i);
-                    if ui.selectable_label(active, &ws.name).clicked() {
-                        app.active_workspace = Some(i);
+                    if ui.selectable_label(active, &ws.name).clicked() && !active {
+                        to_activate = Some(i);
                     }
                     ui.label(ws.kind.label());
+                    if let Some(account) = ws.account_index {
+                        let account_name = app
+                            .paper_account_names
+                            .get(account)
+                            .map(String::as_str)
+                            .unwrap_or("Unlinked");
+                        ui.label(format!("· {}", account_name));
+                    }
                     if ui.small_button("Delete").clicked() {
                         to_delete = Some(i);
                     }
                 });
+            }
+            if let Some(i) = to_activate {
+                app.switch_workspace(i);
             }
             if let Some(i) = to_delete {
                 app.delete_workspace(i);

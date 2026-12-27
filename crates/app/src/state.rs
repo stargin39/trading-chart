@@ -7,7 +7,7 @@ use rchart_broker::{BrokerAdapter, CredentialStore, OandaBroker};
 use rchart_core::{
     evaluate_alerts, fmt_price, fmt_price_auto, fmt_qty, merge_live_candle, Alert, AlertCondition,
     Candle, ChartPoint, Drawing, DrawingKind, DrawingStore, Fill, IndicatorDef, OrderType,
-    PaperAccount, PendingOrder, Plot, Position, Side, Timeframe, Ts,
+    BacktestReport, PaperAccount, PendingOrder, Plot, Position, Side, Timeframe, Ts,
 };
 use rchart_data::{
     config_dir, default_watchlist, fetch_klines, fetch_tickers, load_cached_klines,
@@ -256,7 +256,7 @@ impl IndicatorInstance {
     }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PersistedIndicator {
     pub id: String,
     pub params: BTreeMap<String, f64>,
@@ -284,6 +284,8 @@ pub struct PersistedLayout {
     pub paper_accounts: Vec<PaperAccount>,
     #[serde(default)]
     pub active_paper: usize,
+    #[serde(default)]
+    pub paper_account_names: Vec<String>,
     #[serde(default)]
     pub workspaces: Vec<Workspace>,
     #[serde(default)]
@@ -330,6 +332,7 @@ impl Default for PersistedLayout {
             paper: None,
             paper_accounts: Vec::new(),
             active_paper: 0,
+            paper_account_names: Vec::new(),
             workspaces: Vec::new(),
             active_workspace: None,
             next_workspace_id: 1,
@@ -435,7 +438,51 @@ pub struct Workspace {
     pub symbol: String,
     pub timeframe: Timeframe,
     pub account_index: Option<usize>,
+    #[serde(default)]
+    pub chart_type: Option<ChartType>,
+    #[serde(default)]
+    pub indicators: Vec<PersistedIndicator>,
+    #[serde(default)]
+    pub drawings: Vec<Drawing>,
     pub created_at: i64,
+}
+
+
+#[derive(Clone, Debug)]
+pub struct BacktestUiState {
+    pub fast_period: String,
+    pub slow_period: String,
+    pub qty: String,
+    pub stop_loss_pct: String,
+    pub take_profit_pct: String,
+    pub initial_balance: String,
+    pub spread_bps: String,
+    pub slippage_bps: String,
+    pub commission_bps: String,
+    pub start_index: usize,
+    pub end_index: usize,
+    pub report: Option<BacktestReport>,
+    pub error: Option<String>,
+}
+
+impl Default for BacktestUiState {
+    fn default() -> Self {
+        Self {
+            fast_period: "9".into(),
+            slow_period: "21".into(),
+            qty: "1".into(),
+            stop_loss_pct: "1".into(),
+            take_profit_pct: "2".into(),
+            initial_balance: "10000".into(),
+            spread_bps: "0".into(),
+            slippage_bps: "0".into(),
+            commission_bps: "0".into(),
+            start_index: 0,
+            end_index: 0,
+            report: None,
+            error: None,
+        }
+    }
 }
 
 pub struct App {
@@ -549,6 +596,7 @@ pub struct App {
     pub new_workspace_open: bool,
     pub new_workspace_name: String,
     pub new_workspace_kind: WorkspaceKind,
+    pub backtest_ui: BacktestUiState,
     // broker
     pub broker_practice: bool,
     pub broker_token_input: String,
@@ -696,6 +744,7 @@ impl App {
             new_workspace_open: false,
             new_workspace_name: String::new(),
             new_workspace_kind: WorkspaceKind::Chart,
+            backtest_ui: BacktestUiState::default(),
             broker_practice: true,
             broker_token_input: String::new(),
             broker_account_id: String::new(),
@@ -827,11 +876,39 @@ impl App {
                 self.toast("Paper account data was invalid and was reset");
             }
         }
+        if !l.paper_account_names.is_empty()
+            && l.paper_account_names.len() == self.paper_accounts.len()
+        {
+            self.paper_account_names = l.paper_account_names;
+        }
         if self.paper_account_names.len() != self.paper_accounts.len() {
             self.paper_account_names = (0..self.paper_accounts.len())
-                .map(|i| format!("Account {}", i + 1))
+                .map(|i| {
+                    if i == 0 {
+                        "Default".to_string()
+                    } else {
+                        format!("Account {}", i + 1)
+                    }
+                })
                 .collect();
         }
+        self.workspaces = l.workspaces;
+        for workspace in &mut self.workspaces {
+            workspace.account_index = workspace
+                .account_index
+                .filter(|&idx| idx < self.paper_accounts.len());
+        }
+        self.active_workspace = l
+            .active_workspace
+            .filter(|&idx| idx < self.workspaces.len());
+        self.next_workspace_id = l.next_workspace_id.max(
+            self.workspaces
+                .iter()
+                .map(|w| w.id)
+                .max()
+                .unwrap_or(0)
+                .saturating_add(1),
+        );
         self.paper_balance_input = fmt_balance_input(self.paper.initial_balance);
         self.right_tab = l.right_tab;
         self.right_open = l.right_open;
@@ -852,6 +929,7 @@ impl App {
     }
 
     pub fn persist(&mut self) {
+        self.capture_active_workspace();
         // Auto-save drawings: keep every symbol's book plus the active one.
         let active_snapshot = self.drawings.snapshot();
         let mut books = self.drawing_books.clone();
@@ -900,6 +978,7 @@ impl App {
             paper: Some(self.paper.clone()),
             paper_accounts: self.paper_accounts.clone(),
             active_paper: self.active_paper,
+            paper_account_names: self.paper_account_names.clone(),
             workspaces: self.workspaces.clone(),
             active_workspace: self.active_workspace,
             next_workspace_id: self.next_workspace_id,
@@ -1999,6 +2078,7 @@ impl App {
     }
 
     pub fn create_workspace(&mut self, name: String, kind: WorkspaceKind) {
+        self.capture_active_workspace();
         let ws = Workspace {
             id: self.next_workspace_id,
             name,
@@ -2006,6 +2086,14 @@ impl App {
             symbol: self.symbol.clone(),
             timeframe: self.timeframe,
             account_index: Some(self.active_paper),
+            chart_type: Some(self.chart_type),
+            indicators: self.indicators.iter().map(|i| PersistedIndicator {
+                id: i.def.id.clone(),
+                params: i.params.clone(),
+                colors: i.colors.clone(),
+                visible: i.visible,
+            }).collect(),
+            drawings: self.drawings.snapshot(),
             created_at: now_ms(),
         };
         self.next_workspace_id += 1;
@@ -2016,20 +2104,109 @@ impl App {
         self.mark_dirty();
     }
 
+    fn capture_active_workspace_except(&mut self, excluded: usize) {
+        if let Some(active) = self.active_workspace {
+            if active < self.workspaces.len() && active != excluded {
+                let current = &mut self.workspaces[active];
+                current.symbol = self.symbol.clone();
+                current.timeframe = self.timeframe;
+                current.account_index = Some(self.active_paper);
+                current.chart_type = Some(self.chart_type);
+                current.indicators = self.indicators.iter().map(|i| PersistedIndicator {
+                    id: i.def.id.clone(),
+                    params: i.params.clone(),
+                    colors: i.colors.clone(),
+                    visible: i.visible,
+                }).collect();
+                current.drawings = self.drawings.snapshot();
+            }
+        }
+    }
+
+    fn capture_active_workspace(&mut self) {
+        if let Some(active) = self.active_workspace {
+            if let Some(current) = self.workspaces.get_mut(active) {
+                current.symbol = self.symbol.clone();
+                current.timeframe = self.timeframe;
+                current.account_index = Some(self.active_paper);
+                current.chart_type = Some(self.chart_type);
+                current.indicators = self.indicators.iter().map(|i| PersistedIndicator {
+                    id: i.def.id.clone(),
+                    params: i.params.clone(),
+                    colors: i.colors.clone(),
+                    visible: i.visible,
+                }).collect();
+                current.drawings = self.drawings.snapshot();
+            }
+        }
+    }
+
+    /// Activate a workspace, restoring its chart context and linked Paper account.
+    /// The outgoing workspace captures the current chart/account before switching.
+    pub fn switch_workspace(&mut self, idx: usize) {
+        if idx >= self.workspaces.len() {
+            return;
+        }
+        self.capture_active_workspace_except(idx);
+
+        let target = self.workspaces[idx].clone();
+        self.active_workspace = Some(idx);
+
+        if let Some(account) = target.account_index {
+            if account < self.paper_accounts.len() && account != self.active_paper {
+                self.switch_paper_account(account);
+            }
+        }
+        if !target.symbol.is_empty()
+            && (target.symbol != self.symbol || target.timeframe != self.timeframe)
+        {
+            self.apply_symbol(target.symbol.clone(), target.timeframe);
+        }
+        if let Some(chart_type) = target.chart_type {
+            self.chart_type = chart_type;
+        }
+        self.indicators = target.indicators.iter().filter_map(|pi| {
+            let mut inst = IndicatorInstance::new(&pi.id)?;
+            for (key, value) in &pi.params {
+                inst.params.insert(key.clone(), *value);
+            }
+            if !pi.colors.is_empty() {
+                inst.colors = pi.colors.clone();
+            }
+            inst.visible = pi.visible;
+            inst.recompute(&self.candles);
+            Some(inst)
+        }).collect();
+        self.drawings.restore(target.drawings);
+        self.drawings.next_id = self.drawings.drawings.iter()
+            .map(|drawing| drawing.id)
+            .max()
+            .map(|max_id| max_id.saturating_add(1))
+            .unwrap_or(1);
+        self.undo.clear();
+        self.redo.clear();
+        self.selected = None;
+        self.mark_dirty();
+    }
+
     pub fn delete_workspace(&mut self, idx: usize) {
         if idx >= self.workspaces.len() {
             return;
         }
+        let removed_active = self.active_workspace == Some(idx);
         self.workspaces.remove(idx);
-        self.active_workspace = if self.workspaces.is_empty() {
-            None
-        } else {
-            Some(
-                self.active_workspace
-                    .unwrap_or(0)
-                    .min(self.workspaces.len() - 1),
-            )
+        self.active_workspace = match self.active_workspace {
+            None => None,
+            Some(_) if self.workspaces.is_empty() => None,
+            Some(active) if active == idx => Some(idx.min(self.workspaces.len() - 1)),
+            Some(active) if active > idx => Some(active - 1),
+            Some(active) => Some(active),
         };
+        if removed_active {
+            if let Some(next_active) = self.active_workspace {
+                self.switch_workspace(next_active);
+            }
+        }
         self.mark_dirty();
     }
 
@@ -2039,8 +2216,17 @@ impl App {
         }
         self.paper_accounts.remove(idx);
         self.paper_account_names.remove(idx);
-        if self.active_paper >= self.paper_accounts.len() {
-            self.active_paper = self.paper_accounts.len() - 1;
+        for workspace in &mut self.workspaces {
+            workspace.account_index = match workspace.account_index {
+                Some(account) if account == idx => None,
+                Some(account) if account > idx => Some(account - 1),
+                other => other,
+            };
+        }
+        if self.active_paper > idx {
+            self.active_paper -= 1;
+        } else if self.active_paper == idx {
+            self.active_paper = idx.min(self.paper_accounts.len() - 1);
         }
         self.paper = self.paper_accounts[self.active_paper].clone();
         self.paper_balance_input = fmt_balance_input(self.paper.initial_balance);
