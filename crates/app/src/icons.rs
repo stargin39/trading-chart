@@ -269,20 +269,32 @@ pub fn paint_icon(painter: &Painter, icon: Icon, rect: Rect, color: Color32, bg:
             dot(p(0.90, 0.50), r * 0.05);
         }
         Icon::Long => {
-            // Long position: entry line with UP arrow and TP marker above
+            // Long position: profit zone above entry, risk zone below.
+            let profit = Color32::from_rgb(38, 166, 112);
+            let risk = Color32::from_rgb(224, 86, 86);
+            let reward = Rect::from_min_max(p(0.22, 0.12), p(0.78, 0.46));
+            let loss = Rect::from_min_max(p(0.22, 0.54), p(0.78, 0.88));
+            painter.rect_filled(reward, CornerRadius::same(2), alpha(profit, 0.20));
+            painter.rect_stroke(reward, CornerRadius::same(2), Stroke::new(sw, profit), egui::StrokeKind::Middle);
+            painter.rect_filled(loss, CornerRadius::same(2), alpha(risk, 0.16));
+            painter.rect_stroke(loss, CornerRadius::same(2), Stroke::new(sw, risk), egui::StrokeKind::Middle);
             line(p(0.12, 0.50), p(0.88, 0.50));
-            line(p(0.50, 0.20), p(0.50, 0.80));
-            filled_head(p(0.50, 0.16), p(0.50, 0.34), r * 0.16);
-            dot(p(0.28, 0.50), r * 0.05);
-            dot(p(0.72, 0.50), r * 0.05);
+            line(p(0.50, 0.08), p(0.50, 0.92));
+            handle(p(0.50, 0.50), r * 0.075);
         }
         Icon::Short => {
-            // Short position: entry line with DOWN arrow and TP marker below
+            // Short position: risk zone above entry, profit zone below.
+            let profit = Color32::from_rgb(38, 166, 112);
+            let risk = Color32::from_rgb(224, 86, 86);
+            let loss = Rect::from_min_max(p(0.22, 0.12), p(0.78, 0.46));
+            let reward = Rect::from_min_max(p(0.22, 0.54), p(0.78, 0.88));
+            painter.rect_filled(loss, CornerRadius::same(2), alpha(risk, 0.16));
+            painter.rect_stroke(loss, CornerRadius::same(2), Stroke::new(sw, risk), egui::StrokeKind::Middle);
+            painter.rect_filled(reward, CornerRadius::same(2), alpha(profit, 0.20));
+            painter.rect_stroke(reward, CornerRadius::same(2), Stroke::new(sw, profit), egui::StrokeKind::Middle);
             line(p(0.12, 0.50), p(0.88, 0.50));
-            line(p(0.50, 0.20), p(0.50, 0.80));
-            filled_head(p(0.50, 0.84), p(0.50, 0.66), r * 0.16);
-            dot(p(0.28, 0.50), r * 0.05);
-            dot(p(0.72, 0.50), r * 0.05);
+            line(p(0.50, 0.08), p(0.50, 0.92));
+            handle(p(0.50, 0.50), r * 0.075);
         }
         Icon::Arrow => {
             let a = p(0.14, 0.86);
@@ -609,30 +621,23 @@ pub fn paint_icon(painter: &Painter, icon: Icon, rect: Rect, color: Color32, bg:
             painter.circle_filled(c, r * 0.05, color);
         }
         Icon::Calculator => {
-            // Calculator: body with display screen and grid of buttons
-            let body = Rect::from_min_max(p(0.18, 0.10), p(0.82, 0.90));
-            painter.rect_stroke(
-                body,
-                CornerRadius::same(2),
-                stroke,
-                egui::StrokeKind::Middle,
-            );
-            let display = Rect::from_min_max(p(0.24, 0.18), p(0.76, 0.30));
-            painter.rect_filled(display, CornerRadius::same(1), alpha(color, 0.20));
-            painter.rect_stroke(
-                display,
-                CornerRadius::same(1),
-                thin,
-                egui::StrokeKind::Middle,
-            );
-            // buttons grid
-            for row in 0..4 {
+            // Compact calculator glyph with a clear display and tactile keypad.
+            let body = Rect::from_min_max(p(0.16, 0.08), p(0.84, 0.92));
+            painter.rect_stroke(body, CornerRadius::same(3), stroke, egui::StrokeKind::Middle);
+            let display = Rect::from_min_max(p(0.25, 0.17), p(0.75, 0.34));
+            painter.rect_filled(display, CornerRadius::same(2), alpha(color, 0.16));
+            painter.rect_stroke(display, CornerRadius::same(2), thin, egui::StrokeKind::Middle);
+            line(p(0.61, 0.27), p(0.70, 0.27));
+            for row in 0..3 {
                 for col in 0..3 {
-                    let bx = 0.26 + col as f32 * 0.16;
-                    let by = 0.40 + row as f32 * 0.11;
-                    painter.circle_filled(p(bx, by), r * 0.025, color);
+                    let x = 0.29 + col as f32 * 0.21;
+                    let y = 0.48 + row as f32 * 0.13;
+                    let key = Rect::from_min_max(p(x - 0.055, y - 0.035), p(x + 0.055, y + 0.035));
+                    painter.rect_filled(key, CornerRadius::same(1), alpha(color, 0.72));
                 }
             }
+            let equals = Rect::from_min_max(p(0.65, 0.80), p(0.75, 0.86));
+            painter.rect_filled(equals, CornerRadius::same(1), color);
         }
         Icon::Save => {
             let body = Rect::from_min_max(p(0.16, 0.16), p(0.84, 0.84));
