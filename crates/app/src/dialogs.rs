@@ -130,13 +130,31 @@ fn backtest_dialog(ctx: &egui::Context, app: &mut App) {
             )).color(th.p.text_muted));
             ui.add_space(8.0);
 
-            ui.label(RichText::new("STRATEGY · SMA CROSSOVER").strong().color(th.p.text_faint));
+            ui.label(RichText::new("STRATEGY LAB").strong().color(th.p.text_faint));
+            egui::ComboBox::from_id_source("backtest_strategy_mode")
+                .selected_text(format!("{} strategy", app.backtest_ui.strategy_mode))
+                .show_ui(ui, |ui| {
+                    for mode in ["SMA", "EMA", "RSI"] {
+                        ui.selectable_value(&mut app.backtest_ui.strategy_mode, mode.to_string(), format!("{mode} strategy"));
+                    }
+                });
             egui::Grid::new("backtest_strategy_grid").num_columns(4).spacing([8.0, 6.0]).show(ui, |ui| {
-                ui.label("Fast SMA");
-                ui.text_edit_singleline(&mut app.backtest_ui.fast_period);
-                ui.label("Slow SMA");
-                ui.text_edit_singleline(&mut app.backtest_ui.slow_period);
-                ui.end_row();
+                if app.backtest_ui.strategy_mode == "RSI" {
+                    ui.label("RSI period");
+                    ui.text_edit_singleline(&mut app.backtest_ui.rsi_period);
+                    ui.label("Oversold");
+                    ui.text_edit_singleline(&mut app.backtest_ui.rsi_oversold);
+                    ui.end_row();
+                    ui.label("Overbought");
+                    ui.text_edit_singleline(&mut app.backtest_ui.rsi_overbought);
+                    ui.end_row();
+                } else {
+                    ui.label(if app.backtest_ui.strategy_mode == "EMA" { "Fast EMA" } else { "Fast SMA" });
+                    ui.text_edit_singleline(&mut app.backtest_ui.fast_period);
+                    ui.label(if app.backtest_ui.strategy_mode == "EMA" { "Slow EMA" } else { "Slow SMA" });
+                    ui.text_edit_singleline(&mut app.backtest_ui.slow_period);
+                    ui.end_row();
+                }
                 ui.label("Quantity");
                 ui.text_edit_singleline(&mut app.backtest_ui.qty);
                 ui.label("Stop loss %");
