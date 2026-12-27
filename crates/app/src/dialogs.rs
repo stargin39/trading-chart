@@ -29,6 +29,7 @@ pub enum Dialog {
     Backtest,
     StrategyLab,
     RiskCalculator,
+    Alerts,
 }
 
 fn window_frame(th: &Theme) -> egui::Frame {
@@ -100,6 +101,7 @@ pub fn show(ctx: &egui::Context, app: &mut App) {
             std::mem::swap(&mut app.backtest_ui, &mut app.strategy_lab_ui);
         },
         Dialog::RiskCalculator => crate::sidebar::risk_calculator_window(ctx, app),
+        Dialog::Alerts => crate::sidebar::alerts_window(ctx, app),
     }
 }
 
