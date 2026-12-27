@@ -2129,6 +2129,7 @@ impl App {
         if idx >= self.workspaces.len() {
             return;
         }
+        let removed_active = self.active_workspace == Some(idx);
         self.workspaces.remove(idx);
         self.active_workspace = match self.active_workspace {
             None => None,
@@ -2137,6 +2138,11 @@ impl App {
             Some(active) if active > idx => Some(active - 1),
             Some(active) => Some(active),
         };
+        if removed_active {
+            if let Some(next_active) = self.active_workspace {
+                self.switch_workspace(next_active);
+            }
+        }
         self.mark_dirty();
     }
 
