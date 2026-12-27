@@ -10,7 +10,7 @@ use rchart_core::{
     BacktestReport, PaperAccount, PendingOrder, Plot, Position, Side, Timeframe, Ts,
 };
 use rchart_data::{
-    config_dir, default_watchlist, fetch_klines, fetch_tickers, load_cached_klines,
+    config_dir, default_watchlist, fetch_klines, fetch_klines_range, fetch_tickers, load_cached_klines,
     save_cached_klines, spawn_stream, symbol_info, validate_contract_qty, ContractSpec,
     StreamEvent, StreamHandle, Ticker,
 };
@@ -43,6 +43,18 @@ pub fn now_ms() -> Ts {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
+}
+
+fn parse_utc_date_ms(input: &str) -> Option<i64> {
+    let mut parts = input.trim().split('-');
+    let year = parts.next()?.parse::<i32>().ok()?;
+    let month = parts.next()?.parse::<u32>().ok()?;
+    let day = parts.next()?.parse::<u32>().ok()?;
+    if parts.next().is_some() || !(1970..=9999).contains(&year) || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let ts = rchart_core::ymd_to_ts(year, month, day);
+    (rchart_core::ts_to_ymd(ts) == (year, month, day)).then_some(ts)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -217,6 +229,12 @@ pub enum FetchMsg {
     },
     Spark {
         symbol: String,
+        result: Result<Vec<Candle>, String>,
+    },
+    BacktestRange {
+        request_id: u64,
+        symbol: String,
+        tf: Timeframe,
         result: Result<Vec<Candle>, String>,
     },
 }
@@ -465,6 +483,14 @@ pub struct BacktestUiState {
     pub commission_bps: String,
     pub start_index: usize,
     pub end_index: usize,
+    pub range_start_date: String,
+    pub range_end_date: String,
+    pub range_candles: Vec<Candle>,
+    pub range_symbol: String,
+    pub range_timeframe: Timeframe,
+    pub range_loading: bool,
+    pub range_error: Option<String>,
+    pub range_request_id: u64,
     pub report: Option<BacktestReport>,
     pub error: Option<String>,
 }
@@ -487,6 +513,14 @@ impl Default for BacktestUiState {
             commission_bps: "0".into(),
             start_index: 0,
             end_index: 0,
+            range_start_date: "2024-01-01".into(),
+            range_end_date: "2024-12-31".into(),
+            range_candles: Vec::new(),
+            range_symbol: String::new(),
+            range_timeframe: Timeframe::H1,
+            range_loading: false,
+            range_error: None,
+            range_request_id: 0,
             report: None,
             error: None,
         }
@@ -1166,6 +1200,38 @@ impl App {
         self.stream_status = "connecting".to_string();
     }
 
+    pub fn fetch_backtest_range(&mut self) {
+        let Some(start_ms) = parse_utc_date_ms(&self.backtest_ui.range_start_date) else {
+            self.backtest_ui.range_error = Some("Start date must use YYYY-MM-DD and be a valid calendar date.".into());
+            return;
+        };
+        let Some(end_day_ms) = parse_utc_date_ms(&self.backtest_ui.range_end_date) else {
+            self.backtest_ui.range_error = Some("End date must use YYYY-MM-DD and be a valid calendar date.".into());
+            return;
+        };
+        let end_ms = end_day_ms.saturating_add(86_400_000 - 1);
+        if end_ms <= start_ms {
+            self.backtest_ui.range_error = Some("End date must be on or after the start date.".into());
+            return;
+        }
+        self.backtest_ui.range_request_id = self.backtest_ui.range_request_id.wrapping_add(1);
+        let request_id = self.backtest_ui.range_request_id;
+        let symbol = self.symbol.clone();
+        let tf = self.timeframe;
+        let tx = self.data_tx.clone();
+        self.backtest_ui.range_loading = true;
+        self.backtest_ui.range_error = None;
+        self.backtest_ui.range_candles.clear();
+        self.backtest_ui.range_symbol.clear();
+        self.backtest_ui.report = None;
+        let _ = std::thread::Builder::new()
+            .name("rchart-backtest-range".into())
+            .spawn(move || {
+                let result = fetch_klines_range(&symbol, tf, start_ms, end_ms, 100_000);
+                let _ = tx.send(FetchMsg::BacktestRange { request_id, symbol, tf, result });
+            });
+    }
+
     pub fn refetch_tickers(&mut self) {
         let syms = self.watchlist.clone();
         if syms.is_empty() {
@@ -1253,6 +1319,30 @@ impl App {
                                 self.load_error =
                                     Some(format!("Offline — showing cached data ({e})"));
                             }
+                        }
+                    }
+                }
+                FetchMsg::BacktestRange { request_id, symbol, tf, result } => {
+                    if request_id != self.backtest_ui.range_request_id {
+                        continue;
+                    }
+                    self.backtest_ui.range_loading = false;
+                    match result {
+                        Ok(candles) if candles.len() >= 2 => {
+                            self.backtest_ui.range_candles = candles;
+                            self.backtest_ui.range_symbol = symbol;
+                            self.backtest_ui.range_timeframe = tf;
+                            self.backtest_ui.start_index = 0;
+                            self.backtest_ui.end_index = self.backtest_ui.range_candles.len() - 1;
+                            self.backtest_ui.range_error = None;
+                            self.backtest_ui.report = None;
+                        }
+                        Ok(_) => {
+                            self.backtest_ui.range_candles.clear();
+                            self.backtest_ui.range_error = Some("The selected range returned fewer than two candles.".into());
+                        }
+                        Err(error) => {
+                            self.backtest_ui.range_error = Some(error);
                         }
                     }
                 }
