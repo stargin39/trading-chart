@@ -551,7 +551,7 @@ pub fn top_bar(ctx: &Context, app: &mut App) {
                         app.right_open = !app.right_open;
                         app.mark_dirty();
                     }
-                    if flat_icon_btn(ui, &th, Icon::Target, "Risk & capital calculator", app.dialog == Dialog::RiskCalculator, true, 32.0).clicked() {
+                    if flat_icon_btn(ui, &th, Icon::Calculator, "Risk & capital calculator", app.dialog == Dialog::RiskCalculator, true, 32.0).clicked() {
                         app.dialog = if app.dialog == Dialog::RiskCalculator { Dialog::None } else { Dialog::RiskCalculator };
                     }
                     if flat_icon_btn(
