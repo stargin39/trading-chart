@@ -477,7 +477,8 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
                 kv(ui, "Position quantity", &fmt_qty_input(qty), th);
                 kv(ui, "Estimated notional", &format!("{} USD", fmt_price(notional, 2)), th);
                 kv(ui, "Take-profit price", &fmt_price_auto(target), th);
-                if btn_w(ui, "Apply size, entry & SL/TP to order", ui.available_width(), false, true, th).clicked() {
+                let apply_width = ui.available_width();
+                if btn_w(ui, "Apply size, entry & SL/TP to order", apply_width, false, true, th).clicked() {
                     let entry = calc_entry.unwrap_or_default();
                     let stop = calc_stop.unwrap_or_default();
                     app.paper_qty = fmt_qty_input(qty);
