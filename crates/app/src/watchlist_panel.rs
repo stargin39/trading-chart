@@ -26,17 +26,6 @@ fn empty_note(ui: &mut egui::Ui, th: &Theme, text: &str) {
     ui.add_space(12.0);
 }
 
-fn fmt_change(v: f64, dec: usize) -> String {
-    let d = dec.min(6);
-    if v > 0.0 {
-        format!("+{}", fmt_price(v, d))
-    } else if v < 0.0 {
-        format!("-{}", fmt_price(-v, d))
-    } else {
-        fmt_price(0.0, d)
-    }
-}
-
 pub fn watchlist(ctx: &Context, app: &mut App) {
     let th = app.th.clone();
     let frame = Frame::new().fill(th.p.panel).inner_margin(Margin::same(0));
@@ -180,7 +169,6 @@ pub fn watchlist(ctx: &Context, app: &mut App) {
                             let info = symbol_info(sym);
                             let t = app.tickers.get(sym);
                             let last = t.map(|t| t.last).filter(|v| *v > 0.0);
-                            let change = t.map(|t| t.change_pct);
                             let (rect, resp) =
                                 ui.allocate_exact_size(vec2(w, 40.0), Sense::click());
                             let active = *sym == app.symbol;
