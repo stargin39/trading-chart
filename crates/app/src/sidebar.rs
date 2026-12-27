@@ -168,41 +168,6 @@ fn details_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
 
     ui.add_space(6.0);
 
-    // ---- risk settings
-    Frame::new()
-        .fill(th.p.panel_alt)
-        .stroke(Stroke::new(1.0, th.p.border))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::symmetric(10, 8))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            label(ui, "RISK SETTINGS", 10.0, true, th.p.text_faint);
-            ui.add_space(3.0);
-            ui.horizontal(|ui| {
-                label(ui, "Stale quote (ms)", 10.0, false, th.p.text_muted);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    text_field(ui, &mut app.stale_threshold_input, "60000", 90.0, th);
-                });
-            });
-            ui.horizontal(|ui| {
-                label(ui, "Max risk/trade", 10.0, false, th.p.text_muted);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    text_field(ui, &mut app.max_risk_input, "0.02", 90.0, th);
-                });
-            });
-            ui.horizontal(|ui| {
-                label(ui, "Daily loss limit", 10.0, false, th.p.text_muted);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    text_field(ui, &mut app.daily_loss_input, "0.05", 90.0, th);
-                });
-            });
-            ui.horizontal(|ui| {
-                label(ui, "Margin call %", 10.0, false, th.p.text_muted);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    text_field(ui, &mut app.margin_call_input, "100", 90.0, th);
-                });
-            });
-        });
     ui.add_space(6.0);
     match last {
         Some(p) => label(ui, &fmt_price(p, dec), 26.0, true, th.p.text),
@@ -671,6 +636,44 @@ fn paper_history_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
     }
 }
 
+fn risk_settings_panel(ui: &mut Ui, app: &mut App, th: &Theme) {
+    Frame::new()
+        .fill(th.p.panel_alt)
+        .stroke(Stroke::new(1.0, th.p.border))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::symmetric(10, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            label(ui, "ACCOUNT RISK CONTROLS", 10.0, true, th.p.text_faint);
+            ui.add_space(3.0);
+            ui.horizontal(|ui| {
+                label(ui, "Stale quote (ms)", 10.0, false, th.p.text_muted);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    text_field(ui, &mut app.stale_threshold_input, "60000", 90.0, th);
+                });
+            });
+            ui.horizontal(|ui| {
+                label(ui, "Max risk / trade", 10.0, false, th.p.text_muted);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    text_field(ui, &mut app.max_risk_input, "0.02", 90.0, th);
+                });
+            });
+            ui.horizontal(|ui| {
+                label(ui, "Daily loss limit", 10.0, false, th.p.text_muted);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    text_field(ui, &mut app.daily_loss_input, "0.05", 90.0, th);
+                });
+            });
+            ui.horizontal(|ui| {
+                label(ui, "Margin call %", 10.0, false, th.p.text_muted);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    text_field(ui, &mut app.margin_call_input, "100", 90.0, th);
+                });
+            });
+            label(ui, "Risk and daily-loss values use fractions: 0.02 = 2%, 0.05 = 5%.", 9.5, false, th.p.text_faint);
+        });
+}
+
 fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
     let w = ui.available_width();
     let prices = app.paper_prices();
@@ -712,6 +715,8 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
         }
     });
     ui.add_space(6.0);
+    risk_settings_panel(ui, app, th);
+    ui.add_space(8.0);
     let pnl_col = |v: f64| {
         if v > 0.0 {
             th.p.up
