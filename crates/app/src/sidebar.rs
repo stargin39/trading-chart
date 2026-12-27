@@ -21,29 +21,16 @@ use rchart_data::{symbol_info, validate_contract_qty};
 pub fn right_sidebar(ctx: &Context, app: &mut App) {
     if !app.right_open { return; }
     let th = app.th.clone();
-    egui::Window::new("Trade")
-        .id(egui::Id::new("rchart_trade_window"))
-        .title_bar(false)
-        .collapsible(false)
+    egui::SidePanel::right("rchart_trade_panel")
+        .default_width(318.0)
+        .min_width(270.0)
+        .max_width(410.0)
         .resizable(true)
-        .default_size([350.0, 650.0])
-        .default_pos([ctx.screen_rect().right() - 365.0, 112.0])
-        .order(Order::Foreground)
         .frame(Frame::new().fill(th.p.panel).stroke(Stroke::new(1.0, th.p.border)).inner_margin(Margin::same(0)))
         .show(ctx, |ui| {
             let w = ui.available_width();
-            ui.horizontal(|ui| {
-                ui.add_space(12.0);
-                label(ui, "Trading panel", 14.0, true, th.p.text);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if icon_btn(ui, Icon::Close, "Close trading panel", false, true, &th, 27.0).clicked() {
-                        app.right_open = false;
-                    }
-                });
-            });
-            ui.add_space(3.0);
             let (rect, _) = ui.allocate_exact_size(vec2(w, 38.0), Sense::hover());
-            let tabs = [RightTab::Details, RightTab::Alerts, RightTab::Paper, RightTab::History, RightTab::Broker];
+            let tabs = [RightTab::Details, RightTab::Paper, RightTab::History, RightTab::Broker];
             let tw = rect.width() / tabs.len() as f32;
             for (i, tab) in tabs.iter().enumerate() {
                 let tr = egui::Rect::from_min_size(pos2(rect.left() + i as f32 * tw, rect.top()), vec2(tw, rect.height()));
@@ -60,7 +47,6 @@ pub fn right_sidebar(ctx: &Context, app: &mut App) {
             Frame::new().inner_margin(Margin::symmetric(12, 10)).show(ui, |ui| {
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match app.right_tab {
                     RightTab::Details => details_tab(ui, app, &th),
-                    RightTab::Alerts => alerts_tab(ui, app, &th),
                     RightTab::Paper => paper_tab(ui, app, &th),
                     RightTab::History => history_tab(ui, app, &th),
                     RightTab::Broker => broker_tab(ui, app, &th),
@@ -1792,6 +1778,31 @@ pub fn drawing_toolbar(
     if delete {
         app.delete_selected();
     }
+}
+
+
+pub fn alerts_window(ctx: &Context, app: &mut App) {
+    let th = app.th.clone();
+    let mut close = false;
+    egui::Window::new("Alerts")
+        .id(Id::new("rchart_alerts_window"))
+        .collapsible(false)
+        .resizable(true)
+        .default_size([390.0, 520.0])
+        .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+        .order(Order::Foreground)
+        .frame(Frame::new().fill(th.p.panel_alt).stroke(Stroke::new(1.0, th.p.border)).inner_margin(Margin::same(12)))
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                label(ui, "Alerts", 15.0, true, th.p.text);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if icon_btn(ui, Icon::Close, "Close alerts", false, true, &th, 26.0).clicked() { close = true; }
+                });
+            });
+            hsep(ui, &th);
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| alerts_tab(ui, app, &th));
+        });
+    if close { app.dialog = Dialog::None; }
 }
 
 pub fn risk_calculator_window(ctx: &Context, app: &mut App) {
