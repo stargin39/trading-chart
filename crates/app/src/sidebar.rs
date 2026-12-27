@@ -520,7 +520,9 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
     let unreal = app.paper.unrealized_all(&prices);
     let equity = app.paper.equity(&prices);
     let realized = app.paper.realized_pnl();
-    let margin_used = app.paper.margin_used();
+    let margin_used = app.paper.margin_used_at(&prices);
+    let free_margin = app.paper.free_margin(&prices);
+    let margin_level = app.paper.margin_level(&prices);
     let available = app.paper_available();
     let initial = app.paper.initial_balance;
     let contract = PaperContract::new(&app.symbol);
@@ -612,6 +614,20 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
                 ui,
                 "Buying power",
                 &format!("{} USD", fmt_price(available, 2)),
+                th,
+            );
+            kv(
+                ui,
+                "Free margin",
+                &format!("{} USD", fmt_price(free_margin, 2)),
+                th,
+            );
+            kv(
+                ui,
+                "Margin level",
+                &margin_level
+                    .map(|v| format!("{:.1}%", v))
+                    .unwrap_or_else(|| "—".into()),
                 th,
             );
         });
@@ -1151,22 +1167,50 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
                         }
                     });
                 });
-                if pos.stop_loss.is_some() || pos.take_profit.is_some() {
-                    label(
-                        ui,
-                        &format!(
-                            "SL {}   TP {}",
-                            pos.stop_loss
-                                .map(fmt_price_auto)
-                                .unwrap_or_else(|| "—".into()),
-                            pos.take_profit
-                                .map(fmt_price_auto)
-                                .unwrap_or_else(|| "—".into())
-                        ),
-                        10.0,
-                        false,
-                        th.p.text_muted,
-                    );
+                if app.paper_editing == Some(pos.id) {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        text_field(ui, &mut app.paper_edit_sl, "SL", 70.0, th);
+                        text_field(ui, &mut app.paper_edit_tp, "TP", 70.0, th);
+                        if btn_small(ui, "Apply", false, true, th).clicked() {
+                            let sl = crate::state::optional_num(&app.paper_edit_sl);
+                            let tp = crate::state::optional_num(&app.paper_edit_tp);
+                            app.amend_paper_position(pos.id, sl, tp);
+                            app.paper_editing = None;
+                        }
+                        if btn_small(ui, "Cancel", false, true, th).clicked() {
+                            app.paper_editing = None;
+                        }
+                    });
+                } else {
+                    ui.horizontal(|ui| {
+                        if pos.stop_loss.is_some() || pos.take_profit.is_some() {
+                            label(
+                                ui,
+                                &format!(
+                                    "SL {}   TP {}",
+                                    pos.stop_loss
+                                        .map(fmt_price_auto)
+                                        .unwrap_or_else(|| "—".into()),
+                                    pos.take_profit
+                                        .map(fmt_price_auto)
+                                        .unwrap_or_else(|| "—".into())
+                                ),
+                                10.0,
+                                false,
+                                th.p.text_muted,
+                            );
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if btn_small(ui, "Edit", false, true, th).clicked() {
+                                app.paper_editing = Some(pos.id);
+                                app.paper_edit_sl =
+                                    pos.stop_loss.map(fmt_price_auto).unwrap_or_default();
+                                app.paper_edit_tp =
+                                    pos.take_profit.map(fmt_price_auto).unwrap_or_default();
+                            }
+                        });
+                    });
                 }
             });
         ui.add_space(5.0);

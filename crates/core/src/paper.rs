@@ -80,10 +80,18 @@ pub struct Fill {
     pub ts: Ts,
     pub pnl: f64,
     pub kind: String,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+fn default_paper_version() -> u32 {
+    1
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct PaperAccount {
+    #[serde(default = "default_paper_version")]
+    pub version: u32,
     pub initial_balance: f64,
     pub balance: f64,
     pub positions: Vec<Position>,
@@ -94,6 +102,7 @@ pub struct PaperAccount {
 impl PaperAccount {
     pub fn new(initial_balance: f64) -> Self {
         PaperAccount {
+            version: 1,
             initial_balance,
             balance: initial_balance,
             positions: Vec::new(),
@@ -155,6 +164,7 @@ impl PaperAccount {
             ts,
             pnl: 0.0,
             kind: "open".to_string(),
+            note: None,
         });
         Some(pos_id)
     }
@@ -197,6 +207,64 @@ impl PaperAccount {
         Some(id)
     }
 
+    /// Place a market order only if the notional does not exceed `equity` by
+    /// more than a factor of `max_leverage` (1.0 means no leverage).
+    pub fn place_market_checked(
+        &mut self,
+        symbol: &str,
+        side: Side,
+        qty: f64,
+        price: f64,
+        ts: Ts,
+        stop_loss: Option<f64>,
+        take_profit: Option<f64>,
+        equity: f64,
+        max_leverage: f64,
+    ) -> Option<u64> {
+        if !equity.is_finite() || equity <= 0.0 {
+            return None;
+        }
+        let notional = (qty * price).abs();
+        let limit = equity * max_leverage.max(0.0);
+        if notional > limit + 1e-9 {
+            return None;
+        }
+        self.place_market(symbol, side, qty, price, ts, stop_loss, take_profit)
+    }
+
+    /// Place a pending order only if the notional does not exceed `equity`.
+    pub fn place_pending_checked(
+        &mut self,
+        symbol: &str,
+        side: Side,
+        order_type: OrderType,
+        qty: f64,
+        price: f64,
+        ts: Ts,
+        stop_loss: Option<f64>,
+        take_profit: Option<f64>,
+        equity: f64,
+        max_leverage: f64,
+    ) -> Option<u64> {
+        if !equity.is_finite() || equity <= 0.0 {
+            return None;
+        }
+        let notional = (qty * price).abs();
+        let limit = equity * max_leverage.max(0.0);
+        if notional > limit + 1e-9 {
+            return None;
+        }
+        self.place_pending(
+            symbol,
+            side,
+            order_type,
+            qty,
+            price,
+            ts,
+            stop_loss,
+            take_profit,
+        )
+    }
     pub fn cancel_order(&mut self, id: u64) -> bool {
         if let Some(pos) = self.orders.iter().position(|o| o.id == id) {
             self.orders.remove(pos);
@@ -204,6 +272,59 @@ impl PaperAccount {
         } else {
             false
         }
+    }
+
+    /// Amend the stop loss / take profit of an open position. Returns false
+    /// if the position does not exist or the new levels are invalid for the
+    /// position's side. The previous and new levels are recorded in history.
+    pub fn amend_position(
+        &mut self,
+        id: u64,
+        stop_loss: Option<f64>,
+        take_profit: Option<f64>,
+        ts: Ts,
+    ) -> bool {
+        let Some(idx) = self.positions.iter().position(|p| p.id == id) else {
+            return false;
+        };
+        let entry = self.positions[idx].entry;
+        let side = self.positions[idx].side;
+        let symbol = self.positions[idx].symbol.clone();
+        let qty = self.positions[idx].qty;
+        let old_sl = self.positions[idx].stop_loss;
+        let old_tp = self.positions[idx].take_profit;
+        if !valid_sl_tp(side, entry, stop_loss, take_profit) {
+            return false;
+        }
+        self.positions[idx].stop_loss = stop_loss;
+        self.positions[idx].take_profit = take_profit;
+        let note = format!(
+            "SL {} -> {}; TP {} -> {}",
+            old_sl
+                .map(crate::fmt::fmt_price_auto)
+                .unwrap_or_else(|| "—".into()),
+            stop_loss
+                .map(crate::fmt::fmt_price_auto)
+                .unwrap_or_else(|| "—".into()),
+            old_tp
+                .map(crate::fmt::fmt_price_auto)
+                .unwrap_or_else(|| "—".into()),
+            take_profit
+                .map(crate::fmt::fmt_price_auto)
+                .unwrap_or_else(|| "—".into()),
+        );
+        self.history.push(Fill {
+            id: self.next_id(),
+            symbol,
+            side,
+            qty,
+            price: entry,
+            ts,
+            pnl: 0.0,
+            kind: "amend".to_string(),
+            note: Some(note),
+        });
+        true
     }
 
     /// Process a price update / candle range for `symbol`:
@@ -266,6 +387,7 @@ impl PaperAccount {
                 ts,
                 pnl: 0.0,
                 kind: "order".to_string(),
+                note: None,
             });
         }
 
@@ -314,6 +436,7 @@ impl PaperAccount {
                     ts,
                     pnl,
                     kind: kind.to_string(),
+                    note: None,
                 });
             } else {
                 i += 1;
@@ -348,6 +471,7 @@ impl PaperAccount {
             ts,
             pnl,
             kind: "close".to_string(),
+            note: None,
         });
         true
     }
@@ -422,6 +546,7 @@ impl PaperAccount {
             ts,
             pnl: delta,
             kind: "balance".to_string(),
+            note: None,
         });
         true
     }
@@ -446,6 +571,7 @@ impl PaperAccount {
             ts,
             pnl: delta,
             kind: "reset".to_string(),
+            note: None,
         });
         true
     }
@@ -498,14 +624,38 @@ impl PaperAccount {
         true
     }
 
-    /// Capital locked as margin by open positions, valued at their entry price.
+    /// Margin used, valued at the current market price (mark-to-market).
+    pub fn margin_used_at(&self, prices: &HashMap<String, f64>) -> f64 {
+        self.positions
+            .iter()
+            .map(|p| {
+                let px = prices.get(&p.symbol).copied().unwrap_or(p.entry);
+                (p.qty * px).abs()
+            })
+            .sum()
+    }
+
+    /// Free margin: equity minus mark-to-market margin used.
+    pub fn free_margin(&self, prices: &HashMap<String, f64>) -> f64 {
+        (self.equity(prices) - self.margin_used_at(prices)).max(0.0)
+    }
+
+    /// Margin level as a percentage (equity / used margin * 100).
+    pub fn margin_level(&self, prices: &HashMap<String, f64>) -> Option<f64> {
+        let used = self.margin_used_at(prices);
+        if used > 0.0 {
+            Some(self.equity(prices) / used * 100.0)
+        } else {
+            None
+        }
+    }
     pub fn margin_used(&self) -> f64 {
         self.positions.iter().map(|p| (p.entry * p.qty).abs()).sum()
     }
 
     /// Buying power still available for new orders (equity minus used margin).
     pub fn available_funds(&self, prices: &HashMap<String, f64>) -> f64 {
-        self.equity(prices) - self.margin_used()
+        self.equity(prices) - self.margin_used_at(prices)
     }
 }
 
@@ -603,6 +753,67 @@ mod tests {
         // corrupt qty
         a.positions[0].qty = 0.0;
         assert!(!a.validate());
+    }
+
+    #[test]
+    fn amend_position_updates_sl_tp_and_records_history() {
+        let mut a = acct();
+        let id = a
+            .place_market(BTC, Side::Buy, 1.0, 100.0, 1, Some(95.0), Some(110.0))
+            .expect("open");
+        assert!(a.amend_position(id, Some(90.0), Some(120.0), 2));
+        let p = a.positions.iter().find(|p| p.id == id).unwrap();
+        assert_eq!(p.stop_loss, Some(90.0));
+        assert_eq!(p.take_profit, Some(120.0));
+        assert!(a.history.iter().any(|f| f.kind == "amend"));
+        // invalid amend (SL above entry for long) leaves state unchanged
+        assert!(!a.amend_position(id, Some(105.0), Some(120.0), 3));
+        let p = a.positions.iter().find(|p| p.id == id).unwrap();
+        assert_eq!(p.stop_loss, Some(90.0));
+    }
+
+    #[test]
+    fn mark_to_market_margin_and_free_margin() {
+        let mut a = acct();
+        a.place_market(BTC, Side::Buy, 2.0, 100.0, 1, None, None)
+            .expect("open");
+        let mut prices = HashMap::new();
+        prices.insert(BTC.to_string(), 110.0);
+        assert_eq!(a.margin_used_at(&prices), 220.0);
+        assert_eq!(a.equity(&prices), 10000.0 + 20.0);
+        assert_eq!(a.free_margin(&prices), 10020.0 - 220.0);
+        let level = a.margin_level(&prices).unwrap();
+        assert!((level - (10020.0 / 220.0 * 100.0)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn checked_placement_enforces_equity_limit() {
+        let mut a = acct();
+        // equity 1000, notional 2000 -> rejected
+        assert_eq!(
+            a.place_market_checked(BTC, Side::Buy, 20.0, 100.0, 1, None, None, 1000.0, 1.0),
+            None
+        );
+        // equity 1000, notional 500 -> accepted
+        assert!(a
+            .place_market_checked(BTC, Side::Buy, 5.0, 100.0, 1, None, None, 1000.0, 1.0)
+            .is_some());
+    }
+
+    #[test]
+    fn negative_balance_policy_blocks_new_trades() {
+        let mut a = acct();
+        // drive balance negative via a large loss
+        a.place_market(BTC, Side::Buy, 200.0, 100.0, 1, None, None)
+            .expect("open");
+        let id = a.positions[0].id;
+        assert!(a.close_position(id, 1.0, 2));
+        assert!(a.balance < 0.0);
+        // new trade rejected because equity <= 0
+        assert_eq!(
+            a.place_market_checked(BTC, Side::Buy, 1.0, 100.0, 3, None, None, a.balance, 1.0),
+            None
+        );
     }
 
     #[test]

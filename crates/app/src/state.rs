@@ -433,6 +433,7 @@ pub struct App {
     pub alerts: Vec<Alert>,
     pub next_alert_id: u64,
     pub last_price: Option<f64>,
+    pub last_price_at: Option<std::time::Instant>,
     // replay
     pub replay: ReplayState,
     // paper form
@@ -454,6 +455,9 @@ pub struct App {
     pub paper_calc_entry: String,
     pub paper_calc_stop: String,
     pub paper_calc_rr: String,
+    pub paper_editing: Option<u64>,
+    pub paper_edit_sl: String,
+    pub paper_edit_tp: String,
     // dialog form state
     pub search_query: String,
     /// Asset-class filter in the quick-search dialog ("all", "stocks", "forex", …).
@@ -544,6 +548,7 @@ impl App {
             alerts: Vec::new(),
             next_alert_id: def.next_alert_id,
             last_price: None,
+            last_price_at: None,
             replay: ReplayState::default(),
             paper_side: Side::Buy,
             paper_type: OrderType::Market,
@@ -559,6 +564,9 @@ impl App {
             paper_calc_entry: String::new(),
             paper_calc_stop: String::new(),
             paper_calc_rr: "2".to_string(),
+            paper_editing: None,
+            paper_edit_sl: String::new(),
+            paper_edit_tp: String::new(),
             search_query: String::new(),
             search_class: "all".to_string(),
             search_autofocus: false,
@@ -832,6 +840,7 @@ impl App {
         self.alert_price_input.clear();
         if let Some(c) = load_cached_klines(&sym, tf) {
             self.last_price = c.last().map(|x| x.close);
+            self.last_price_at = self.last_price.map(|_| std::time::Instant::now());
             self.candles = c;
         }
         self.fit_pending = true;
@@ -954,6 +963,7 @@ impl App {
                     match result {
                         Ok(cs) if !cs.is_empty() => {
                             self.last_price = cs.last().map(|x| x.close);
+                            self.last_price_at = self.last_price.map(|_| std::time::Instant::now());
                             self.candles = cs;
                             let _ = save_cached_klines(&symbol, tf, &self.candles);
                             self.load_error = None;
@@ -1060,6 +1070,7 @@ impl App {
         let prev = self.last_seen.insert(symbol.to_string(), last);
         if symbol == self.symbol {
             self.last_price = Some(last);
+            self.last_price_at = Some(std::time::Instant::now());
         }
         if !self.replay.active {
             let (h, l) = if high > 0.0 && low > 0.0 {
@@ -1102,6 +1113,13 @@ impl App {
         self.last_price
             .or_else(|| self.tickers.get(&self.symbol).map(|t| t.last))
             .or_else(|| self.candles.last().map(|c| c.close))
+    }
+
+    pub fn price_is_stale(&self, max_age: std::time::Duration) -> bool {
+        match self.last_price_at {
+            Some(t) => t.elapsed() > max_age,
+            None => false,
+        }
     }
 
     pub fn symbol_price(&self, sym: &str) -> Option<f64> {
@@ -1449,6 +1467,16 @@ impl App {
             self.paper_msg = Some(("No valid price for this order".into(), false));
             return;
         }
+        if self.paper_type == OrderType::Market
+            && !self.paper_market_custom
+            && self.price_is_stale(std::time::Duration::from_secs(60))
+        {
+            self.paper_msg = Some((
+                "Price is stale or unavailable; enable manual execution price.".into(),
+                false,
+            ));
+            return;
+        }
         let sl = optional_num(&self.paper_sl);
         let tp = optional_num(&self.paper_tp);
         let long = self.paper_side == Side::Buy;
@@ -1502,14 +1530,28 @@ impl App {
             return;
         }
         let ts = now_ms();
+        let mut prices = self.paper_prices();
+        prices.insert(sym.clone(), price);
+        let equity = self.paper.equity(&prices);
         let res = match self.paper_type {
             OrderType::Market => self
                 .paper
-                .place_market(&sym, self.paper_side, qty, price, ts, sl, tp)
+                .place_market_checked(&sym, self.paper_side, qty, price, ts, sl, tp, equity, 1.0)
                 .map(|_| format!("Paper market order filled at {}", fmt_price_auto(price))),
             other => self
                 .paper
-                .place_pending(&sym, self.paper_side, other, qty, price, ts, sl, tp)
+                .place_pending_checked(
+                    &sym,
+                    self.paper_side,
+                    other,
+                    qty,
+                    price,
+                    ts,
+                    sl,
+                    tp,
+                    equity,
+                    1.0,
+                )
                 .map(|_| {
                     format!(
                         "Paper {} order placed at {}",
@@ -1547,6 +1589,17 @@ impl App {
         if self.paper.close_position(id, price, ts) {
             self.mark_dirty();
             self.toast("Paper position closed");
+        }
+    }
+
+    pub fn amend_paper_position(&mut self, id: u64, sl: Option<f64>, tp: Option<f64>) {
+        let ts = now_ms();
+        if self.paper.amend_position(id, sl, tp, ts) {
+            self.paper_msg = Some(("Position updated".into(), true));
+            self.mark_dirty();
+            self.toast("Paper position updated");
+        } else {
+            self.paper_msg = Some(("Invalid stop loss or take profit".into(), false));
         }
     }
 
