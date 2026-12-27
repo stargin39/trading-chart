@@ -119,6 +119,47 @@ pub fn fetch_klines(symbol: &str, tf: Timeframe, limit: usize) -> Result<Vec<Can
     Ok(out)
 }
 
+/// Fetch candles inside an explicit UTC-millisecond range (inclusive bounds).
+/// Binance is paginated forward in batches of 1000; results are oldest-first.
+pub fn fetch_klines_range(
+    symbol: &str,
+    tf: Timeframe,
+    start_ms: i64,
+    end_ms: i64,
+    max_candles: usize,
+) -> Result<Vec<Candle>, String> {
+    if start_ms < 0 || end_ms <= start_ms || max_candles == 0 {
+        return Err("Invalid historical range: end must be after start and limit must be positive".into());
+    }
+    let sym = symbol.to_ascii_uppercase();
+    let mut out = Vec::new();
+    let mut cursor = start_ms;
+    let limit = max_candles.min(100_000);
+    while cursor <= end_ms && out.len() < limit {
+        let want = (limit - out.len()).min(1000);
+        let q = format!(
+            "/api/v3/klines?symbol={}&interval={}&startTime={}&endTime={}&limit={}",
+            encode(&sym), tf.binance(), cursor, end_ms, want
+        );
+        let value = get_json(&q)?;
+        let rows = value.as_array().ok_or_else(|| "unexpected klines response".to_string())?;
+        if rows.is_empty() { break; }
+        let mut batch: Vec<Candle> = rows.iter().filter_map(parse_kline).collect();
+        batch.sort_by_key(|c| c.ts);
+        batch.dedup_by_key(|c| c.ts);
+        let Some(last_ts) = batch.last().map(|c| c.ts) else { break; };
+        let before = out.len();
+        out.extend(batch.into_iter().filter(|c| c.ts >= start_ms && c.ts <= end_ms));
+        if out.len() == before || last_ts < cursor { break; }
+        cursor = last_ts.saturating_add(1);
+        if rows.len() < want { break; }
+    }
+    out.sort_by_key(|c| c.ts);
+    out.dedup_by_key(|c| c.ts);
+    if out.len() > limit { out.truncate(limit); }
+    Ok(out)
+}
+
 fn parse_ticker(v: &Value, percent_field: &str) -> Option<Ticker> {
     let symbol = v.get("symbol")?.as_str()?.to_string();
     let last = num(v.get("lastPrice")?)?;
