@@ -27,6 +27,7 @@ pub enum Dialog {
     Shortcuts,
     Workspace,
     Backtest,
+    StrategyLab,
 }
 
 fn window_frame(th: &Theme) -> egui::Frame {
@@ -91,12 +92,17 @@ pub fn show(ctx: &egui::Context, app: &mut App) {
         Dialog::TextNote => text_note_dialog(ctx, app),
         Dialog::Shortcuts => shortcuts_dialog(ctx, app),
         Dialog::Workspace => workspace_dialog(ctx, app),
-        Dialog::Backtest => backtest_dialog(ctx, app),
+        Dialog::Backtest => backtest_dialog(ctx, app, false),
+        Dialog::StrategyLab => {
+            std::mem::swap(&mut app.backtest_ui, &mut app.strategy_lab_ui);
+            backtest_dialog(ctx, app, true);
+            std::mem::swap(&mut app.backtest_ui, &mut app.strategy_lab_ui);
+        },
     }
 }
 
 
-fn backtest_dialog(ctx: &egui::Context, app: &mut App) {
+fn backtest_dialog(ctx: &egui::Context, app: &mut App, strategy_lab: bool) {
     let th = app.th.clone();
     let mut close = false;
     let mut run_clicked = false;
@@ -126,7 +132,7 @@ fn backtest_dialog(ctx: &egui::Context, app: &mut App) {
         .anchor(Align2::CENTER_CENTER, [0.0, -10.0])
         .frame(window_frame(&th))
         .show(ctx, |ui| {
-            header(ui, "Historical Backtest", &th, &mut close);
+            header(ui, if strategy_lab { "Strategy Lab" } else { "Historical Backtest" }, &th, &mut close);
             ui.label(RichText::new(format!(
                 "{} · {} · {} loaded candles",
                 app.symbol,
@@ -135,7 +141,7 @@ fn backtest_dialog(ctx: &egui::Context, app: &mut App) {
             )).color(th.p.text_muted));
             ui.add_space(8.0);
 
-            ui.label(RichText::new("STRATEGY LAB").strong().color(th.p.text_faint));
+            ui.label(RichText::new(if strategy_lab { "STRATEGY CONFIGURATION" } else { "BACKTEST STRATEGY" }).strong().color(th.p.text_faint));
             egui::ComboBox::from_id_source("backtest_strategy_mode")
                 .selected_text(format!("{} strategy", app.backtest_ui.strategy_mode))
                 .show_ui(ui, |ui| {
@@ -263,6 +269,9 @@ fn backtest_dialog(ctx: &egui::Context, app: &mut App) {
         app.dialog = Dialog::None;
     }
     if fetch_range_clicked {
+        // The Strategy Lab state is still swapped into backtest_ui here,
+        // so fetch_backtest_range reads the visible dialog state and tags the
+        // async response for routing after the swap is restored.
         app.fetch_backtest_range();
     }
     if run_clicked {
