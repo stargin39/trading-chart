@@ -7,7 +7,7 @@ use rchart_broker::{BrokerAdapter, CredentialStore, OandaBroker};
 use rchart_core::{
     evaluate_alerts, fmt_price, fmt_price_auto, fmt_qty, merge_live_candle, Alert, AlertCondition,
     Candle, ChartPoint, Drawing, DrawingKind, DrawingStore, Fill, IndicatorDef, OrderType,
-    BacktestConfig, BacktestReport, PaperAccount, PendingOrder, Plot, Position, Side, Timeframe, Ts,
+    BacktestReport, PaperAccount, PendingOrder, Plot, Position, Side, Timeframe, Ts,
 };
 use rchart_data::{
     config_dir, default_watchlist, fetch_klines, fetch_tickers, load_cached_klines,
