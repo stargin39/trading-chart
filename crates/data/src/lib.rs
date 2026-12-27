@@ -485,6 +485,28 @@ pub fn fetch_klines(symbol: &str, tf: Timeframe, limit: usize) -> Result<Vec<Can
     }
 }
 
+/// Fetch candles for an explicit UTC-millisecond range.
+/// Binance supports true date pagination. Biquote's public OHLC endpoint currently
+/// exposes only a latest-bars limit, so this function refuses to misrepresent it
+/// as an arbitrary historical-range query.
+pub fn fetch_klines_range(
+    symbol: &str,
+    tf: Timeframe,
+    start_ms: i64,
+    end_ms: i64,
+    max_candles: usize,
+) -> Result<Vec<Candle>, String> {
+    if start_ms < 0 || end_ms <= start_ms || max_candles == 0 {
+        return Err("Invalid historical range: end must be after start and limit must be positive".into());
+    }
+    let info = symbol_info(symbol);
+    if info.is_crypto() {
+        binance::fetch_klines_range(symbol, tf, start_ms, end_ms, max_candles)
+    } else {
+        Err("Historical date-range downloads are not supported by the current Biquote feed; it only provides the latest limited bars.".into())
+    }
+}
+
 /// Fetch rolling tickers, routing each symbol to the right provider.
 pub fn fetch_tickers(symbols: &[String]) -> Result<Vec<Ticker>, String> {
     if symbols.is_empty() {
