@@ -361,7 +361,63 @@ impl PaperAccount {
     }
 
     pub fn realized_pnl(&self) -> f64 {
-        self.balance - self.initial_balance
+        self.history
+            .iter()
+            .rev()
+            .take_while(|fill| fill.kind != "reset")
+            .filter(|fill| matches!(fill.kind.as_str(), "close" | "sl" | "tp"))
+            .map(|fill| fill.pnl)
+            .sum()
+    }
+
+    /// Apply a deposit or withdrawal. Cash-flow events are recorded in history
+    /// but excluded from trading P&L by adjusting the performance baseline.
+    pub fn adjust_balance(&mut self, new_balance: f64, ts: Ts) -> bool {
+        if !new_balance.is_finite() || new_balance <= 0.0 {
+            return false;
+        }
+        let delta = new_balance - self.balance;
+        if delta.abs() < f64::EPSILON {
+            return false;
+        }
+        self.balance = new_balance;
+        self.initial_balance = (self.initial_balance + delta).max(0.01);
+        let id = self.next_id();
+        self.history.push(Fill {
+            id,
+            symbol: "ACCOUNT".to_string(),
+            side: Side::Buy,
+            qty: 0.0,
+            price: new_balance,
+            ts,
+            pnl: delta,
+            kind: "balance".to_string(),
+        });
+        true
+    }
+
+    /// Start a fresh paper-account session while preserving the audit history.
+    pub fn reset(&mut self, new_balance: f64, ts: Ts) -> bool {
+        if !new_balance.is_finite() || new_balance <= 0.0 {
+            return false;
+        }
+        let delta = new_balance - self.balance;
+        self.positions.clear();
+        self.orders.clear();
+        self.initial_balance = new_balance;
+        self.balance = new_balance;
+        let id = self.next_id();
+        self.history.push(Fill {
+            id,
+            symbol: "ACCOUNT".to_string(),
+            side: Side::Buy,
+            qty: 0.0,
+            price: new_balance,
+            ts,
+            pnl: delta,
+            kind: "reset".to_string(),
+        });
+        true
     }
 
     /// Capital locked as margin by open positions, valued at their entry price.
@@ -384,6 +440,41 @@ mod tests {
 
     fn acct() -> PaperAccount {
         PaperAccount::new(10_000.0)
+    }
+
+    #[test]
+    fn balance_adjustment_is_audited_and_not_counted_as_trading_pnl() {
+        let mut a = acct();
+        a.place_market(BTC, Side::Buy, 1.0, 100.0, 1, None, None).expect("open");
+        let id = a.positions[0].id;
+        assert!(a.close_position(id, 110.0, 2));
+        assert_eq!(a.realized_pnl(), 10.0);
+
+        assert!(a.adjust_balance(1_100.0, 3));
+        assert_eq!(a.balance, 1_100.0);
+        assert_eq!(a.initial_balance, 1_100.0);
+        assert_eq!(a.realized_pnl(), 10.0);
+        let event = a.history.last().expect("cash flow event");
+        assert_eq!(event.kind, "balance");
+        assert_eq!(event.pnl, 990.0);
+        assert_eq!(event.price, 1_100.0);
+    }
+
+    #[test]
+    fn reset_preserves_history_and_starts_a_new_performance_period() {
+        let mut a = acct();
+        let id = a.place_market(BTC, Side::Buy, 1.0, 100.0, 1, None, None).expect("open");
+        assert!(a.close_position(id, 90.0, 2));
+        let old_history_len = a.history.len();
+
+        assert!(a.reset(5_000.0, 3));
+        assert_eq!(a.balance, 5_000.0);
+        assert_eq!(a.initial_balance, 5_000.0);
+        assert!(a.positions.is_empty());
+        assert!(a.orders.is_empty());
+        assert_eq!(a.history.len(), old_history_len + 1);
+        assert_eq!(a.history.last().unwrap().kind, "reset");
+        assert_eq!(a.realized_pnl(), 0.0);
     }
 
     #[test]
