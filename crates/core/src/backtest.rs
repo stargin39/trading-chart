@@ -71,7 +71,8 @@ pub struct BacktestReport {
     pub winning_trades: usize,
     pub losing_trades: usize,
     pub win_rate_pct: f64,
-    /// None when there are no losing trades (undefined / effectively infinite).\n    pub profit_factor: Option<f64>,
+    /// None when there are no losing trades (undefined / effectively infinite).
+    pub profit_factor: Option<f64>,
     /// Balance after each completed trade, suitable for an equity curve.
     pub equity_curve: Vec<EquityPoint>,
     pub trades: Vec<BacktestTrade>,
