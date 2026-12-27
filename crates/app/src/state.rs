@@ -7,7 +7,7 @@ use rchart_broker::{BrokerAdapter, CredentialStore, OandaBroker};
 use rchart_core::{
     evaluate_alerts, fmt_price, fmt_price_auto, fmt_qty, merge_live_candle, Alert, AlertCondition,
     Candle, ChartPoint, Drawing, DrawingKind, DrawingStore, Fill, IndicatorDef, OrderType,
-    PaperAccount, PendingOrder, Plot, Position, Side, Timeframe, Ts,
+    BacktestConfig, BacktestReport, PaperAccount, PendingOrder, Plot, Position, Side, Timeframe, Ts,
 };
 use rchart_data::{
     config_dir, default_watchlist, fetch_klines, fetch_tickers, load_cached_klines,
@@ -447,6 +447,44 @@ pub struct Workspace {
     pub created_at: i64,
 }
 
+
+#[derive(Clone, Debug)]
+pub struct BacktestUiState {
+    pub fast_period: String,
+    pub slow_period: String,
+    pub qty: String,
+    pub stop_loss_pct: String,
+    pub take_profit_pct: String,
+    pub initial_balance: String,
+    pub spread_bps: String,
+    pub slippage_bps: String,
+    pub commission_bps: String,
+    pub start_index: usize,
+    pub end_index: usize,
+    pub report: Option<BacktestReport>,
+    pub error: Option<String>,
+}
+
+impl Default for BacktestUiState {
+    fn default() -> Self {
+        Self {
+            fast_period: "9".into(),
+            slow_period: "21".into(),
+            qty: "1".into(),
+            stop_loss_pct: "1".into(),
+            take_profit_pct: "2".into(),
+            initial_balance: "10000".into(),
+            spread_bps: "0".into(),
+            slippage_bps: "0".into(),
+            commission_bps: "0".into(),
+            start_index: 0,
+            end_index: 0,
+            report: None,
+            error: None,
+        }
+    }
+}
+
 pub struct App {
     // theme & chrome
     pub th: Theme,
@@ -558,6 +596,7 @@ pub struct App {
     pub new_workspace_open: bool,
     pub new_workspace_name: String,
     pub new_workspace_kind: WorkspaceKind,
+    pub backtest_ui: BacktestUiState,
     // broker
     pub broker_practice: bool,
     pub broker_token_input: String,
@@ -705,6 +744,7 @@ impl App {
             new_workspace_open: false,
             new_workspace_name: String::new(),
             new_workspace_kind: WorkspaceKind::Chart,
+            backtest_ui: BacktestUiState::default(),
             broker_practice: true,
             broker_token_input: String::new(),
             broker_account_id: String::new(),
