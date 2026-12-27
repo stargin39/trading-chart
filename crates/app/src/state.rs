@@ -256,7 +256,7 @@ impl IndicatorInstance {
     }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PersistedIndicator {
     pub id: String,
     pub params: BTreeMap<String, f64>,
