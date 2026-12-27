@@ -418,12 +418,15 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
     // ---------------- risk / position-size calculator
     let calc_entry = crate::state::parse_num(&app.paper_calc_entry)
         .filter(|v| v.is_finite() && *v > 0.0)
-        .or(cur_price);
+        .or(app.current_price());
     let calc_stop = crate::state::parse_num(&app.paper_calc_stop).filter(|v| v.is_finite() && *v > 0.0);
     let risk_pct = crate::state::parse_num(&app.paper_risk_percent).filter(|v| v.is_finite() && *v > 0.0 && *v <= 100.0);
     let rr = crate::state::parse_num(&app.paper_calc_rr).filter(|v| v.is_finite() && *v > 0.0);
     let calc = match (calc_entry, calc_stop, risk_pct, rr) {
-        (Some(entry), Some(stop), Some(pct), Some(rr_value)) if (entry - stop).abs() > f64::EPSILON => {
+        (Some(entry), Some(stop), Some(pct), Some(rr_value))
+            if (entry - stop).abs() > f64::EPSILON
+                && ((app.paper_side == Side::Buy && stop < entry)
+                    || (app.paper_side == Side::Sell && stop > entry)) => {
             let risk_cash = app.paper.balance * pct / 100.0;
             let qty = risk_cash / (entry - stop).abs();
             let target = if app.paper_side == Side::Buy {
