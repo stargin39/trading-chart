@@ -10,7 +10,7 @@ use rchart_core::{
     OrderType, PaperAccount, PendingOrder, Plot, Position, Side, Timeframe, ToolSettings, Ts,
 };
 use rchart_data::{
-    config_dir, default_watchlist, fetch_klines, fetch_klines_range, fetch_tickers,
+    config_dir, default_watchlist, fetch_klines_cached, fetch_klines_range, fetch_tickers,
     load_cached_klines, save_cached_klines, spawn_stream, symbol_info, validate_contract_qty,
     ContractSpec, StreamEvent, StreamHandle, Ticker,
 };
@@ -1259,7 +1259,7 @@ impl App {
         let _ = std::thread::Builder::new()
             .name("rchart-klines".into())
             .spawn(move || {
-                let result = fetch_klines(&sym_thread, tf, HISTORY_LIMIT);
+                let result = fetch_klines_cached(&sym_thread, tf, HISTORY_LIMIT);
                 let _ = tx.send(FetchMsg::Klines {
                     seq,
                     symbol: sym_thread,
