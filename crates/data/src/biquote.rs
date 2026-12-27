@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const HOST: &str = "https://biquote.io";
 
@@ -68,36 +68,37 @@ fn civil_from_days(z: i64) -> (i64, i64, i64) {
 pub fn parse_iso_ms(s: &str) -> Option<i64> {
     let s = s.trim();
     let b = s.as_bytes();
-    if b.len() < 19 {
-        return None;
+    if b.len() < 20 || b.get(4) != Some(&b'-') || b.get(7) != Some(&b'-') || b.get(10) != Some(&b'T') || b.get(13) != Some(&b':') || b.get(16) != Some(&b':') { return None; }
+    let digits = |r: std::ops::Range<usize>| -> Option<i64> {
+        let part = b.get(r)?;
+        if part.is_empty() || !part.iter().all(u8::is_ascii_digit) { return None; }
+        std::str::from_utf8(part).ok()?.parse().ok()
+    };
+    let y = digits(0..4)?; let mo = digits(5..7)?; let d = digits(8..10)?;
+    let h = digits(11..13)?; let mi = digits(14..16)?; let sec = digits(17..19)?;
+    if !(1..=12).contains(&mo) || h > 23 || mi > 59 || sec > 59 { return None; }
+    let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+    let month_days = [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    if d < 1 || d > month_days[(mo - 1) as usize] { return None; }
+    let mut i = 19; let mut ms = 0i64;
+    if b.get(i) == Some(&b'.') {
+        i += 1; let begin = i;
+        while b.get(i).is_some_and(u8::is_ascii_digit) { i += 1; }
+        let count = i - begin; if count == 0 || count > 9 { return None; }
+        let fraction = std::str::from_utf8(&b[begin..i]).ok()?;
+        let first = &fraction[..fraction.len().min(3)]; ms = first.parse::<i64>().ok()?;
+        for _ in first.len()..3 { ms *= 10; }
     }
-    let y: i64 = s.get(0..4)?.parse().ok()?;
-    let mo: i64 = s.get(5..7)?.parse().ok()?;
-    let d: i64 = s.get(8..10)?.parse().ok()?;
-    let h: i64 = s.get(11..13)?.parse().ok()?;
-    let mi: i64 = s.get(14..16)?.parse().ok()?;
-    let sec: i64 = s.get(17..19)?.parse().ok()?;
-    let mut ms: i64 = 0;
-    let mut rest = s.get(19..).unwrap_or("");
-    if let Some(stripped) = rest.strip_prefix('.') {
-        let digits: String = stripped.chars().take_while(|c| c.is_ascii_digit()).collect();
-        if !digits.is_empty() {
-            let mut frac = digits.clone();
-            while frac.len() < 3 {
-                frac.push('0');
-            }
-            ms = frac[..3].parse().unwrap_or(0);
-            rest = &stripped[digits.len()..];
-        }
-    }
-    let mut offset_secs: i64 = 0;
-    let rest = rest.trim();
-    if rest.starts_with('+') || rest.starts_with('-') {
-        let sign = if rest.starts_with('-') { -1 } else { 1 };
-        let t = &rest[1..];
-        let oh: i64 = t.get(0..2).and_then(|x| x.parse().ok()).unwrap_or(0);
-        let om: i64 = t.get(3..5).and_then(|x| x.parse().ok()).unwrap_or(0);
-        offset_secs = sign * (oh * 3600 + om * 60);
+    let mut offset_secs = 0i64;
+    match b.get(i).copied()? {
+        b'Z' if i + 1 == b.len() => {},
+        sign @ (b'+' | b'-') => {
+            if i + 6 != b.len() || b.get(i + 3) != Some(&b':') { return None; }
+            let oh = digits(i + 1..i + 3)?; let om = digits(i + 4..i + 6)?;
+            if oh > 14 || om > 59 || (oh == 14 && om != 0) { return None; }
+            let magnitude = oh * 3600 + om * 60; offset_secs = if sign == b'-' { -magnitude } else { magnitude };
+        },
+        _ => return None,
     }
     let days = days_from_civil(y, mo, d);
     Some((days * 86_400 + h * 3600 + mi * 60 + sec - offset_secs) * 1000 + ms)
@@ -109,9 +110,10 @@ fn parse_bar(v: &Value) -> Option<Candle> {
     let high = num(v.get("high"))?;
     let low = num(v.get("low"))?;
     let close = num(v.get("close"))?;
+    if [open, high, low, close].iter().any(|p| *p <= 0.0) || high < open.max(close) || low > open.min(close) || high < low { return None; }
     // FX / CFD feeds report 0 traded volume; tick volume is the useful proxy.
-    let vol = num(v.get("volume")).unwrap_or(0.0);
-    let tick_vol = num(v.get("tickVolume")).unwrap_or(0.0);
+    let vol = num(v.get("volume")).unwrap_or(0.0).max(0.0);
+    let tick_vol = num(v.get("tickVolume")).unwrap_or(0.0).max(0.0);
     let volume = if vol > 0.0 { vol } else { tick_vol };
     Some(Candle { ts, open, high, low, close, volume })
 }
