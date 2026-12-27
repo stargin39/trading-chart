@@ -2273,6 +2273,9 @@ impl App {
     fn capture_active_workspace(&mut self) {
         if let Some(active) = self.active_workspace {
             if let Some(current) = self.workspaces.get_mut(active) {
+                if current.name == current.symbol {
+                    current.name = self.symbol.clone();
+                }
                 current.symbol = self.symbol.clone();
                 current.timeframe = self.timeframe;
                 current.account_index = Some(self.active_paper);
