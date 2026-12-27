@@ -252,8 +252,41 @@ fn render_workspace_tabs(ui: &mut egui::Ui, ctx: &Context, app: &mut App, th: &T
     });
 }
 
+
+fn window_titlebar(ctx: &Context, app: &mut App, th: &Theme) {
+    TopBottomPanel::top("rchart_native_titlebar")
+        .exact_height(34.0)
+        .frame(bar_frame(th))
+        .show(ctx, |ui| {
+            ui.horizontal_centered(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.small_button("×").on_hover_text("Close window").clicked() {
+                        ctx.send_viewport_cmd(ViewportCommand::Close);
+                    }
+                    let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+                    if ui.small_button(if maximized { "❐" } else { "□" })
+                        .on_hover_text("Maximize / restore")
+                        .clicked()
+                    {
+                        ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
+                    }
+                    if ui.small_button("—").on_hover_text("Minimize").clicked() {
+                        ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+                    }
+                    render_workspace_tabs(ui, ctx, app, th);
+                    let (r, drag) = ui.allocate_exact_size(vec2(118.0, 30.0), Sense::click_and_drag());
+                    ui.painter().text(r.left_center() + vec2(5.0, 0.0), Align2::LEFT_CENTER, "RustChart", font(12.0, true), th.p.text_muted);
+                    if drag.drag_started() {
+                        ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                    }
+                });
+            });
+        });
+}
+
 pub fn top_bar(ctx: &Context, app: &mut App) {
     let th = app.th.clone();
+    window_titlebar(ctx, app, &th);
     TopBottomPanel::top("rchart_top")
         .exact_height(TOP_BAR_H)
         .frame(bar_frame(&th))
@@ -634,7 +667,6 @@ pub fn top_bar(ctx: &Context, app: &mut App) {
                     if flat_icon_btn(ui, &th, Icon::Bell, "Alerts", app.dialog == Dialog::Alerts, true, 30.0).clicked() {
                         app.dialog = if app.dialog == Dialog::Alerts { Dialog::None } else { Dialog::Alerts };
                     }
-                    render_workspace_tabs(ui, ctx, app, &th);
                 });
             });
         });
