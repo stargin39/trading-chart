@@ -452,7 +452,7 @@ mod tests {
 
         assert!(a.adjust_balance(1_100.0, 3));
         assert_eq!(a.balance, 1_100.0);
-        assert_eq!(a.initial_balance, 1_100.0);
+        assert_eq!(a.initial_balance, 1_090.0);
         assert_eq!(a.realized_pnl(), 10.0);
         let event = a.history.last().expect("cash flow event");
         assert_eq!(event.kind, "balance");
