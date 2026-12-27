@@ -592,6 +592,16 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
             }
         }
     });
+    ui.add_space(8.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 3.0;
+        for section in crate::state::PaperSection::ALL {
+            let active = app.paper_section == section;
+            if btn_small(ui, section.label(), active, true, th).clicked() {
+                app.paper_section = section;
+            }
+        }
+    });
     ui.add_space(6.0);
     let pnl_col = |v: f64| {
         if v > 0.0 {
@@ -603,6 +613,7 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
         }
     };
 
+    if app.paper_section == crate::state::PaperSection::Overview {
     // ---------------- summary
     Frame::new()
         .fill(th.p.panel_alt)
@@ -778,6 +789,9 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
         });
     ui.add_space(8.0);
 
+    }
+
+    if app.paper_section == crate::state::PaperSection::OrderTicket {
     // ---------------- risk / position-size calculator
     let calc_entry = crate::state::parse_num(&app.paper_calc_entry)
         .filter(|v| v.is_finite() && *v > 0.0)
@@ -1151,6 +1165,9 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
     }
     ui.add_space(10.0);
 
+    }
+
+    if app.paper_section == crate::state::PaperSection::Positions {
     // ---------------- positions
     ui.horizontal(|ui| {
         label(
@@ -1411,6 +1428,9 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
     }
     ui.add_space(6.0);
 
+    }
+
+    if app.paper_section == crate::state::PaperSection::Orders {
     // ---------------- pending orders
     ui.horizontal(|ui| {
         label(
@@ -1479,6 +1499,9 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
     }
     ui.add_space(6.0);
 
+    }
+
+    if app.paper_section == crate::state::PaperSection::History {
     // ---------------- trade history (full, scrollable)
     let hist_total = app.paper.history.len();
     let session_start = app
@@ -1649,7 +1672,8 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
                 }
             });
     }
-    ui.add_space(8.0);
+    ui.add_space(8.0);    }
+
 }
 
 fn side_col_label(s: Side, th: &Theme) -> (String, Color32) {
