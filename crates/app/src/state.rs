@@ -310,8 +310,12 @@ pub struct PaperContract {
 
 impl PaperContract {
     pub fn new(symbol: &str) -> Self {
-        let spec = symbol_info(symbol).contract_spec();
-        let contract_size = spec.as_ref().map(|s| s.contract_size).unwrap_or(1.0);
+        let mut spec = symbol_info(symbol).contract_spec();
+        let mut contract_size = spec.as_ref().map(|s| s.contract_size).unwrap_or(1.0);
+        if !contract_size.is_finite() || contract_size <= 0.0 {
+            spec = None;
+            contract_size = 1.0;
+        }
         Self {
             spec,
             contract_size,
@@ -319,7 +323,7 @@ impl PaperContract {
     }
 
     pub fn qty_to_base(&self, qty: f64) -> f64 {
-        if self.spec.is_some() {
+        if self.spec.is_some() && self.contract_size > 0.0 {
             qty * self.contract_size
         } else {
             qty
@@ -327,7 +331,7 @@ impl PaperContract {
     }
 
     pub fn base_to_qty(&self, qty: f64) -> f64 {
-        if self.spec.is_some() {
+        if self.spec.is_some() && self.contract_size > 0.0 {
             qty / self.contract_size
         } else {
             qty
@@ -660,7 +664,12 @@ impl App {
         self.redo.clear();
         self.alerts = l.alerts;
         if let Some(p) = l.paper {
-            self.paper = p;
+            if p.validate() {
+                self.paper = p;
+            } else {
+                self.paper = PaperAccount::new(self.paper.initial_balance.max(1.0));
+                self.toast("Paper account data was invalid and was reset");
+            }
         }
         self.paper_balance_input = fmt_balance_input(self.paper.initial_balance);
         self.right_tab = l.right_tab;
@@ -1470,6 +1479,15 @@ impl App {
             }
         }
         // Enforce the account budget: 1x, no free leverage.
+        if self.paper.orders.iter().any(|o| {
+            o.symbol == sym
+                && o.side == self.paper_side
+                && o.order_type == self.paper_type
+                && (o.price - price).abs() < 1e-9
+        }) {
+            self.paper_msg = Some(("An identical resting order already exists".into(), false));
+            return;
+        }
         let available = self.paper_available();
         let notional = qty * price;
         if notional > available + 1e-6 {
@@ -1592,6 +1610,7 @@ impl App {
 
     /// Reset the paper account while preserving its audit history.
     pub fn reset_paper(&mut self, initial_balance: f64) {
+        self.close_all_paper();
         if !self.paper.reset(initial_balance, now_ms()) {
             self.paper_msg = Some(("Starting balance must be a positive number".into(), false));
             return;

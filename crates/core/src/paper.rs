@@ -6,6 +6,30 @@ use serde::{Deserialize, Serialize};
 
 use crate::time::Ts;
 
+fn valid_sl_tp(side: Side, price: f64, stop_loss: Option<f64>, take_profit: Option<f64>) -> bool {
+    if let Some(sl) = stop_loss {
+        if !sl.is_finite() || sl <= 0.0 {
+            return false;
+        }
+        match side {
+            Side::Buy if sl >= price => return false,
+            Side::Sell if sl <= price => return false,
+            _ => {}
+        }
+    }
+    if let Some(tp) = take_profit {
+        if !tp.is_finite() || tp <= 0.0 {
+            return false;
+        }
+        match side {
+            Side::Buy if tp <= price => return false,
+            Side::Sell if tp >= price => return false,
+            _ => {}
+        }
+    }
+    true
+}
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Side {
     Buy,
@@ -107,6 +131,9 @@ impl PaperAccount {
         if !qty.is_finite() || qty <= 0.0 || !price.is_finite() || price <= 0.0 {
             return None;
         }
+        if !valid_sl_tp(side, price, stop_loss, take_profit) {
+            return None;
+        }
         let pos_id = self.next_id();
         self.positions.push(Position {
             id: pos_id,
@@ -147,6 +174,9 @@ impl PaperAccount {
         take_profit: Option<f64>,
     ) -> Option<u64> {
         if !qty.is_finite() || qty <= 0.0 || !price.is_finite() || price <= 0.0 {
+            return None;
+        }
+        if !valid_sl_tp(side, price, stop_loss, take_profit) {
             return None;
         }
         if order_type == OrderType::Market {
@@ -420,6 +450,54 @@ impl PaperAccount {
         true
     }
 
+    /// Validate the account state loaded from disk. Returns false for any
+    /// non-finite or non-positive balance/qty/price/SL/TP.
+    pub fn validate(&self) -> bool {
+        if !self.initial_balance.is_finite() || self.initial_balance <= 0.0 {
+            return false;
+        }
+        if !self.balance.is_finite() || self.balance < 0.0 {
+            return false;
+        }
+        for p in &self.positions {
+            if !p.qty.is_finite() || p.qty <= 0.0 {
+                return false;
+            }
+            if !p.entry.is_finite() || p.entry <= 0.0 {
+                return false;
+            }
+            if let Some(sl) = p.stop_loss {
+                if !sl.is_finite() || sl <= 0.0 {
+                    return false;
+                }
+            }
+            if let Some(tp) = p.take_profit {
+                if !tp.is_finite() || tp <= 0.0 {
+                    return false;
+                }
+            }
+        }
+        for o in &self.orders {
+            if !o.qty.is_finite() || o.qty <= 0.0 {
+                return false;
+            }
+            if !o.price.is_finite() || o.price <= 0.0 {
+                return false;
+            }
+            if let Some(sl) = o.stop_loss {
+                if !sl.is_finite() || sl <= 0.0 {
+                    return false;
+                }
+            }
+            if let Some(tp) = o.take_profit {
+                if !tp.is_finite() || tp <= 0.0 {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
     /// Capital locked as margin by open positions, valued at their entry price.
     pub fn margin_used(&self) -> f64 {
         self.positions.iter().map(|p| (p.entry * p.qty).abs()).sum()
@@ -478,6 +556,53 @@ mod tests {
         assert_eq!(a.history.len(), old_history_len + 1);
         assert_eq!(a.history.last().unwrap().kind, "reset");
         assert_eq!(a.realized_pnl(), 0.0);
+    }
+
+    #[test]
+    fn invalid_stop_loss_and_take_profit_are_rejected() {
+        let mut a = acct();
+        assert_eq!(
+            a.place_market(BTC, Side::Buy, 1.0, 100.0, 1, Some(105.0), None),
+            None
+        );
+        assert_eq!(
+            a.place_market(BTC, Side::Buy, 1.0, 100.0, 1, None, Some(95.0)),
+            None
+        );
+        assert_eq!(
+            a.place_market(BTC, Side::Sell, 1.0, 100.0, 1, Some(95.0), None),
+            None
+        );
+        assert_eq!(
+            a.place_market(BTC, Side::Sell, 1.0, 100.0, 1, None, Some(105.0)),
+            None
+        );
+        assert_eq!(
+            a.place_market(BTC, Side::Buy, 1.0, 100.0, 1, Some(f64::NAN), None),
+            None
+        );
+        assert_eq!(
+            a.place_market(BTC, Side::Buy, 1.0, 100.0, 1, None, Some(0.0)),
+            None
+        );
+        assert!(a
+            .place_market(BTC, Side::Buy, 1.0, 100.0, 1, Some(95.0), Some(110.0))
+            .is_some());
+    }
+
+    #[test]
+    fn validate_rejects_corrupted_state() {
+        let mut a = acct();
+        a.place_market(BTC, Side::Buy, 1.0, 100.0, 1, Some(95.0), Some(110.0))
+            .unwrap();
+        assert!(a.validate());
+        // corrupt balance
+        a.balance = f64::NAN;
+        assert!(!a.validate());
+        a.balance = 1000.0;
+        // corrupt qty
+        a.positions[0].qty = 0.0;
+        assert!(!a.validate());
     }
 
     #[test]
