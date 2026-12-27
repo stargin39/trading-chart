@@ -770,7 +770,11 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
 
     // ---------------- trade history (full, scrollable)
     let hist_total = app.paper.history.len();
-    let closed: Vec<f64> = app.paper.history.iter().filter(|f| matches!(f.kind.as_str(), "close" | "sl" | "tp")).map(|f| f.pnl).collect();
+    let session_start = app.paper.history.iter().rposition(|f| f.kind == "reset").unwrap_or(0);
+    let closed: Vec<f64> = app.paper.history.iter().skip(session_start)
+        .filter(|f| matches!(f.kind.as_str(), "close" | "sl" | "tp"))
+        .map(|f| f.pnl)
+        .collect();
     let wins = closed.iter().filter(|p| **p > 0.0).count();
     let win_rate = if closed.is_empty() { 0.0 } else { wins as f64 / closed.len() as f64 * 100.0 };
     let net_closed: f64 = closed.iter().sum();
