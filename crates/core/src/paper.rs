@@ -52,7 +52,18 @@ pub struct Position {
     pub entry: f64,
     pub stop_loss: Option<f64>,
     pub take_profit: Option<f64>,
+    /// Partial take-profit ladder; quantities use position base units.
+    #[serde(default)]
+    pub take_profits: Vec<TakeProfitTarget>,
     pub opened_at: Ts,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct TakeProfitTarget {
+    pub price: f64,
+    pub qty: f64,
+    #[serde(default)]
+    pub hit: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -155,6 +166,7 @@ impl PaperAccount {
             entry: price,
             stop_loss,
             take_profit,
+            take_profits: Vec::new(),
             opened_at: ts,
         });
         let fill_id = self.next_id();
@@ -420,6 +432,7 @@ impl PaperAccount {
                 entry: fill_price,
                 stop_loss: o.stop_loss,
                 take_profit: o.take_profit,
+                take_profits: Vec::new(),
                 opened_at: ts,
             });
             let fill_id = self.next_id();
@@ -449,38 +462,80 @@ impl PaperAccount {
                 (Some(sl), Side::Sell) => hi >= sl,
                 (None, _) => false,
             };
-            let tp_hit = match (pos.take_profit, pos.side) {
-                (Some(tp), Side::Buy) => hi >= tp,
-                (Some(tp), Side::Sell) => lo <= tp,
-                (None, _) => false,
-            };
-            let exit: Option<(f64, &str)> = if sl_hit {
-                match pos.stop_loss {
-                    Some(sl) => Some((if sl.is_finite() { sl } else { price }, "sl")),
-                    None => None,
-                }
-            } else if tp_hit {
-                match pos.take_profit {
-                    Some(tp) => Some((if tp.is_finite() { tp } else { price }, "tp")),
-                    None => None,
-                }
-            } else {
-                None
-            };
-            if let Some((exit_price, kind)) = exit {
+            if sl_hit {
                 let pos = self.positions.remove(i);
+                let exit_price = pos.stop_loss.unwrap_or(price);
                 let pnl = Self::calc_pnl(&pos, exit_price);
                 self.balance += pnl;
-                let fill_id = self.next_id();
                 self.history.push(Fill {
-                    id: fill_id,
-                    symbol: pos.symbol.clone(),
+                    id: self.next_id(),
+                    symbol: pos.symbol,
                     side: pos.side,
                     qty: pos.qty,
                     price: exit_price,
                     ts,
                     pnl,
-                    kind: kind.to_string(),
+                    kind: "sl".to_string(),
+                    note: None,
+                });
+                continue;
+            }
+
+            let mut target_idx = 0;
+            while target_idx < self.positions[i].take_profits.len() {
+                let target = self.positions[i].take_profits[target_idx].clone();
+                let hit = match self.positions[i].side {
+                    Side::Buy => hi >= target.price,
+                    Side::Sell => lo <= target.price,
+                };
+                if !target.hit && hit {
+                    let close_qty = target.qty.min(self.positions[i].qty);
+                    if close_qty > 0.0 {
+                        let pos = self.positions[i].clone();
+                        let pnl = Self::calc_pnl(&pos, target.price) / pos.qty * close_qty;
+                        self.balance += pnl;
+                        self.positions[i].qty -= close_qty;
+                        self.positions[i].take_profits[target_idx].hit = true;
+                        self.history.push(Fill {
+                            id: self.next_id(),
+                            symbol: pos.symbol,
+                            side: pos.side,
+                            qty: close_qty,
+                            price: target.price,
+                            ts,
+                            pnl,
+                            kind: "tp_partial".to_string(),
+                            note: Some(format!("Take-profit target {}", target_idx + 1)),
+                        });
+                    } else {
+                        self.positions[i].take_profits[target_idx].hit = true;
+                    }
+                }
+                target_idx += 1;
+            }
+            if self.positions[i].qty <= 1e-12 {
+                self.positions.remove(i);
+                continue;
+            }
+            let final_tp_hit = match (self.positions[i].take_profit, self.positions[i].side) {
+                (Some(tp), Side::Buy) => hi >= tp,
+                (Some(tp), Side::Sell) => lo <= tp,
+                (None, _) => false,
+            };
+            if final_tp_hit {
+                let pos = self.positions.remove(i);
+                let exit_price = pos.take_profit.unwrap_or(price);
+                let pnl = Self::calc_pnl(&pos, exit_price);
+                self.balance += pnl;
+                self.history.push(Fill {
+                    id: self.next_id(),
+                    symbol: pos.symbol,
+                    side: pos.side,
+                    qty: pos.qty,
+                    price: exit_price,
+                    ts,
+                    pnl,
+                    kind: "tp".to_string(),
                     note: None,
                 });
             } else {
@@ -557,6 +612,42 @@ impl PaperAccount {
         } else {
             self.positions[idx].qty -= close_qty;
         }
+        true
+    }
+
+    /// Configure an ordered partial take-profit ladder for an open position.
+    /// The sum of target quantities must not exceed the current position size.
+    pub fn set_take_profit_ladder(&mut self, id: u64, targets: Vec<(f64, f64)>) -> bool {
+        let Some(idx) = self.positions.iter().position(|p| p.id == id) else {
+            return false;
+        };
+        if targets.is_empty() {
+            self.positions[idx].take_profits.clear();
+            return true;
+        }
+        let pos = &self.positions[idx];
+        let mut total_qty = 0.0;
+        let mut previous_price: Option<f64> = None;
+        let mut ladder = Vec::with_capacity(targets.len());
+        for (price, qty) in targets {
+            if !price.is_finite() || price <= 0.0 || !qty.is_finite() || qty <= 0.0 {
+                return false;
+            }
+            let ordered = match pos.side {
+                Side::Buy => price > pos.entry && previous_price.map(|p| price > p).unwrap_or(true),
+                Side::Sell => price < pos.entry && previous_price.map(|p| price < p).unwrap_or(true),
+            };
+            if !ordered {
+                return false;
+            }
+            total_qty += qty;
+            if !total_qty.is_finite() || total_qty > pos.qty + 1e-12 {
+                return false;
+            }
+            previous_price = Some(price);
+            ladder.push(TakeProfitTarget { price, qty, hit: false });
+        }
+        self.positions[idx].take_profits = ladder;
         true
     }
 
@@ -848,6 +939,29 @@ mod tests {
 
     fn acct() -> PaperAccount {
         PaperAccount::new(10_000.0)
+    }
+
+    #[test]
+    fn multi_take_profit_closes_configured_quantities_automatically() {
+        let mut a = acct();
+        let id = a.place_market(BTC, Side::Buy, 1.0, 100.0, 1, Some(90.0), None).unwrap();
+        assert!(a.set_take_profit_ladder(id, vec![(110.0, 0.4), (120.0, 0.6)]));
+        a.on_price(BTC, 111.0, 109.0, 110.0, 2);
+        assert_eq!(a.positions[0].qty, 0.6);
+        assert_eq!(a.history.last().unwrap().kind, "tp_partial");
+        assert!((a.balance - 10_004.0).abs() < 1e-9);
+        a.on_price(BTC, 121.0, 119.0, 120.0, 3);
+        assert!(a.positions.is_empty());
+        assert!((a.balance - 10_016.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn take_profit_ladder_rejects_bad_order_and_overallocation() {
+        let mut a = acct();
+        let id = a.place_market(BTC, Side::Buy, 1.0, 100.0, 1, None, None).unwrap();
+        assert!(!a.set_take_profit_ladder(id, vec![(110.0, 0.7), (109.0, 0.4)]));
+        assert!(!a.set_take_profit_ladder(id, vec![(110.0, 1.1)]));
+        assert!(a.positions[0].take_profits.is_empty());
     }
 
     #[test]
