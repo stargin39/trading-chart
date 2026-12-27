@@ -347,13 +347,28 @@ fn window_titlebar(ctx: &Context, app: &mut App, th: &Theme) {
         .frame(bar_frame(th))
         .show(ctx, |ui| {
             ui.horizontal_centered(|ui| {
+                // Workspace tabs are anchored to the far left; window controls stay
+                // grouped on the far right and can no longer pull the tabs beside them.
+                render_workspace_tabs(ui, ctx, app, th);
+
+                let (r, drag) =
+                    ui.allocate_exact_size(vec2(118.0, 30.0), Sense::click_and_drag());
+                ui.painter().text(
+                    r.left_center() + vec2(5.0, 0.0),
+                    Align2::LEFT_CENTER,
+                    "RustChart",
+                    font(12.0, true),
+                    th.p.text_muted,
+                );
+                if drag.drag_started() {
+                    ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                }
+
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui.small_button("×").on_hover_text("Close window").clicked() {
                         ctx.send_viewport_cmd(ViewportCommand::Close);
                     }
-
                     let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-
                     if ui
                         .small_button(if maximized { "❐" } else { "□" })
                         .on_hover_text("Maximize / restore")
@@ -361,26 +376,8 @@ fn window_titlebar(ctx: &Context, app: &mut App, th: &Theme) {
                     {
                         ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
                     }
-
                     if ui.small_button("—").on_hover_text("Minimize").clicked() {
                         ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
-                    }
-
-                    render_workspace_tabs(ui, ctx, app, th);
-
-                    let (r, drag) =
-                        ui.allocate_exact_size(vec2(118.0, 30.0), Sense::click_and_drag());
-
-                    ui.painter().text(
-                        r.left_center() + vec2(5.0, 0.0),
-                        Align2::LEFT_CENTER,
-                        "RustChart",
-                        font(12.0, true),
-                        th.p.text_muted,
-                    );
-
-                    if drag.drag_started() {
-                        ctx.send_viewport_cmd(ViewportCommand::StartDrag);
                     }
                 });
             });
