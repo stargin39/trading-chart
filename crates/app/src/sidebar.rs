@@ -47,6 +47,7 @@ pub fn right_sidebar(ctx: &Context, app: &mut App) {
             Frame::new().inner_margin(Margin::symmetric(12, 10)).show(ui, |ui| {
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match app.right_tab {
                     RightTab::Details => details_tab(ui, app, &th),
+                    RightTab::Alerts => details_tab(ui, app, &th), // migrate legacy saved tab selection
                     RightTab::Paper => paper_tab(ui, app, &th),
                     RightTab::History => history_tab(ui, app, &th),
                     RightTab::Broker => broker_tab(ui, app, &th),
