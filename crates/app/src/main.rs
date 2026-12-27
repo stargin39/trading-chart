@@ -99,6 +99,8 @@ impl eframe::App for RustChartApp {
         // 1. pull background network results
         app.pump_messages();
 
+        app.refresh_market_session();
+
         // 2. replay auto-play
         if app.replay.active && app.replay.playing {
             let interval = 1.0 / app.replay.speed.max(0.25) as f64;
