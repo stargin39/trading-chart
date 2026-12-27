@@ -1595,7 +1595,15 @@ impl App {
                 DrawingKind::TrendLine | DrawingKind::Ray | DrawingKind::ExtendedLine if p.len() >= 2 => {
                     let dt = p[1].ts - p[0].ts;
                     if dt.abs() <= f64::EPSILON { continue; }
-                    let level = p[0].price + (ts as f64 - p[0].ts) / dt * (p[1].price - p[0].price);
+                    let now_ts = ts as f64;
+                    let in_range = match drawing.kind {
+                        DrawingKind::TrendLine => now_ts >= p[0].ts.min(p[1].ts) && now_ts <= p[0].ts.max(p[1].ts),
+                        DrawingKind::Ray => if dt > 0.0 { now_ts >= p[0].ts } else { now_ts <= p[0].ts },
+                        DrawingKind::ExtendedLine => true,
+                        _ => false,
+                    };
+                    if !in_range { *state = 0; continue; }
+                    let level = p[0].price + (now_ts - p[0].ts) / dt * (p[1].price - p[0].price);
                     if !level.is_finite() { continue; }
                     let touched = low <= level && high >= level;
                     if touched && settings.trend_line.alert_on_touch && (*state & 1 == 0) {
