@@ -837,6 +837,31 @@ impl App {
         let sym = self.symbol.clone();
         let tf = self.timeframe;
         self.apply_symbol(sym, tf);
+        if self.workspaces.is_empty() {
+            self.workspaces.push(Workspace {
+                id: self.next_workspace_id,
+                name: self.symbol.clone(),
+                kind: WorkspaceKind::Chart,
+                symbol: self.symbol.clone(),
+                timeframe: self.timeframe,
+                account_index: Some(self.active_paper),
+                chart_type: Some(self.chart_type),
+                indicators: self.indicators.iter().map(|i| PersistedIndicator {
+                    id: i.def.id.clone(),
+                    params: i.params.clone(),
+                    colors: i.colors.clone(),
+                    visible: i.visible,
+                }).collect(),
+                drawings: self.drawings.snapshot(),
+                created_at: now_ms(),
+            });
+            self.next_workspace_id += 1;
+            self.active_workspace = Some(0);
+            self.mark_dirty();
+        } else {
+            let active = self.active_workspace.unwrap_or(0).min(self.workspaces.len() - 1);
+            self.switch_workspace(active);
+        }
     }
 
     // ------------------------------------------------------------------ persistence
@@ -2228,6 +2253,9 @@ impl App {
         if let Some(active) = self.active_workspace {
             if active < self.workspaces.len() && active != excluded {
                 let current = &mut self.workspaces[active];
+                if current.name == current.symbol {
+                    current.name = self.symbol.clone();
+                }
                 current.symbol = self.symbol.clone();
                 current.timeframe = self.timeframe;
                 current.account_index = Some(self.active_paper);
