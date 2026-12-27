@@ -255,7 +255,7 @@ fn render_workspace_tabs(ui: &mut egui::Ui, ctx: &Context, app: &mut App, th: &T
 
 fn window_titlebar(ctx: &Context, app: &mut App, th: &Theme) {
     TopBottomPanel::top("rchart_native_titlebar")
-        .exact_height(34.0)
+        .exact_height(30.0)
         .frame(bar_frame(th))
         .show(ctx, |ui| {
             ui.horizontal_centered(|ui| {
