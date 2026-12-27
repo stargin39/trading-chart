@@ -106,6 +106,8 @@ fn valid_candles(candles: &[Candle]) -> bool {
                 && c.high >= c.low
                 && c.high >= c.open.max(c.close)
                 && c.low <= c.open.min(c.close)
+                && c.volume.is_finite()
+                && c.volume >= 0.0
         })
         && candles.windows(2).all(|w| w[0].ts < w[1].ts)
 }
@@ -136,7 +138,7 @@ pub fn run_backtest(
     sorted.sort_by_key(|s| s.entry_index);
     let mut trades = Vec::new();
     let mut equity_curve = vec![EquityPoint {
-        ts: candles[sorted.first().map(|s| s.entry_index).unwrap_or(0)].ts,
+        ts: candles[0].ts,
         balance: config.initial_balance,
         drawdown: 0.0,
     }];
@@ -315,6 +317,33 @@ mod tests {
         let report = run_backtest(&candles, &signals, config).unwrap();
         assert!(report.net_profit < 10.0);
         assert!(report.trades[0].costs > 0.0);
+    }
+
+    #[test]
+    fn ignores_signals_while_a_position_is_open() {
+        let candles = vec![
+            c(1, 100.0, 101.0, 99.0, 100.0),
+            c(2, 100.0, 101.0, 99.0, 100.0),
+            c(3, 100.0, 112.0, 99.0, 110.0),
+            c(4, 110.0, 111.0, 109.0, 110.0),
+        ];
+        let signals = vec![
+            BacktestSignal { entry_index: 0, side: Side::Buy, qty: 1.0, stop_loss: None, take_profit: Some(110.0) },
+            BacktestSignal { entry_index: 1, side: Side::Sell, qty: 1.0, stop_loss: None, take_profit: None },
+        ];
+        let report = run_backtest(&candles, &signals, BacktestConfig::default()).unwrap();
+        assert_eq!(report.total_trades, 1);
+        assert_eq!(report.trades[0].exit_reason, "take_profit");
+    }
+
+    #[test]
+    fn empty_backtest_starts_equity_curve_at_first_candle() {
+        let candles = vec![c(10, 100.0, 101.0, 99.0, 100.0), c(20, 101.0, 102.0, 100.0, 101.0)];
+        let report = run_backtest(&candles, &[], BacktestConfig::default()).unwrap();
+        assert_eq!(report.total_trades, 0);
+        assert_eq!(report.equity_curve.len(), 1);
+        assert_eq!(report.equity_curve[0].ts, 10);
+        assert_eq!(report.profit_factor, None);
     }
 
     #[test]
