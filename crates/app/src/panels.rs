@@ -1745,6 +1745,7 @@ pub fn status_bar(ctx: &Context, app: &mut App) {
                         th.p.text_muted,
                     );
 
+                    label(ui, &app.market_session, 10.5, true, th.p.accent);
                     divider(ui, &th, 24.0, 9.0);
 
                     let (txt, col) = if app.replay.active {
