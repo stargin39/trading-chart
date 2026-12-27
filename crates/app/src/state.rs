@@ -1205,39 +1205,33 @@ impl App {
     }
 
     pub fn fetch_backtest_range(&mut self) {
+        // The dialog renderer always edits backtest_ui. Strategy Lab temporarily
+        // swaps its independent state into that slot, then restores it after
+        // rendering; the response is routed by this flag once the swap is done.
         let strategy_lab = self.dialog == Dialog::StrategyLab;
-        let (start_text, end_text) = if strategy_lab {
-            (&self.strategy_lab_ui.range_start_date, &self.strategy_lab_ui.range_end_date)
-        } else {
-            (&self.backtest_ui.range_start_date, &self.backtest_ui.range_end_date)
-        };
-        let Some(start_ms) = parse_utc_date_ms(start_text) else {
-            let target = if strategy_lab { &mut self.strategy_lab_ui } else { &mut self.backtest_ui };
-            target.range_error = Some("Start date must use YYYY-MM-DD and be a valid calendar date.".into());
+        let Some(start_ms) = parse_utc_date_ms(&self.backtest_ui.range_start_date) else {
+            self.backtest_ui.range_error = Some("Start date must use YYYY-MM-DD and be a valid calendar date.".into());
             return;
         };
-        let Some(end_day_ms) = parse_utc_date_ms(end_text) else {
-            let target = if strategy_lab { &mut self.strategy_lab_ui } else { &mut self.backtest_ui };
-            target.range_error = Some("End date must use YYYY-MM-DD and be a valid calendar date.".into());
+        let Some(end_day_ms) = parse_utc_date_ms(&self.backtest_ui.range_end_date) else {
+            self.backtest_ui.range_error = Some("End date must use YYYY-MM-DD and be a valid calendar date.".into());
             return;
         };
         let end_ms = end_day_ms.saturating_add(86_400_000 - 1);
         if end_ms < start_ms {
-            let target = if strategy_lab { &mut self.strategy_lab_ui } else { &mut self.backtest_ui };
-            target.range_error = Some("End date must be on or after the start date.".into());
+            self.backtest_ui.range_error = Some("End date must be on or after the start date.".into());
             return;
         }
         let symbol = self.symbol.clone();
         let tf = self.timeframe;
         let tx = self.data_tx.clone();
-        let target = if strategy_lab { &mut self.strategy_lab_ui } else { &mut self.backtest_ui };
-        target.range_request_id = target.range_request_id.wrapping_add(1);
-        let request_id = target.range_request_id;
-        target.range_loading = true;
-        target.range_error = None;
-        target.range_candles.clear();
-        target.range_symbol.clear();
-        target.report = None;
+        self.backtest_ui.range_request_id = self.backtest_ui.range_request_id.wrapping_add(1);
+        let request_id = self.backtest_ui.range_request_id;
+        self.backtest_ui.range_loading = true;
+        self.backtest_ui.range_error = None;
+        self.backtest_ui.range_candles.clear();
+        self.backtest_ui.range_symbol.clear();
+        self.backtest_ui.report = None;
         if let Err(error) = std::thread::Builder::new()
             .name("rchart-backtest-range".into())
             .spawn(move || {
@@ -1245,8 +1239,8 @@ impl App {
                 let _ = tx.send(FetchMsg::BacktestRange { request_id, strategy_lab, symbol, tf, result });
             })
         {
-            target.range_loading = false;
-            target.range_error = Some(format!("Could not start historical download: {error}"));
+            self.backtest_ui.range_loading = false;
+            self.backtest_ui.range_error = Some(format!("Could not start historical download: {error}"));
         }
     }
 
