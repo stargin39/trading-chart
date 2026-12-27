@@ -350,7 +350,7 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
         });
     ui.add_space(8.0);
 
-    // ---------------- balance / reset
+    // ---------------- balance adjustment / reset
     Frame::new()
         .fill(th.p.panel_alt)
         .stroke(Stroke::new(1.0, th.p.border))
@@ -358,21 +358,16 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
         .inner_margin(Margin::symmetric(10, 8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            label(ui, "STARTING BALANCE & RESET", 10.0, true, th.p.text_faint);
+            label(ui, "ACCOUNT BALANCE", 10.0, true, th.p.text_faint);
             ui.add_space(3.0);
             ui.horizontal(|ui| {
                 text_field(ui, &mut app.paper_balance_input, "10000", 118.0, th);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if btn_w(ui, "Reset account", 96.0, false, true, th)
-                        .on_hover_text("Reset balance to the amount above and clear positions, orders & history")
+                    if btn_w(ui, "Apply balance", 102.0, false, true, th)
+                        .on_hover_text("Apply a deposit or withdrawal and record it in account history")
                         .clicked()
                     {
-                        let dirty = !app.paper.positions.is_empty() || !app.paper.orders.is_empty() || !app.paper.history.is_empty();
-                        if dirty {
-                            app.paper_confirm_reset = true;
-                        } else {
-                            app.reset_paper_from_input();
-                        }
+                        app.adjust_paper_balance_from_input();
                     }
                 });
             });
@@ -380,14 +375,21 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 3.0;
                 for (label_txt, preset) in [("50", 50.0), ("1,000", 1_000.0), ("10,000", 10_000.0), ("100,000", 100_000.0)] {
-                    if btn_small(ui, label_txt, false, true, th)
-                        .on_hover_text(format!("Set starting balance to {label_txt} USD"))
-                        .clicked()
-                    {
+                    if btn_small(ui, label_txt, false, true, th).clicked() {
                         app.paper_balance_input = fmt_balance_input(preset);
                         app.paper_confirm_reset = false;
                     }
                 }
+            });
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                if btn_w(ui, "Reset account", 112.0, false, true, th)
+                    .on_hover_text("Clear active positions and orders, set a new starting balance, and preserve history")
+                    .clicked()
+                {
+                    app.paper_confirm_reset = true;
+                }
+                label(ui, "Reset is recorded; history is kept.", 10.0, false, th.p.text_faint);
             });
             if app.paper_confirm_reset {
                 ui.add_space(4.0);
@@ -395,7 +397,7 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
                 let nord = app.paper.orders.len();
                 label(
                     ui,
-                    &format!("Resetting closes {npos} position(s), cancels {nord} order(s) and clears history. Continue?"),
+                    &format!("This clears {npos} open position(s) and {nord} pending order(s). Previous history will be preserved. Continue?"),
                     10.5,
                     false,
                     th.p.warning,
@@ -409,10 +411,73 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
                         app.paper_confirm_reset = false;
                     }
                 });
-            } else {
-                ui.add_space(2.0);
-                label(ui, "Simulated funds only · resets positions, orders and history.", 10.0, false, th.p.text_faint);
             }
+        });
+    ui.add_space(8.0);
+
+    // ---------------- risk / position-size calculator
+    let calc_entry = crate::state::parse_num(&app.paper_calc_entry)
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .or(cur_price);
+    let calc_stop = crate::state::parse_num(&app.paper_calc_stop).filter(|v| v.is_finite() && *v > 0.0);
+    let risk_pct = crate::state::parse_num(&app.paper_risk_percent).filter(|v| v.is_finite() && *v > 0.0 && *v <= 100.0);
+    let rr = crate::state::parse_num(&app.paper_calc_rr).filter(|v| v.is_finite() && *v > 0.0);
+    let calc = match (calc_entry, calc_stop, risk_pct, rr) {
+        (Some(entry), Some(stop), Some(pct), Some(rr_value)) if (entry - stop).abs() > f64::EPSILON => {
+            let risk_cash = app.paper.balance * pct / 100.0;
+            let qty = risk_cash / (entry - stop).abs();
+            let target = if app.paper_side == Side::Buy {
+                entry + (entry - stop).abs() * rr_value
+            } else {
+                entry - (entry - stop).abs() * rr_value
+            };
+            Some((risk_cash, qty, target, qty * entry))
+        }
+        _ => None,
+    };
+    Frame::new()
+        .fill(th.p.panel_alt)
+        .stroke(Stroke::new(1.0, th.p.border))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::symmetric(10, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            label(ui, "RISK & CAPITAL CALCULATOR", 10.0, true, th.p.text_faint);
+            ui.add_space(3.0);
+            ui.horizontal(|ui| {
+                label(ui, "Risk %", 12.0, false, th.p.text_muted);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    text_field(ui, &mut app.paper_risk_percent, "1", 90.0, th);
+                });
+            });
+            ui.horizontal(|ui| {
+                label(ui, "Entry price", 12.0, false, th.p.text_muted);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    text_field(ui, &mut app.paper_calc_entry, "Live price", 110.0, th);
+                });
+            });
+            ui.horizontal(|ui| {
+                label(ui, "Stop loss", 12.0, false, th.p.text_muted);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    text_field(ui, &mut app.paper_calc_stop, "Required", 110.0, th);
+                });
+            });
+            ui.horizontal(|ui| {
+                label(ui, "Reward / risk", 12.0, false, th.p.text_muted);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    text_field(ui, &mut app.paper_calc_rr, "2", 90.0, th);
+                });
+            });
+            ui.add_space(3.0);
+            if let Some((risk_cash, qty, target, notional)) = calc {
+                kv_colored(ui, "Maximum planned loss", &format!("{} USD", fmt_price(risk_cash, 2)), th.p.down, th);
+                kv(ui, "Position quantity", &fmt_qty_input(qty), th);
+                kv(ui, "Estimated notional", &format!("{} USD", fmt_price(notional, 2)), th);
+                kv(ui, "Take-profit price", &fmt_price_auto(target), th);
+            } else {
+                label(ui, "Enter a valid stop, risk % (0–100) and reward/risk to calculate size.", 10.5, false, th.p.text_faint);
+            }
+            label(ui, "Linear price × quantity estimate; contract / lot specifications vary by market.", 9.5, false, th.p.text_faint);
         });
     ui.add_space(10.0);
 
@@ -471,7 +536,21 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
         }
     }
     let base = symbol_info(&app.symbol).base.clone();
-    if app.paper_type != OrderType::Market {
+    if app.paper_type == OrderType::Market {
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut app.paper_market_custom, "Use manual execution price");
+        });
+        if app.paper_market_custom {
+            ui.horizontal(|ui| {
+                label(ui, "Execution price", 12.0, false, th.p.text_muted);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    text_field(ui, &mut app.paper_price, "Manual price", 140.0, th);
+                });
+            });
+        } else {
+            label(ui, "Market orders use the current live price.", 10.0, false, th.p.text_faint);
+        }
+    } else {
         let t = if app.paper_type == OrderType::Limit { "Limit price" } else { "Stop price" };
         ui.horizontal(|ui| {
             label(ui, &format!("{t} (USD)"), 12.0, false, th.p.text_muted);
@@ -488,7 +567,11 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
     });
     // quick sizing: 25% / 50% / 75% / Max of buying power
     let ref_price = if app.paper_type == OrderType::Market {
-        cur_price
+        if app.paper_market_custom {
+            crate::state::parse_num(&app.paper_price).filter(|p| *p > 0.0)
+        } else {
+            cur_price
+        }
     } else {
         crate::state::parse_num(&app.paper_price).filter(|p| *p > 0.0).or(cur_price)
     };
@@ -684,7 +767,7 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
 
     // ---------------- trade history (full, scrollable)
     let hist_total = app.paper.history.len();
-    let closed: Vec<f64> = app.paper.history.iter().filter(|f| f.kind != "open" && f.kind != "order").map(|f| f.pnl).collect();
+    let closed: Vec<f64> = app.paper.history.iter().filter(|f| matches!(f.kind.as_str(), "close" | "sl" | "tp")).map(|f| f.pnl).collect();
     let wins = closed.iter().filter(|p| **p > 0.0).count();
     let win_rate = if closed.is_empty() { 0.0 } else { wins as f64 / closed.len() as f64 * 100.0 };
     let net_closed: f64 = closed.iter().sum();
@@ -726,6 +809,8 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 for f in app.paper.history.iter().rev() {
                     let (kind_txt, kind_col) = match (f.kind.as_str(), f.side) {
+                        ("balance", _) => ("BALANCE CHANGE", th.p.accent),
+                        ("reset", _) => ("ACCOUNT RESET", th.p.warning),
                         ("open", Side::Buy) => ("BUY OPEN", th.p.buy),
                         ("open", Side::Sell) => ("SELL OPEN", th.p.sell),
                         ("order", Side::Buy) => ("BUY FILL", th.p.buy),
@@ -740,14 +825,28 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
                     if resp.hovered() {
                         ui.painter().rect_filled(rect, CornerRadius::same(4), th.p.hover);
                     }
-                    let sym = symbol_info(&f.symbol).ticker().to_string();
-                    let top = format!("{kind_txt}  {sym}  {}", rchart_core::fmt_qty(f.qty));
+                    let sym = if matches!(f.kind.as_str(), "balance" | "reset") {
+                        "ACCOUNT".to_string()
+                    } else {
+                        symbol_info(&f.symbol).ticker().to_string()
+                    };
+                    let top = if matches!(f.kind.as_str(), "balance" | "reset") {
+                        format!("{kind_txt}  {sym}")
+                    } else {
+                        format!("{kind_txt}  {sym}  {}", rchart_core::fmt_qty(f.qty))
+                    };
                     ui.painter().text(pos2(rect.left() + 4.0, rect.top() + 11.0), Align2::LEFT_CENTER, top, font(11.0, true), kind_col);
                     let when = fmt_utc_datetime(f.ts);
-                    let bottom = format!("@ {}  ·  {}", fmt_price_auto(f.price), when);
+                    let bottom = if matches!(f.kind.as_str(), "balance" | "reset") {
+                        format!("Balance → {}  ·  {}", fmt_price(f.price, 2), when)
+                    } else {
+                        format!("@ {}  ·  {}", fmt_price_auto(f.price), when)
+                    };
                     ui.painter().text(pos2(rect.left() + 4.0, rect.top() + 25.0), Align2::LEFT_CENTER, bottom, font(10.0, false), th.p.text_muted);
                     let (txt, col) = if f.kind == "open" || f.kind == "order" {
                         ("—".to_string(), th.p.text_faint)
+                    } else if f.kind == "reset" {
+                        ("RESET".to_string(), th.p.warning)
                     } else {
                         (format!("{}{:.2}", if f.pnl >= 0.0 { "+" } else { "" }, f.pnl), pnl_col(f.pnl))
                     };
