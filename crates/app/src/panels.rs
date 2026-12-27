@@ -199,8 +199,94 @@ fn paint_sliders_glyph(p: &Painter, rect: Rect, color: Color32, _bg: Color32) {
     }
 }
 
+
+fn render_workspace_tabs(ui: &mut egui::Ui, ctx: &Context, app: &mut App, th: &Theme) {
+    ui.add_space(5.0);
+    egui::ScrollArea::horizontal().id_salt("workspace_tabs_scroll").max_width(310.0)
+        .auto_shrink([false, true]).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            let tabs: Vec<(usize, u64, String, crate::state::WorkspaceKind)> = app.workspaces.iter()
+                .enumerate().map(|(i, ws)| (i, ws.id, ws.name.clone(), ws.kind)).collect();
+            let drag_id = egui::Id::new("workspace_tab_drag_source");
+            let mut drop_target = None;
+            for (i, id, name, kind) in tabs {
+                let width = (ui.painter().layout_no_wrap(name.clone(), font(11.5, app.active_workspace == Some(i)), th.p.text).size().x + 38.0).clamp(82.0, 142.0);
+                let (r, _) = ui.allocate_exact_size(vec2(width, 29.0), Sense::hover());
+                let resp = ui.interact(r, ui.id().with(("workspace_tab", id)), Sense::click_and_drag());
+                let active = app.active_workspace == Some(i);
+                if active { ui.painter().rect_filled(r.shrink2(vec2(1.0, 1.0)), CornerRadius::same(6), th.p.selected); }
+                else if resp.hovered() { ui.painter().rect_filled(r.shrink2(vec2(1.0, 1.0)), CornerRadius::same(6), th.p.hover); }
+                ui.painter().text(pos2(r.left()+9.0, r.center().y), Align2::LEFT_CENTER, &name, font(11.5, active), if active { th.p.sel_text } else { th.p.text_muted });
+                ui.painter().text(pos2(r.right()-13.0, r.center().y), Align2::CENTER_CENTER, "×", font(13.0, false), th.p.text_faint);
+                if resp.clicked() {
+                    let close_hit = ctx.input(|inp| inp.pointer.interact_pos()).is_some_and(|p| p.x >= r.right() - 23.0);
+                    if close_hit { app.delete_workspace(i); } else if !active { app.switch_workspace(i); }
+                }
+                if resp.middle_clicked() { app.delete_workspace(i); }
+                if resp.drag_started() { ctx.data_mut(|d| d.insert_temp(drag_id, i)); }
+                if resp.hovered() && ctx.input(|inp| inp.pointer.any_released()) { drop_target = Some(i); }
+                resp.on_hover_text(format!("{} · drag to reorder · middle-click to close", kind.label()));
+            }
+            if ctx.input(|inp| inp.pointer.any_released()) {
+                if let (Some(from), Some(to)) = (ctx.data(|d| d.get_temp::<usize>(drag_id)), drop_target) {
+                    if from != to && from < app.workspaces.len() && to < app.workspaces.len() {
+                        let item = app.workspaces.remove(from);
+                        app.workspaces.insert(to, item);
+                        app.active_workspace = match app.active_workspace {
+                            Some(a) if a == from => Some(to),
+                            Some(a) if from < a && a <= to => Some(a - 1),
+                            Some(a) if to <= a && a < from => Some(a + 1),
+                            other => other,
+                        };
+                        app.mark_dirty();
+                    }
+                }
+                ctx.data_mut(|d| d.remove::<usize>(drag_id));
+            }
+            if flat_icon_btn(ui, th, Icon::Plus, "Create workspace", false, true, 28.0).clicked() {
+                app.new_workspace_open = true;
+                app.new_workspace_name = app.symbol.clone();
+                app.dialog = Dialog::Workspace;
+            }
+        });
+    });
+}
+
+
+fn window_titlebar(ctx: &Context, app: &mut App, th: &Theme) {
+    TopBottomPanel::top("rchart_native_titlebar")
+        .exact_height(34.0)
+        .frame(bar_frame(th))
+        .show(ctx, |ui| {
+            ui.horizontal_centered(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.small_button("×").on_hover_text("Close window").clicked() {
+                        ctx.send_viewport_cmd(ViewportCommand::Close);
+                    }
+                    let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+                    if ui.small_button(if maximized { "❐" } else { "□" })
+                        .on_hover_text("Maximize / restore")
+                        .clicked()
+                    {
+                        ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
+                    }
+                    if ui.small_button("—").on_hover_text("Minimize").clicked() {
+                        ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+                    }
+                    render_workspace_tabs(ui, ctx, app, th);
+                    let (r, drag) = ui.allocate_exact_size(vec2(118.0, 30.0), Sense::click_and_drag());
+                    ui.painter().text(r.left_center() + vec2(5.0, 0.0), Align2::LEFT_CENTER, "RustChart", font(12.0, true), th.p.text_muted);
+                    if drag.drag_started() {
+                        ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                    }
+                });
+            });
+        });
+}
+
 pub fn top_bar(ctx: &Context, app: &mut App) {
     let th = app.th.clone();
+    window_titlebar(ctx, app, &th);
     TopBottomPanel::top("rchart_top")
         .exact_height(TOP_BAR_H)
         .frame(bar_frame(&th))
@@ -239,52 +325,6 @@ pub fn top_bar(ctx: &Context, app: &mut App) {
                     app.dialog = Dialog::Shortcuts;
                 }
                 ui.add_space(4.0);
-                // Browser-like workspace tabs. Tabs are independent saved chart contexts.
-                let workspace_tabs: Vec<(usize, u64, String, crate::state::WorkspaceKind)> = app.workspaces.iter().enumerate()
-                    .map(|(i, ws)| (i, ws.id, ws.name.clone(), ws.kind)).collect();
-                let drag_id = egui::Id::new("workspace_tab_drag_source");
-                let mut drop_target: Option<usize> = None;
-                for (i, id, name, kind) in workspace_tabs {
-                    let width = (ui.painter().layout_no_wrap(name.clone(), font(11.5, app.active_workspace == Some(i)), th.p.text).size().x + 38.0).clamp(82.0, 142.0);
-                    let (r, resp) = ui.allocate_exact_size(vec2(width, 29.0), Sense::hover());
-                    let resp = ui.interact(r, ui.id().with(("workspace_tab", id)), Sense::click_and_drag());
-                    let active = app.active_workspace == Some(i);
-                    if active { ui.painter().rect_filled(r.shrink2(vec2(1.0, 1.0)), CornerRadius::same(6), th.p.selected); }
-                    else if resp.hovered() { ui.painter().rect_filled(r.shrink2(vec2(1.0, 1.0)), CornerRadius::same(6), th.p.hover); }
-                    ui.painter().text(pos2(r.left()+9.0, r.center().y), Align2::LEFT_CENTER, &name, font(11.5, active), if active { th.p.sel_text } else { th.p.text_muted });
-                    ui.painter().text(pos2(r.right()-13.0, r.center().y), Align2::CENTER_CENTER, "×", font(13.0, false), th.p.text_faint);
-                    if resp.clicked() {
-                        let close_hit = ctx.input(|inp| inp.pointer.interact_pos()).is_some_and(|p| p.x >= r.right() - 23.0);
-                        if close_hit { app.delete_workspace(i); }
-                        else if !active { app.switch_workspace(i); }
-                    }
-                    if resp.middle_clicked() { app.delete_workspace(i); }
-                    if resp.drag_started() { ctx.data_mut(|d| d.insert_temp(drag_id, i)); }
-                    if resp.hovered() && ctx.input(|inp| inp.pointer.any_released()) { drop_target = Some(i); }
-                    resp.on_hover_text(format!("{} · drag to reorder · middle-click to close", kind.label()));
-                }
-                if ctx.input(|inp| inp.pointer.any_released()) {
-                    if let (Some(from), Some(to)) = (ctx.data(|d| d.get_temp::<usize>(drag_id)), drop_target) {
-                        if from != to && from < app.workspaces.len() && to < app.workspaces.len() {
-                            let item = app.workspaces.remove(from);
-                            app.workspaces.insert(to, item);
-                            app.active_workspace = match app.active_workspace {
-                                Some(a) if a == from => Some(to),
-                                Some(a) if from < a && a <= to => Some(a - 1),
-                                Some(a) if to <= a && a < from => Some(a + 1),
-                                other => other,
-                            };
-                            app.mark_dirty();
-                        }
-                    }
-                    ctx.data_mut(|d| d.remove::<usize>(drag_id));
-                }
-                if flat_icon_btn(ui, &th, Icon::Plus, "Create new workspace tab", false, true, 28.0).clicked() {
-                    app.new_workspace_open = true;
-                    app.new_workspace_name = format!("Workspace {}", app.next_workspace_id);
-                    app.dialog = Dialog::Workspace;
-                }
-
                 // ---- symbol selector (ticker + description + caret)
                 let info = symbol_info(&app.symbol);
                 let ticker = info.ticker().to_string();
@@ -623,6 +663,9 @@ pub fn top_bar(ctx: &Context, app: &mut App) {
                             app.persist();
                             app.toast("Layout saved");
                         }
+                    }
+                    if flat_icon_btn(ui, &th, Icon::Bell, "Alerts", app.dialog == Dialog::Alerts, true, 30.0).clicked() {
+                        app.dialog = if app.dialog == Dialog::Alerts { Dialog::None } else { Dialog::Alerts };
                     }
                 });
             });

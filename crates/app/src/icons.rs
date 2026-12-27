@@ -272,22 +272,32 @@ pub fn paint_icon(painter: &Painter, icon: Icon, rect: Rect, color: Color32, bg:
             line(p(0.69, 0.38), p(0.69, 0.62));
         }
         Icon::Long => {
-            let rr = Rect::from_min_max(p(0.44, 0.14), p(0.88, 0.62));
-            painter.rect_filled(rr, CornerRadius::same(1), alpha(color, 0.16));
-            painter.rect_stroke(rr, CornerRadius::same(1), stroke, egui::StrokeKind::Middle);
-            let a = p(0.22, 0.88);
-            let tip = p(0.22, 0.38);
-            line(a, tip);
-            filled_head(tip, a, r * 0.24);
+            // TradingView-inspired long-position glyph: reward above entry, risk below.
+            let reward = Rect::from_min_max(p(0.28, 0.10), p(0.78, 0.48));
+            let risk = Rect::from_min_max(p(0.28, 0.52), p(0.78, 0.90));
+            painter.rect_filled(reward, CornerRadius::same(1), alpha(color, 0.20));
+            painter.rect_filled(risk, CornerRadius::same(1), alpha(color, 0.08));
+            painter.rect_stroke(reward, CornerRadius::same(1), stroke, egui::StrokeKind::Middle);
+            painter.rect_stroke(risk, CornerRadius::same(1), thin, egui::StrokeKind::Middle);
+            line(p(0.12, 0.50), p(0.90, 0.50));
+            line(p(0.50, 0.84), p(0.50, 0.18));
+            filled_head(p(0.50, 0.12), p(0.50, 0.32), r * 0.18);
+            handle(p(0.28, 0.50), r * 0.045);
+            handle(p(0.78, 0.50), r * 0.045);
         }
         Icon::Short => {
-            let rr = Rect::from_min_max(p(0.12, 0.38), p(0.56, 0.86));
-            painter.rect_filled(rr, CornerRadius::same(1), alpha(color, 0.16));
-            painter.rect_stroke(rr, CornerRadius::same(1), stroke, egui::StrokeKind::Middle);
-            let a = p(0.78, 0.12);
-            let tip = p(0.78, 0.62);
-            line(a, tip);
-            filled_head(tip, a, r * 0.24);
+            // Mirrored short-position glyph: risk above entry, reward below.
+            let risk = Rect::from_min_max(p(0.28, 0.10), p(0.78, 0.48));
+            let reward = Rect::from_min_max(p(0.28, 0.52), p(0.78, 0.90));
+            painter.rect_filled(risk, CornerRadius::same(1), alpha(color, 0.08));
+            painter.rect_filled(reward, CornerRadius::same(1), alpha(color, 0.20));
+            painter.rect_stroke(risk, CornerRadius::same(1), thin, egui::StrokeKind::Middle);
+            painter.rect_stroke(reward, CornerRadius::same(1), stroke, egui::StrokeKind::Middle);
+            line(p(0.12, 0.50), p(0.90, 0.50));
+            line(p(0.50, 0.16), p(0.50, 0.82));
+            filled_head(p(0.50, 0.90), p(0.50, 0.70), r * 0.18);
+            handle(p(0.28, 0.50), r * 0.045);
+            handle(p(0.78, 0.50), r * 0.045);
         }
         Icon::Brush => {
             // Smooth S-shaped paint stroke with a brush tip.
