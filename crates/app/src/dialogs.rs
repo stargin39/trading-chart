@@ -1166,82 +1166,89 @@ fn shortcuts_dialog(ctx: &egui::Context, app: &mut App) {
 
 fn workspace_dialog(ctx: &egui::Context, app: &mut crate::state::App) {
     let th = app.th.clone();
-    egui::Window::new("Workspaces")
+    let mut close = false;
+    egui::Window::new("Create workspace")
+        .id(egui::Id::new("workspace_manager_dialog"))
+        .title_bar(false)
         .collapsible(false)
         .resizable(true)
-        .default_width(420.0)
+        .default_size([560.0, 520.0])
+        .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+        .frame(window_frame(&th))
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
-                if ui.button("New Workspace").clicked() {
-                    app.new_workspace_open = true;
-                }
-                if ui.button("Close").clicked() {
-                    app.dialog = Dialog::None;
+                ui.vertical(|ui| {
+                    label(ui, "Create a workspace", 18.0, true, th.p.text);
+                    label(ui, "Choose a workspace type and give this tab a name.", 11.5, false, th.p.text_muted);
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if icon_btn(ui, Icon::Close, "Close", false, true, &th, 28.0).clicked() { close = true; }
+                });
+            });
+            ui.add_space(12.0);
+            label(ui, "WORKSPACE NAME", 10.0, true, th.p.text_faint);
+            ui.add_space(4.0);
+            ui.add(egui::TextEdit::singleline(&mut app.new_workspace_name).desired_width(f32::INFINITY).hint_text("e.g. Gold analysis"));
+            ui.add_space(14.0);
+            label(ui, "CHOOSE WORKSPACE TYPE", 10.0, true, th.p.text_faint);
+            ui.add_space(7.0);
+            let kinds = [
+                (crate::state::WorkspaceKind::Chart, "Chart", "Technical analysis · symbols · indicators"),
+                (crate::state::WorkspaceKind::TradingAccount, "Trading", "Paper account · orders · positions"),
+                (crate::state::WorkspaceKind::Backtesting, "Backtesting", "Historical strategy testing"),
+                (crate::state::WorkspaceKind::StrategyLab, "Strategy Lab", "Build and evaluate strategies"),
+            ];
+            egui::Grid::new("workspace_type_cards").num_columns(2).spacing([10.0, 10.0]).show(ui, |ui| {
+                for (idx, (kind, title, subtitle)) in kinds.iter().enumerate() {
+                    let selected = app.new_workspace_kind == *kind;
+                    Frame::new()
+                        .fill(if selected { th.p.selected } else { th.p.panel })
+                        .stroke(Stroke::new(if selected { 1.5 } else { 1.0 }, if selected { th.p.accent } else { th.p.border }))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(Margin::same(12))
+                        .show(ui, |ui| {
+                            ui.set_min_width(220.0);
+                            let resp = ui.allocate_response(vec2(ui.available_width(), 58.0), Sense::click());
+                            ui.painter().text(pos2(resp.rect.left(), resp.rect.top()+12.0), Align2::LEFT_CENTER, *title, font(13.0, true), if selected { th.p.sel_text } else { th.p.text });
+                            ui.painter().text(pos2(resp.rect.left(), resp.rect.top()+35.0), Align2::LEFT_CENTER, *subtitle, font(10.0, false), th.p.text_muted);
+                            if resp.clicked() { app.new_workspace_kind = *kind; }
+                            if selected { ui.painter().circle_filled(pos2(resp.rect.right()-8.0,resp.rect.top()+12.0),4.0,th.p.accent); }
+                        });
+                    if idx % 2 == 1 { ui.end_row(); }
                 }
             });
-            ui.separator();
-            if app.new_workspace_open {
-                ui.label("Name:");
-                ui.text_edit_singleline(&mut app.new_workspace_name);
-                ui.label("Type:");
-                ui.horizontal(|ui| {
-                    for k in [
-                        crate::state::WorkspaceKind::Chart,
-                        crate::state::WorkspaceKind::TradingAccount,
-                        crate::state::WorkspaceKind::Backtesting,
-                        crate::state::WorkspaceKind::StrategyLab,
-                    ] {
-                        if ui
-                            .selectable_label(app.new_workspace_kind == k, k.label())
-                            .clicked()
-                        {
-                            app.new_workspace_kind = k;
-                        }
+            ui.add_space(14.0);
+            ui.horizontal(|ui| {
+                label(ui, &format!("{} saved workspace(s)", app.workspaces.len()), 10.5, false, th.p.text_muted);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if btn_primary(ui, "Create workspace", th.p.accent, Color32::WHITE, 150.0, 32.0, !app.new_workspace_name.trim().is_empty()).clicked() {
+                        app.create_workspace(app.new_workspace_name.trim().to_string(), app.new_workspace_kind);
+                        app.dialog = Dialog::None;
+                    }
+                    if btn_small(ui, "Cancel", false, true, &th).clicked() { close = true; }
+                });
+            });
+            if !app.workspaces.is_empty() {
+                ui.add_space(12.0);
+                hsep(ui, &th);
+                ui.add_space(7.0);
+                label(ui, "EXISTING WORKSPACES", 10.0, true, th.p.text_faint);
+                let mut activate = None;
+                let mut delete = None;
+                egui::ScrollArea::vertical().max_height(120.0).show(ui, |ui| {
+                    for (i, ws) in app.workspaces.iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            if ui.selectable_label(app.active_workspace == Some(i), &ws.name).clicked() { activate = Some(i); }
+                            label(ui, ws.kind.label(), 10.0, false, th.p.text_muted);
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if btn_small(ui, "×", false, true, &th).clicked() { delete = Some(i); }
+                            });
+                        });
                     }
                 });
-                ui.horizontal(|ui| {
-                    if ui.button("Create").clicked() && !app.new_workspace_name.is_empty() {
-                        app.create_workspace(
-                            app.new_workspace_name.clone(),
-                            app.new_workspace_kind,
-                        );
-                    }
-                    if ui.button("Cancel").clicked() {
-                        app.new_workspace_open = false;
-                    }
-                });
-                ui.separator();
-            }
-            let mut to_delete = None;
-            let mut to_activate = None;
-            for (i, ws) in app.workspaces.iter().enumerate() {
-                ui.horizontal(|ui| {
-                    let active = app.active_workspace == Some(i);
-                    if ui.selectable_label(active, &ws.name).clicked() && !active {
-                        to_activate = Some(i);
-                    }
-                    ui.label(ws.kind.label());
-                    if let Some(account) = ws.account_index {
-                        let account_name = app
-                            .paper_account_names
-                            .get(account)
-                            .map(String::as_str)
-                            .unwrap_or("Unlinked");
-                        ui.label(format!("· {}", account_name));
-                    }
-                    if ui.small_button("Delete").clicked() {
-                        to_delete = Some(i);
-                    }
-                });
-            }
-            if let Some(i) = to_activate {
-                app.switch_workspace(i);
-            }
-            if let Some(i) = to_delete {
-                app.delete_workspace(i);
-            }
-            if app.workspaces.is_empty() {
-                ui.label("No workspaces yet.");
+                if let Some(i) = activate { app.switch_workspace(i); app.dialog = Dialog::None; }
+                if let Some(i) = delete { app.delete_workspace(i); }
             }
         });
+    if close { app.new_workspace_open = false; app.dialog = Dialog::None; }
 }
