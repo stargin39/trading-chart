@@ -56,6 +56,7 @@ pub enum Icon {
     Dot,
     TrashAll,
     Target,
+    Calculator,
     MagnetOff,
     Save,
 }
@@ -602,6 +603,16 @@ pub fn paint_icon(painter: &Painter, icon: Icon, rect: Rect, color: Color32, bg:
             circle(c, r * 0.32, stroke);
             circle(c, r * 0.14, stroke);
             painter.circle_filled(c, r * 0.05, color);
+        }
+        Icon::Calculator => {
+            let body = Rect::from_min_max(p(0.20, 0.08), p(0.80, 0.92));
+            painter.rect_stroke(body, CornerRadius::same(3), stroke, egui::StrokeKind::Middle);
+            let display = Rect::from_min_max(p(0.30, 0.18), p(0.70, 0.36));
+            painter.rect_filled(display, CornerRadius::same(1), alpha(color, 0.18));
+            painter.rect_stroke(display, CornerRadius::same(1), thin, egui::StrokeKind::Middle);
+            for (x, y) in [(0.34,0.52),(0.50,0.52),(0.66,0.52),(0.34,0.70),(0.50,0.70),(0.66,0.70)] {
+                painter.circle_filled(p(x,y), r * 0.035, color);
+            }
         }
         Icon::Save => {
             let body = Rect::from_min_max(p(0.16, 0.16), p(0.84, 0.84));
