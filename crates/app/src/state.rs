@@ -1242,10 +1242,7 @@ FetchMsg::Tickers { result } => {
 
     pub fn place_paper_order(&mut self) {
         let sym = self.symbol.clone();
-        let Some(last) = self.current_price() else {
-            self.paper_msg = Some(("No live price for this symbol".into(), false));
-            return;
-        };
+        let last = self.current_price();
         let qty = match parse_num(&self.paper_qty) {
             Some(q) if q > 0.0 => q,
             _ => {
@@ -1261,7 +1258,13 @@ FetchMsg::Tickers { result } => {
                     return;
                 }
             },
-            OrderType::Market => last,
+            OrderType::Market => match last {
+                Some(p) => p,
+                None => {
+                    self.paper_msg = Some(("No live price. Enable manual execution price to enter one.".into(), false));
+                    return;
+                }
+            },
             _ => match parse_num(&self.paper_price) {
                 Some(p) if p > 0.0 => p,
                 _ => {
