@@ -13,7 +13,7 @@ use egui::{
     pos2, vec2, Align, Align2, Color32, CornerRadius, Id, Key, Layout, Order, Rect, RichText,
     Sense, Stroke, Ui,
 };
-use rchart_core::{fmt_price, fmt_qty, AlertCondition, IndicatorCategory};
+use rchart_core::{fmt_price, fmt_qty, fmt_utc_datetime, AlertCondition, IndicatorCategory};
 use rchart_data::{search_symbols, symbol_info};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -167,7 +167,7 @@ fn backtest_dialog(ctx: &egui::Context, app: &mut App) {
                 ui.add(egui::Slider::new(&mut app.backtest_ui.end_index, app.backtest_ui.start_index..=max).text("To bar"));
                 let first = &app.candles[app.backtest_ui.start_index];
                 let last = &app.candles[app.backtest_ui.end_index];
-                ui.label(RichText::new(format!("{} → {}", first.ts, last.ts)).color(th.p.text_muted));
+                ui.label(RichText::new(format!("{} → {}", fmt_utc_datetime(first.ts), fmt_utc_datetime(last.ts))).color(th.p.text_muted));
             } else {
                 ui.label(RichText::new("At least two loaded candles are required.").color(th.p.down));
             }
