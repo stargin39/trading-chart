@@ -41,7 +41,9 @@ pub struct Palette {
 pub fn hex(s: &str) -> Color32 {
     let s = s.trim_start_matches('#');
     let parse = |i: usize| -> u8 {
-        s.get(i..i + 2).and_then(|x| u8::from_str_radix(x, 16).ok()).unwrap_or(0)
+        s.get(i..i + 2)
+            .and_then(|x| u8::from_str_radix(x, 16).ok())
+            .unwrap_or(0)
     };
     match s.len() {
         6 => Color32::from_rgb(parse(0), parse(2), parse(4)),
@@ -135,7 +137,11 @@ impl Theme {
     }
 
     pub fn dir_color(&self, up: bool) -> Color32 {
-        if up { self.p.up } else { self.p.down }
+        if up {
+            self.p.up
+        } else {
+            self.p.down
+        }
     }
 
     /// Palette used for indicator plots (TradingView-like plot colours).

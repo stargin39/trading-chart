@@ -65,7 +65,10 @@ impl DrawingKind {
     pub fn anchor_count(self) -> usize {
         match self {
             DrawingKind::TextNote | DrawingKind::HorizontalRay => 1,
-            DrawingKind::ParallelChannel | DrawingKind::Pitchfork | DrawingKind::Triangle | DrawingKind::FibExtension => 3,
+            DrawingKind::ParallelChannel
+            | DrawingKind::Pitchfork
+            | DrawingKind::Triangle
+            | DrawingKind::FibExtension => 3,
             DrawingKind::FibChannel | DrawingKind::GannFan => 2,
             DrawingKind::TrendLine
             | DrawingKind::Ray
@@ -283,7 +286,22 @@ mod tests {
         assert_eq!(ShortPosition.label(), "Short Position");
         assert_eq!(Brush.label(), "Brush");
 
-        for k in [TrendLine, Ray, ExtendedLine, HorizontalLine, VerticalLine, Arrow, Measure, LongPosition, ShortPosition, Rectangle, Ellipse, FibRetracement, FibChannel, GannFan] {
+        for k in [
+            TrendLine,
+            Ray,
+            ExtendedLine,
+            HorizontalLine,
+            VerticalLine,
+            Arrow,
+            Measure,
+            LongPosition,
+            ShortPosition,
+            Rectangle,
+            Ellipse,
+            FibRetracement,
+            FibChannel,
+            GannFan,
+        ] {
             assert_eq!(k.anchor_count(), 2, "{:?}", k);
             assert!(!k.is_polyline());
         }
@@ -306,7 +324,13 @@ mod tests {
         assert!(line.text.is_empty());
         assert_eq!(line.color, "#112233");
 
-        for k in [DrawingKind::ParallelChannel, DrawingKind::FibChannel, DrawingKind::Rectangle, DrawingKind::Ellipse, DrawingKind::FibRetracement] {
+        for k in [
+            DrawingKind::ParallelChannel,
+            DrawingKind::FibChannel,
+            DrawingKind::Rectangle,
+            DrawingKind::Ellipse,
+            DrawingKind::FibRetracement,
+        ] {
             let d = Drawing::new(7, k, pts.clone(), "#AABBCC");
             assert_eq!(d.fill_color.as_deref(), Some("#AABBCC33"), "{:?}", k);
             assert_eq!(d.id, 7);
@@ -336,7 +360,10 @@ mod tests {
     #[test]
     fn fib_labels() {
         let labels: Vec<String> = FIB_LEVELS.iter().map(|l| fib_label(*l)).collect();
-        assert_eq!(labels, vec!["0", "0.236", "0.382", "0.5", "0.618", "0.786", "1"]);
+        assert_eq!(
+            labels,
+            vec!["0", "0.236", "0.382", "0.5", "0.618", "0.786", "1"]
+        );
         assert_eq!(fib_label(0.0), "0");
         assert_eq!(fib_label(1.0), "1");
         assert_eq!(fib_label(0.236), "0.236");
@@ -388,7 +415,12 @@ mod tests {
         let id2 = store.add(Drawing::new(10, DrawingKind::Arrow, pts.clone(), "#fff"));
         assert_eq!(id2, 10);
         assert_eq!(store.next_id, 11);
-        let id3 = store.add(Drawing::new(0, DrawingKind::Rectangle, pts.clone(), "#abcdef"));
+        let id3 = store.add(Drawing::new(
+            0,
+            DrawingKind::Rectangle,
+            pts.clone(),
+            "#abcdef",
+        ));
         assert_eq!(id3, 11);
         assert_eq!(store.next_id, 12);
         assert_eq!(store.drawings.len(), 3);
@@ -414,10 +446,20 @@ mod tests {
     fn store_snapshot_restore() {
         let mut store = DrawingStore::default();
         let pts = vec![pt(0.0, 1.0), pt(1.0, 2.0)];
-        let id = store.add(Drawing::new(0, DrawingKind::VerticalLine, pts.clone(), "#fff"));
+        let id = store.add(Drawing::new(
+            0,
+            DrawingKind::VerticalLine,
+            pts.clone(),
+            "#fff",
+        ));
         let snap = store.snapshot();
         assert!(store.remove(id));
-        store.add(Drawing::new(0, DrawingKind::TextNote, vec![pt(5.0, 5.0)], "#000"));
+        store.add(Drawing::new(
+            0,
+            DrawingKind::TextNote,
+            vec![pt(5.0, 5.0)],
+            "#000",
+        ));
         assert_eq!(store.drawings.len(), 1);
         store.restore(snap.clone());
         assert_eq!(store.drawings, snap);

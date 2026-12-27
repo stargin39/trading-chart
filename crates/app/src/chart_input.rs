@@ -12,12 +12,21 @@ use rchart_core::{Candle, ChartPoint, Drawing, DrawingKind, Timeframe};
 pub const DRAW_DEFAULT_COLOR: &str = "#4c8dff";
 
 /// Commit a new drawing to the store (with undo snapshot), select it and return to cursor.
-pub fn finalize(app: &mut App, kind: DrawingKind, points: Vec<ChartPoint>, color: &str, text: String) {
+pub fn finalize(
+    app: &mut App,
+    kind: DrawingKind,
+    points: Vec<ChartPoint>,
+    color: &str,
+    text: String,
+) {
     if points.is_empty() {
         app.draft = None;
         return;
     }
-    if points.iter().any(|p| !p.ts.is_finite() || !p.price.is_finite() || p.price <= 0.0) {
+    if points
+        .iter()
+        .any(|p| !p.ts.is_finite() || !p.price.is_finite() || p.price <= 0.0)
+    {
         app.draft = None;
         return;
     }
@@ -48,8 +57,18 @@ pub fn confirm_text_note(app: &mut App) {
     }
     if let Some(dr) = app.draft.clone() {
         if dr.kind == DrawingKind::TextNote && !dr.points.is_empty() {
-            let shown = if text.is_empty() { "Note".to_string() } else { text };
-            finalize(app, DrawingKind::TextNote, vec![dr.points[0]], DRAW_DEFAULT_COLOR, shown);
+            let shown = if text.is_empty() {
+                "Note".to_string()
+            } else {
+                text
+            };
+            finalize(
+                app,
+                DrawingKind::TextNote,
+                vec![dr.points[0]],
+                DRAW_DEFAULT_COLOR,
+                shown,
+            );
         }
     }
 }
@@ -69,7 +88,11 @@ fn handle_tool_click(
             finalize(app, kind, vec![a], DRAW_DEFAULT_COLOR, String::new());
         }
         DrawingKind::TextNote => {
-            app.draft = Some(DraftState { kind, points: vec![a], start_px: None });
+            app.draft = Some(DraftState {
+                kind,
+                points: vec![a],
+                start_px: None,
+            });
             app.text_dialog_value.clear();
             app.text_edit_id = None;
             app.dialog = Dialog::TextNote;
@@ -77,7 +100,11 @@ fn handle_tool_click(
         DrawingKind::Brush => {
             let mut dr = match app.draft.take() {
                 Some(dr) if dr.kind == DrawingKind::Brush => dr,
-                _ => DraftState { kind, points: Vec::new(), start_px: None },
+                _ => DraftState {
+                    kind,
+                    points: Vec::new(),
+                    start_px: None,
+                },
             };
             if double_click && dr.points.len() >= 2 {
                 finalize(app, kind, dr.points, DRAW_DEFAULT_COLOR, String::new());
@@ -89,7 +116,11 @@ fn handle_tool_click(
         _ => {
             let mut dr = match app.draft.take() {
                 Some(dr) if dr.kind == kind => dr,
-                _ => DraftState { kind, points: Vec::new(), start_px: None },
+                _ => DraftState {
+                    kind,
+                    points: Vec::new(),
+                    start_px: None,
+                },
             };
             dr.points.push(a);
             if dr.points.len() >= kind.anchor_count() {
@@ -101,7 +132,14 @@ fn handle_tool_click(
     }
 }
 
-pub fn handle(ui: &Ui, app: &mut App, resp: &Response, geom: &Geom, data: &[Candle], zone_clicked: bool) {
+pub fn handle(
+    ui: &Ui,
+    app: &mut App,
+    resp: &Response,
+    geom: &Geom,
+    data: &[Candle],
+    zone_clicked: bool,
+) {
     let ctx = ui.ctx();
     let typing = ctx.wants_keyboard_input();
     let tf = app.timeframe;
@@ -116,7 +154,8 @@ pub fn handle(ui: &Ui, app: &mut App, resp: &Response, geom: &Geom, data: &[Cand
                 i.key_pressed(Key::Escape),
                 i.key_pressed(Key::Enter),
                 cmd && !i.modifiers.shift && i.key_pressed(Key::Z),
-                (cmd && i.modifiers.shift && i.key_pressed(Key::Z)) || (cmd && i.key_pressed(Key::Y)),
+                (cmd && i.modifiers.shift && i.key_pressed(Key::Z))
+                    || (cmd && i.key_pressed(Key::Y)),
                 i.key_pressed(Key::ArrowLeft),
                 i.key_pressed(Key::ArrowRight),
                 i.key_pressed(Key::Home),
@@ -128,7 +167,12 @@ pub fn handle(ui: &Ui, app: &mut App, resp: &Response, geom: &Geom, data: &[Cand
         if esc {
             if app.dialog != Dialog::None {
                 app.dialog = Dialog::None;
-                if app.draft.as_ref().is_some_and(|d| d.kind == DrawingKind::TextNote && d.start_px.is_none() && d.points.len() == 1 && app.selected.is_none()) {
+                if app.draft.as_ref().is_some_and(|d| {
+                    d.kind == DrawingKind::TextNote
+                        && d.start_px.is_none()
+                        && d.points.len() == 1
+                        && app.selected.is_none()
+                }) {
                     app.draft = None;
                 }
             } else if app.draft.is_some() {
@@ -148,7 +192,13 @@ pub fn handle(ui: &Ui, app: &mut App, resp: &Response, geom: &Geom, data: &[Cand
         if enter {
             if let Some(dr) = app.draft.take() {
                 if dr.kind == DrawingKind::Brush && dr.points.len() >= 2 {
-                    finalize(app, DrawingKind::Brush, dr.points, DRAW_DEFAULT_COLOR, String::new());
+                    finalize(
+                        app,
+                        DrawingKind::Brush,
+                        dr.points,
+                        DRAW_DEFAULT_COLOR,
+                        String::new(),
+                    );
                 } else {
                     app.draft = Some(dr);
                 }
@@ -171,8 +221,7 @@ pub fn handle(ui: &Ui, app: &mut App, resp: &Response, geom: &Geom, data: &[Cand
         }
     }
 
-    let Some(ptr) = ctx
-        .input(|i| i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()))
+    let Some(ptr) = ctx.input(|i| i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()))
     else {
         return;
     };
@@ -185,11 +234,15 @@ pub fn handle(ui: &Ui, app: &mut App, resp: &Response, geom: &Geom, data: &[Cand
         let Some(kind) = app.tool.drawing_kind() else {
             return;
         };
-        let press_draggable = !matches!(kind, DrawingKind::HorizontalLine | DrawingKind::HorizontalRay | DrawingKind::VerticalLine);
+        let press_draggable = !matches!(
+            kind,
+            DrawingKind::HorizontalLine | DrawingKind::HorizontalRay | DrawingKind::VerticalLine
+        );
 
         if resp.drag_started_by(PointerButton::Primary) {
             let press = ptr - resp.drag_delta();
-            if press_draggable && plot.contains(ptr) && plot.contains(press) && app.draft.is_none() {
+            if press_draggable && plot.contains(ptr) && plot.contains(press) && app.draft.is_none()
+            {
                 let magnet = app.magnet && kind != DrawingKind::Brush;
                 app.draft = Some(DraftState {
                     kind,
@@ -201,7 +254,10 @@ pub fn handle(ui: &Ui, app: &mut App, resp: &Response, geom: &Geom, data: &[Cand
 
         // freehand: collect points while dragging
         if kind == DrawingKind::Brush && resp.dragged_by(PointerButton::Primary) {
-            let hp = pos2(ptr.x.clamp(plot.left(), plot.right()), ptr.y.clamp(plot.top(), plot.bottom()));
+            let hp = pos2(
+                ptr.x.clamp(plot.left(), plot.right()),
+                ptr.y.clamp(plot.top(), plot.bottom()),
+            );
             let cp = anchor_from_screen(geom, data, tf, false, hp);
             if let Some(dr) = app.draft.as_mut() {
                 if dr.kind == DrawingKind::Brush {
@@ -222,11 +278,20 @@ pub fn handle(ui: &Ui, app: &mut App, resp: &Response, geom: &Geom, data: &[Cand
 
         if resp.drag_stopped_by(PointerButton::Primary) {
             if let Some(mut dr) = app.draft.take() {
-                let hp = pos2(ptr.x.clamp(plot.left(), plot.right()), ptr.y.clamp(plot.top(), plot.bottom()));
+                let hp = pos2(
+                    ptr.x.clamp(plot.left(), plot.right()),
+                    ptr.y.clamp(plot.top(), plot.bottom()),
+                );
                 match kind {
                     DrawingKind::Brush => {
                         if dr.kind == DrawingKind::Brush && dr.points.len() >= 2 {
-                            finalize(app, DrawingKind::Brush, dr.points, DRAW_DEFAULT_COLOR, String::new());
+                            finalize(
+                                app,
+                                DrawingKind::Brush,
+                                dr.points,
+                                DRAW_DEFAULT_COLOR,
+                                String::new(),
+                            );
                         } else {
                             app.draft = Some(dr);
                         }
@@ -234,7 +299,9 @@ pub fn handle(ui: &Ui, app: &mut App, resp: &Response, geom: &Geom, data: &[Cand
                     DrawingKind::TextNote => {
                         app.draft = Some(dr);
                     }
-                    DrawingKind::HorizontalLine | DrawingKind::HorizontalRay | DrawingKind::VerticalLine => {
+                    DrawingKind::HorizontalLine
+                    | DrawingKind::HorizontalRay
+                    | DrawingKind::VerticalLine => {
                         app.draft = Some(dr);
                     }
                     _ => {
@@ -266,7 +333,15 @@ pub fn handle(ui: &Ui, app: &mut App, resp: &Response, geom: &Geom, data: &[Cand
     if resp.drag_started_by(PointerButton::Primary) {
         let press = ptr - resp.drag_delta();
         if plot.contains(press) {
-            let hit = hit_drawing(geom, data, tf, &app.drawings.drawings, app.selected, app.hide_drawings, press);
+            let hit = hit_drawing(
+                geom,
+                data,
+                tf,
+                &app.drawings.drawings,
+                app.selected,
+                app.hide_drawings,
+                press,
+            );
             if let Some((id, handle)) = hit {
                 app.selected = Some(id);
                 let (locked, pts) = app
@@ -275,7 +350,13 @@ pub fn handle(ui: &Ui, app: &mut App, resp: &Response, geom: &Geom, data: &[Cand
                     .map(|d| (d.locked, d.points.clone()))
                     .unwrap_or((true, Vec::new()));
                 if !locked && !pts.is_empty() {
-                    app.drag = Some(DragState { id, handle, start: ptr, orig: pts, moved: false });
+                    app.drag = Some(DragState {
+                        id,
+                        handle,
+                        start: ptr,
+                        orig: pts,
+                        moved: false,
+                    });
                     app.drag_range = Some((geom.pmin, geom.pmax));
                 }
             } else {
@@ -288,7 +369,12 @@ pub fn handle(ui: &Ui, app: &mut App, resp: &Response, geom: &Geom, data: &[Cand
         } else if geom.time_axis.contains(press) {
             app.panning = true;
             app.pan_last = Some(ptr);
-        } else if let Some((di, _)) = geom.dividers.iter().enumerate().find(|(_, d)| d.contains(press)) {
+        } else if let Some((di, _)) = geom
+            .dividers
+            .iter()
+            .enumerate()
+            .find(|(_, d)| d.contains(press))
+        {
             let heights: Vec<f32> = app.sub_pane_heights.clone();
             app.sub_pane_drag = Some((di, press.y, heights));
         }
@@ -386,7 +472,15 @@ pub fn handle(ui: &Ui, app: &mut App, resp: &Response, geom: &Geom, data: &[Cand
     if resp.clicked_by(PointerButton::Primary) && !zone_clicked {
         if let Some(cp) = resp.interact_pointer_pos() {
             if plot.contains(cp) || geom.subs.iter().any(|s| s.rect.contains(cp)) {
-                let hit = hit_drawing(geom, data, tf, &app.drawings.drawings, app.selected, app.hide_drawings, cp);
+                let hit = hit_drawing(
+                    geom,
+                    data,
+                    tf,
+                    &app.drawings.drawings,
+                    app.selected,
+                    app.hide_drawings,
+                    cp,
+                );
                 app.selected = hit.map(|(id, _)| id);
             }
         }
@@ -394,7 +488,15 @@ pub fn handle(ui: &Ui, app: &mut App, resp: &Response, geom: &Geom, data: &[Cand
 
     if resp.double_clicked_by(PointerButton::Primary) && !zone_clicked {
         if let Some(cp) = resp.interact_pointer_pos() {
-            let hit = hit_drawing(geom, data, tf, &app.drawings.drawings, app.selected, app.hide_drawings, cp);
+            let hit = hit_drawing(
+                geom,
+                data,
+                tf,
+                &app.drawings.drawings,
+                app.selected,
+                app.hide_drawings,
+                cp,
+            );
             if let Some((id, _)) = hit {
                 let is_text = app
                     .drawings

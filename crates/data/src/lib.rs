@@ -53,6 +53,21 @@ pub struct SymbolInfo {
     /// Venue / exchange label ("Binance", "FX", "NASDAQ", "NYSE", "INDEX", "COMEX"…).
     #[serde(default)]
     pub exchange: String,
+    /// Contract/lot specification when the venue publishes one. `None` means
+    /// the market data source does not provide it; callers must not invent one.
+    #[serde(default)]
+    pub contract: Option<ContractSpec>,
+}
+
+/// Per-instrument contract details. Quantities are expressed in base units
+/// (the asset being priced), while `contract_size` is the number of base units
+/// represented by one contract/lot.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct ContractSpec {
+    pub contract_size: f64,
+    pub tick_value: f64,
+    pub min_qty: f64,
+    pub source: String,
 }
 
 impl SymbolInfo {
@@ -60,13 +75,37 @@ impl SymbolInfo {
     pub fn pair_label(&self) -> String {
         format!("{} / {}", self.base, self.quote)
     }
+    /// Contract specification for this symbol, or `None` when unavailable.
+    ///
+    /// Spot crypto uses a 1:1 contract with the venue's tick/step values.
+    /// Forex, indices, commodities and stocks are left unspecified because
+    /// their contract sizes depend on the broker/venue and are not published
+    /// by the free data feed.
+    pub fn contract_spec(&self) -> Option<ContractSpec> {
+        if let Some(spec) = &self.contract {
+            return Some(spec.clone());
+        }
+        if self.class == "crypto" {
+            return Some(ContractSpec {
+                contract_size: 1.0,
+                tick_value: self.tick_size,
+                min_qty: self.step_size,
+                source: "spot".to_string(),
+            });
+        }
+        None
+    }
     /// Number of decimals implied by the tick size (e.g. 0.01 -> 2, 0.00000001 -> 8).
     pub fn price_decimals(&self) -> usize {
         decimals_from_tick(self.tick_size)
     }
     /// Ticker shown in tabs, watchlist and search (falls back to the canonical symbol).
     pub fn ticker(&self) -> &str {
-        if self.ticker.is_empty() { &self.symbol } else { &self.ticker }
+        if self.ticker.is_empty() {
+            &self.symbol
+        } else {
+            &self.ticker
+        }
     }
     pub fn is_crypto(&self) -> bool {
         self.provider == "binance"
@@ -80,7 +119,11 @@ impl SymbolInfo {
                 "forex" => "FX".to_string(),
                 "indices" => "Indices".to_string(),
                 "stocks" => {
-                    if self.exchange.is_empty() { "Stocks".to_string() } else { self.exchange.clone() }
+                    if self.exchange.is_empty() {
+                        "Stocks".to_string()
+                    } else {
+                        self.exchange.clone()
+                    }
                 }
                 "commodities" => "Commodities".to_string(),
                 _ => self.exchange.clone(),
@@ -125,6 +168,62 @@ impl SymbolInfo {
             _ => "Other",
         }
     }
+}
+
+/// Convert a contract/lot quantity to base units.
+pub fn contracts_to_base(contracts: f64, contract_size: f64) -> f64 {
+    if contracts.is_finite() && contract_size.is_finite() && contract_size > 0.0 {
+        contracts * contract_size
+    } else {
+        f64::NAN
+    }
+}
+
+/// Convert a base-unit quantity to contracts/lots.
+pub fn base_to_contracts(qty: f64, contract_size: f64) -> f64 {
+    if qty.is_finite() && contract_size.is_finite() && contract_size > 0.0 {
+        qty / contract_size
+    } else {
+        f64::NAN
+    }
+}
+
+/// Plan a position from a cash risk amount and a stop distance in quote price
+/// units. Returns `(base_qty, contracts)` using `contract_size`.
+pub fn plan_position_size(
+    risk_cash: f64,
+    stop_distance: f64,
+    contract_size: f64,
+) -> Option<(f64, f64)> {
+    if !risk_cash.is_finite()
+        || risk_cash <= 0.0
+        || !stop_distance.is_finite()
+        || stop_distance <= 0.0
+    {
+        return None;
+    }
+    let base_qty = risk_cash / stop_distance;
+    let contracts = base_to_contracts(base_qty, contract_size);
+    Some((base_qty, contracts))
+}
+
+/// Enforce the symbol's minimum order size in base units. A missing spec cannot
+/// be enforced and is not a reason to invent a minimum.
+pub fn validate_contract_qty(spec: Option<&ContractSpec>, qty_base: f64) -> Result<(), String> {
+    let Some(spec) = spec else {
+        return Ok(());
+    };
+    if !qty_base.is_finite() || qty_base <= 0.0 {
+        return Err("Quantity must be a positive number".to_string());
+    }
+    if qty_base + 1e-12 < spec.min_qty {
+        return Err(format!(
+            "Quantity {} is below the minimum order size {}",
+            rchart_core::fmt_qty(qty_base),
+            rchart_core::fmt_qty(spec.min_qty)
+        ));
+    }
+    Ok(())
 }
 
 pub fn decimals_from_tick(tick: f64) -> usize {
@@ -189,7 +288,13 @@ pub fn cache_dir() -> PathBuf {
 fn cache_file(symbol: &str, tf: Timeframe) -> PathBuf {
     let safe: String = symbol
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_uppercase() } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_uppercase()
+            } else {
+                '_'
+            }
+        })
         .collect();
     cache_dir().join(format!("klines_{}_{}.json", safe, tf.label()))
 }
@@ -211,13 +316,18 @@ pub fn load_cached_klines(symbol: &str, tf: Timeframe) -> Option<Vec<Candle>> {
     let path = cache_file(symbol, tf);
     let data = std::fs::read(path).ok()?;
     let candles: Vec<Candle> = serde_json::from_slice(&data).ok()?;
-    if candles.is_empty() { None } else { Some(candles) }
+    if candles.is_empty() {
+        None
+    } else {
+        Some(candles)
+    }
 }
 
 static CATALOG: OnceLock<Vec<SymbolInfo>> = OnceLock::new();
 
 fn inner_catalog() -> &'static Vec<SymbolInfo> {
-    CATALOG.get_or_init(|| serde_json::from_str::<Vec<SymbolInfo>>(CATALOG_JSON).unwrap_or_default())
+    CATALOG
+        .get_or_init(|| serde_json::from_str::<Vec<SymbolInfo>>(CATALOG_JSON).unwrap_or_default())
 }
 
 /// Offline instrument catalogue: crypto (Binance Spot) + forex, indices,
@@ -246,41 +356,68 @@ pub fn symbol_info(symbol: &str) -> SymbolInfo {
         return s.clone();
     }
     if up.ends_with("USDT") || up.ends_with("USDC") {
-        let base = up.strip_suffix("USDT").unwrap_or(&up).to_string();
-        let quote = if up.ends_with("USDT") { "USDT" } else { "USDC" };
+        let (base, quote, quote_name) = if let Some(base) = up.strip_suffix("USDT") {
+            (base.to_string(), "USDT", "TetherUS")
+        } else {
+            (
+                up.strip_suffix("USDC").unwrap_or(&up).to_string(),
+                "USDC",
+                "USDC",
+            )
+        };
         return SymbolInfo {
             symbol: up.clone(),
             ticker: up,
             base: base.clone(),
             quote: quote.to_string(),
             display: base.clone(),
-            description: format!("{} / TetherUS", base),
+            description: format!("{base} / {quote_name}"),
             tick_size: 0.01,
             step_size: 0.00001,
             provider: "binance".into(),
             class: "crypto".into(),
             exchange: "Binance".into(),
+            contract: None,
         };
     }
-    // Unknown non-crypto ticker: route to the broad-market provider.
-    let quote = if up.len() == 6 && up.chars().all(|c| c.is_ascii_alphabetic()) {
-        up[3..].to_string()
+    // Infer Forex only when the suffix is a recognized ISO currency code.
+    // Unknown tickers remain OTHER rather than being mislabeled as FX pairs.
+    const FX_QUOTES: &[&str] = &[
+        "AED", "ARS", "AUD", "BDT", "BGN", "BHD", "BND", "BOB", "BRL", "BSD", "BZD", "CAD", "CHF",
+        "CLP", "CNY", "COP", "CRC", "CZK", "DKK", "DOP", "DZD", "EGP", "EUR", "FJD", "GBP", "GHS",
+        "GIP", "HKD", "HNL", "HTG", "HUF", "IDR", "ILS", "INR", "IQD", "IRR", "ISK", "JMD", "JOD",
+        "JPY", "KES", "KGS", "KHR", "KWD", "KYD", "KZT", "LAK", "LBP", "LKR", "LRD", "LSL", "LYD",
+        "MAD", "MDL", "MKD", "MMK", "MNT", "MOP", "MRU", "MUR", "MVR", "MWK", "MXN", "MYR", "MZN",
+        "NAD", "NGN", "NIO", "NOK", "NPR", "NZD", "OMR", "PAB", "PEN", "PGK", "PHP", "PKR", "PLN",
+        "PYG", "QAR", "RON", "RSD", "RUB", "SAR", "SBD", "SCR", "SDG", "SEK", "SGD", "SHP", "SLE",
+        "SOS", "SRD", "SSP", "STN", "SVC", "SYP", "SZL", "THB", "TJS", "TMT", "TND", "TOP", "TRY",
+        "TTD", "TWD", "TZS", "UAH", "UGX", "USD", "UYU", "UZS", "VES", "VND", "VUV", "WST", "XAF",
+        "XCD", "XOF", "XPF", "YER", "ZAR", "ZMW", "ZWG",
+    ];
+    let quote = FX_QUOTES
+        .iter()
+        .copied()
+        .find(|q| up.is_ascii() && up.len() == 6 && up.ends_with(q));
+    let is_forex = quote.is_some();
+    let base = if let Some(q) = quote {
+        up[..up.len() - q.len()].to_string()
     } else {
-        "USD".to_string()
+        up.clone()
     };
-    let base = if up.len() == 6 && quote.len() == 3 { up[..3].to_string() } else { up.clone() };
+    let quote = quote.unwrap_or("USD");
     SymbolInfo {
         symbol: up.clone(),
         ticker: up,
         base: base.clone(),
-        quote: quote.clone(),
+        quote: quote.to_string(),
         display: base.clone(),
         description: format!("{base} / {quote}"),
         tick_size: 0.01,
         step_size: 0.01,
         provider: "biquote".into(),
-        class: "forex".into(),
-        exchange: "FX".into(),
+        class: if is_forex { "forex" } else { "other" }.into(),
+        exchange: if is_forex { "FX" } else { "Biquote" }.into(),
+        contract: None,
     }
 }
 
@@ -353,8 +490,10 @@ pub fn fetch_tickers(symbols: &[String]) -> Result<Vec<Ticker>, String> {
     if symbols.is_empty() {
         return Ok(Vec::new());
     }
-    let (crypto, other): (Vec<String>, Vec<String>) =
-        symbols.iter().cloned().partition(|s| symbol_info(s).is_crypto());
+    let (crypto, other): (Vec<String>, Vec<String>) = symbols
+        .iter()
+        .cloned()
+        .partition(|s| symbol_info(s).is_crypto());
     let mut out: Vec<Ticker> = Vec::new();
     let mut first_err: Option<String> = None;
     if !crypto.is_empty() {
@@ -413,8 +552,16 @@ pub fn spawn_stream(
 ) -> StreamHandle {
     let active_info = symbol_info(&symbol);
     let mut handles: Vec<binance::StreamHandle> = Vec::new();
-    let crypto_watch: Vec<String> = watch.iter().filter(|s| symbol_info(s).is_crypto()).cloned().collect();
-    let bq_watch: Vec<String> = watch.iter().filter(|s| !symbol_info(s).is_crypto()).cloned().collect();
+    let crypto_watch: Vec<String> = watch
+        .iter()
+        .filter(|s| symbol_info(s).is_crypto())
+        .cloned()
+        .collect();
+    let bq_watch: Vec<String> = watch
+        .iter()
+        .filter(|s| !symbol_info(s).is_crypto())
+        .cloned()
+        .collect();
 
     if active_info.is_crypto() {
         let mut w = crypto_watch.clone();
@@ -428,7 +575,11 @@ pub fn spawn_stream(
         if !all_bq.iter().any(|s| s.eq_ignore_ascii_case(&symbol)) {
             all_bq.insert(0, symbol.clone());
         }
-        handles.push(biquote::spawn_stream(Some((symbol.clone(), tf)), all_bq, tx.clone()));
+        handles.push(biquote::spawn_stream(
+            Some((symbol.clone(), tf)),
+            all_bq,
+            tx.clone(),
+        ));
         // Still stream crypto watchlist quotes over the Binance WebSocket.
         if let Some(first) = crypto_watch.first() {
             let mut w = crypto_watch.clone();
@@ -472,8 +623,14 @@ mod tests {
     #[test]
     fn catalog_covers_forex_nasdaq_and_indices() {
         let all = catalog();
-        for s in ["EURUSD", "GBPUSD", "USDJPY", "AAPL", "NVDA", "MSFT", "TSLA", "USTEC", "US500", "XAUUSD", "USOIL", "BTCUSDT"] {
-            let info = all.iter().find(|x| x.symbol == s).unwrap_or_else(|| panic!("missing {s}"));
+        for s in [
+            "EURUSD", "GBPUSD", "USDJPY", "AAPL", "NVDA", "MSFT", "TSLA", "USTEC", "US500",
+            "XAUUSD", "USOIL", "BTCUSDT",
+        ] {
+            let info = all
+                .iter()
+                .find(|x| x.symbol == s)
+                .unwrap_or_else(|| panic!("missing {s}"));
             assert!(!info.ticker().is_empty());
         }
         let n_forex = all.iter().filter(|s| s.class == "forex").count();
@@ -521,6 +678,64 @@ mod tests {
         assert_eq!(fx.provider, "biquote");
         assert_eq!(fx.base, "ZZZ");
         assert_eq!(fx.quote, "EUR");
+        let usdc = symbol_info("btcusdc");
+        assert_eq!(usdc.base, "BTC");
+        assert_eq!(usdc.quote, "USDC");
+        assert!(usdc.is_crypto());
+        let unknown = symbol_info("abcdef");
+        assert_eq!(unknown.class, "other");
+        assert_eq!(unknown.base, "ABCDEF");
+    }
+
+    #[test]
+    fn crypto_contract_spec_is_one_to_one() {
+        let s = symbol_info("BTCUSDT");
+        let spec = s.contract_spec().expect("crypto spot spec");
+        assert_eq!(spec.contract_size, 1.0);
+        assert_eq!(spec.tick_value, s.tick_size);
+        assert_eq!(spec.min_qty, s.step_size);
+        assert_eq!(spec.source, "spot");
+    }
+
+    #[test]
+    fn non_crypto_contract_specs_are_missing_not_fabricated() {
+        for sym in ["EURUSD", "XAUUSD", "AAPL", "US500"] {
+            assert!(
+                symbol_info(sym).contract_spec().is_none(),
+                "{sym} should not invent a contract specification"
+            );
+        }
+    }
+
+    #[test]
+    fn forex_quote_currencies_include_cny_krw() {
+        let cny = symbol_info("usdcny");
+        assert_eq!(cny.base, "USD");
+        assert_eq!(cny.quote, "CNY");
+        assert_eq!(cny.class, "forex");
+        let krw = symbol_info("usdkrw");
+        assert_eq!(krw.base, "USD");
+        assert_eq!(krw.quote, "KRW");
+        assert_eq!(krw.class, "forex");
+    }
+
+    #[test]
+    fn contract_quantity_helpers_and_validation() {
+        let spec = ContractSpec {
+            contract_size: 100.0,
+            tick_value: 1.0,
+            min_qty: 100.0,
+            source: "test".into(),
+        };
+        assert_eq!(contracts_to_base(1.5, 100.0), 150.0);
+        assert_eq!(base_to_contracts(150.0, 100.0), 1.5);
+        let (base, contracts) = plan_position_size(100.0, 5.0, 100.0).unwrap();
+        assert_eq!(base, 20.0);
+        assert_eq!(contracts, 0.2);
+        assert!(validate_contract_qty(Some(&spec), 100.0).is_ok());
+        assert!(validate_contract_qty(Some(&spec), 99.9).is_err());
+        assert!(validate_contract_qty(None, 1.0).is_ok());
+        assert!(plan_position_size(100.0, 0.0, 1.0).is_none());
     }
 
     #[test]

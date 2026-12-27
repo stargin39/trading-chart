@@ -2,10 +2,13 @@
 
 use crate::chart_geo::{dashed_line, extend_line, point_seg_dist, tag, ts_to_index, Geom};
 use crate::theme::{font, parse_color, with_alpha, Theme};
-use egui::{pos2, vec2, Align2, Color32, CornerRadius, Painter, Pos2, Rect, Shape, Stroke, StrokeKind};
+use egui::{
+    pos2, vec2, Align2, Color32, CornerRadius, Painter, Pos2, Rect, Shape, Stroke, StrokeKind,
+};
 use rchart_core::{
-    fib_extension_price, fib_label, fib_price, fmt_pct, fmt_price, fmt_signed, measure_info,
-    position_risk_reward, gann_price, Candle, Drawing, DrawingKind, Timeframe, GANN_RATIOS, FIB_EXT_LEVELS, FIB_LEVELS,
+    fib_extension_price, fib_label, fib_price, fmt_pct, fmt_price, fmt_signed, gann_price,
+    measure_info, position_risk_reward, Candle, Drawing, DrawingKind, Timeframe, FIB_EXT_LEVELS,
+    FIB_LEVELS, GANN_RATIOS,
 };
 
 pub fn screen_pts(geom: &Geom, data: &[Candle], tf: Timeframe, d: &Drawing) -> Vec<Pos2> {
@@ -74,17 +77,41 @@ pub fn draw_drawing(
             p.line_segment([pos2(plot.left(), y), pos2(plot.right(), y)], stroke);
             if y >= plot.top() && y <= plot.bottom() {
                 let txt = fmt_price(d.points[0].price, dec);
-                tag(&p, pos2(plot.right() - 6.0, y - 12.0), Align2::RIGHT_CENTER, &txt, 10.5, true, th.p.chart_bg, color, vec2(5.0, 2.0));
+                tag(
+                    &p,
+                    pos2(plot.right() - 6.0, y - 12.0),
+                    Align2::RIGHT_CENTER,
+                    &txt,
+                    10.5,
+                    true,
+                    th.p.chart_bg,
+                    color,
+                    vec2(5.0, 2.0),
+                );
             }
         }
         DrawingKind::HorizontalRay => {
             let y = sp[0].y;
             let x0 = sp[0].x.max(plot.left() - 2.0);
             p.line_segment([pos2(x0, y), pos2(plot.right() + 2.0, y)], stroke);
-            if y >= plot.top() && y <= plot.bottom() && sp[0].x >= plot.left() - 2.0 && sp[0].x <= plot.right() {
+            if y >= plot.top()
+                && y <= plot.bottom()
+                && sp[0].x >= plot.left() - 2.0
+                && sp[0].x <= plot.right()
+            {
                 p.circle_filled(pos2(sp[0].x, y), 3.6, color);
                 let txt = fmt_price(d.points[0].price, dec);
-                tag(&p, pos2(plot.right() - 6.0, y - 12.0), Align2::RIGHT_CENTER, &txt, 10.5, true, th.p.chart_bg, color, vec2(5.0, 2.0));
+                tag(
+                    &p,
+                    pos2(plot.right() - 6.0, y - 12.0),
+                    Align2::RIGHT_CENTER,
+                    &txt,
+                    10.5,
+                    true,
+                    th.p.chart_bg,
+                    color,
+                    vec2(5.0, 2.0),
+                );
             }
         }
         DrawingKind::VerticalLine => {
@@ -92,12 +119,26 @@ pub fn draw_drawing(
             p.line_segment([pos2(x, plot.top()), pos2(x, plot.bottom())], stroke);
             if x >= plot.left() && x <= plot.right() {
                 let txt = rchart_core::fmt_utc_datetime(d.points[0].ts as i64);
-                tag(&p, pos2(x + 5.0, plot.top() + 12.0), Align2::LEFT_CENTER, &txt, 10.0, false, th.p.text, th.p.tooltip_bg, vec2(5.0, 2.0));
+                tag(
+                    &p,
+                    pos2(x + 5.0, plot.top() + 12.0),
+                    Align2::LEFT_CENTER,
+                    &txt,
+                    10.0,
+                    false,
+                    th.p.text,
+                    th.p.tooltip_bg,
+                    vec2(5.0, 2.0),
+                );
             }
         }
         DrawingKind::Triangle => {
             if sp.len() >= 3 {
-                p.add(Shape::convex_polygon(vec![sp[0], sp[1], sp[2]], fill, Stroke::NONE));
+                p.add(Shape::convex_polygon(
+                    vec![sp[0], sp[1], sp[2]],
+                    fill,
+                    Stroke::NONE,
+                ));
                 p.add(Shape::closed_line(vec![sp[0], sp[1], sp[2]], stroke));
             }
         }
@@ -108,11 +149,19 @@ pub fn draw_drawing(
                 let r = sp[0].x.max(sp[1].x).max(sp[2].x);
                 let ys: Vec<(f64, f32)> = FIB_EXT_LEVELS
                     .iter()
-                    .map(|lv| (*lv, geom.y(fib_extension_price(p0.price, p1.price, p2.price, *lv))))
+                    .map(|lv| {
+                        (
+                            *lv,
+                            geom.y(fib_extension_price(p0.price, p1.price, p2.price, *lv)),
+                        )
+                    })
                     .collect();
                 for win in ys.windows(2) {
                     p.rect_filled(
-                        Rect::from_min_max(pos2(l, win[0].1.min(win[1].1)), pos2(r, win[0].1.max(win[1].1))),
+                        Rect::from_min_max(
+                            pos2(l, win[0].1.min(win[1].1)),
+                            pos2(r, win[0].1.max(win[1].1)),
+                        ),
                         CornerRadius::same(0),
                         with_alpha(color, 0.05),
                     );
@@ -122,8 +171,18 @@ pub fn draw_drawing(
                 p.line_segment([sp[1], sp[2]], Stroke::new(1.0, with_alpha(color, 0.6)));
                 for (lv, y) in &ys {
                     p.line_segment([pos2(l, *y), pos2(r, *y)], Stroke::new(1.0, color));
-                    let txt = format!("{}  {}", fib_label(*lv), fmt_price(fib_extension_price(p0.price, p1.price, p2.price, *lv), dec));
-                    p.text(pos2(l + 4.0, y - 2.0), Align2::LEFT_BOTTOM, txt, font(10.5, false), color);
+                    let txt = format!(
+                        "{}  {}",
+                        fib_label(*lv),
+                        fmt_price(fib_extension_price(p0.price, p1.price, p2.price, *lv), dec)
+                    );
+                    p.text(
+                        pos2(l + 4.0, y - 2.0),
+                        Align2::LEFT_BOTTOM,
+                        txt,
+                        font(10.5, false),
+                        color,
+                    );
                 }
             }
         }
@@ -132,7 +191,11 @@ pub fn draw_drawing(
                 let dy = geom.y(d.points[2].price) - geom.y(d.points[0].price);
                 let (a0, a1) = extend_line(plot, sp[0], sp[1], true);
                 let (b0, b1) = (a0 + vec2(0.0, dy), a1 + vec2(0.0, dy));
-                p.add(Shape::convex_polygon(vec![a0, a1, b1, b0], fill, Stroke::NONE));
+                p.add(Shape::convex_polygon(
+                    vec![a0, a1, b1, b0],
+                    fill,
+                    Stroke::NONE,
+                ));
                 p.line_segment([a0, a1], stroke);
                 p.line_segment([b0, b1], stroke);
             }
@@ -177,7 +240,13 @@ pub fn draw_drawing(
                     p.line_segment([pos2(l, ya), pos2(r, yb)], Stroke::new(1.0, color));
                     let price = p0.price + off;
                     let txt = format!("{}  {}", fib_label(lvl), fmt_price(price, dec));
-                    p.text(pos2(l + 4.0, ya.min(yb) - 2.0), Align2::LEFT_BOTTOM, txt, font(10.5, false), color);
+                    p.text(
+                        pos2(l + 4.0, ya.min(yb) - 2.0),
+                        Align2::LEFT_BOTTOM,
+                        txt,
+                        font(10.5, false),
+                        color,
+                    );
                 }
                 // baseline
                 p.line_segment([sp[0], sp[1]], Stroke::new(w * 0.9, color));
@@ -194,16 +263,35 @@ pub fn draw_drawing(
                     let is_main = i == 0;
                     p.line_segment(
                         [origin, pos2(end_x, y)],
-                        Stroke::new(if is_main { w * 0.9 } else { 1.0 }, if is_main { color } else { with_alpha(color, 0.75) }),
+                        Stroke::new(
+                            if is_main { w * 0.9 } else { 1.0 },
+                            if is_main {
+                                color
+                            } else {
+                                with_alpha(color, 0.75)
+                            },
+                        ),
                     );
                     if is_main {
                         let txt = format!("1x1  {}", fmt_price(price, dec));
-                        p.text(pos2(origin.x + 5.0, y - 2.0), Align2::LEFT_BOTTOM, txt, font(10.0, true), color);
+                        p.text(
+                            pos2(origin.x + 5.0, y - 2.0),
+                            Align2::LEFT_BOTTOM,
+                            txt,
+                            font(10.0, true),
+                            color,
+                        );
                     }
                 }
                 p.circle_filled(origin, 3.2, color);
                 let txt = format!("{}\n1x1", fmt_price(p0.price, dec));
-                p.text(pos2(origin.x + 6.0, origin.y - 4.0), Align2::LEFT_TOP, txt, font(10.0, false), color);
+                p.text(
+                    pos2(origin.x + 6.0, origin.y - 4.0),
+                    Align2::LEFT_TOP,
+                    txt,
+                    font(10.0, false),
+                    color,
+                );
             }
         }
         DrawingKind::Rectangle => {
@@ -246,17 +334,35 @@ pub fn draw_drawing(
                     let y = geom.y(price);
                     p.line_segment([pos2(l, y), pos2(r, y)], Stroke::new(1.0, color));
                     let txt = format!("{}  {}", fib_label(lvl), fmt_price(price, dec));
-                    p.text(pos2(l + 4.0, y - 2.0), Align2::LEFT_BOTTOM, txt, font(10.5, false), color);
+                    p.text(
+                        pos2(l + 4.0, y - 2.0),
+                        Align2::LEFT_BOTTOM,
+                        txt,
+                        font(10.5, false),
+                        color,
+                    );
                 }
             }
         }
         DrawingKind::TextNote => {
-            let txt = if d.text.trim().is_empty() { "Text" } else { d.text.as_str() };
+            let txt = if d.text.trim().is_empty() {
+                "Text"
+            } else {
+                d.text.as_str()
+            };
             let pos = sp[0];
             let g = p.layout_no_wrap(txt.to_owned(), font(13.0, true), color);
-            let r = Rect::from_min_size(pos2(pos.x - 4.0, pos.y - g.size().y * 0.5 - 3.0), g.size() + vec2(8.0, 6.0));
+            let r = Rect::from_min_size(
+                pos2(pos.x - 4.0, pos.y - g.size().y * 0.5 - 3.0),
+                g.size() + vec2(8.0, 6.0),
+            );
             if selected {
-                p.rect_stroke(r, CornerRadius::same(3), Stroke::new(1.0, with_alpha(color, 0.55)), StrokeKind::Inside);
+                p.rect_stroke(
+                    r,
+                    CornerRadius::same(3),
+                    Stroke::new(1.0, with_alpha(color, 0.55)),
+                    StrokeKind::Inside,
+                );
             }
             p.galley(pos2(pos.x, pos.y - g.size().y * 0.5), g, color);
         }
@@ -272,11 +378,26 @@ pub fn draw_drawing(
                 let col = if dp >= 0.0 { th.p.up } else { th.p.down };
                 let r = Rect::from_two_pos(sp[0], sp[1]);
                 p.rect_filled(r, CornerRadius::same(0), with_alpha(col, 0.10));
-                p.rect_stroke(r, CornerRadius::same(0), Stroke::new(1.0, with_alpha(col, 0.55)), StrokeKind::Inside);
+                p.rect_stroke(
+                    r,
+                    CornerRadius::same(0),
+                    Stroke::new(1.0, with_alpha(col, 0.55)),
+                    StrokeKind::Inside,
+                );
                 p.line_segment([sp[0], sp[1]], Stroke::new(1.2, col));
                 let label = format!("{}  ({})", fmt_signed(dp, dec), fmt_pct(pct));
                 let mid = pos2((sp[0].x + sp[1].x) * 0.5, (sp[0].y + sp[1].y) * 0.5);
-                tag(&p, mid, Align2::CENTER_CENTER, &label, 11.5, true, th.p.chart_bg, with_alpha(col, 0.95), vec2(6.0, 3.0));
+                tag(
+                    &p,
+                    mid,
+                    Align2::CENTER_CENTER,
+                    &label,
+                    11.5,
+                    true,
+                    th.p.chart_bg,
+                    with_alpha(col, 0.95),
+                    vec2(6.0, 3.0),
+                );
             }
         }
         DrawingKind::LongPosition | DrawingKind::ShortPosition => {
@@ -285,27 +406,102 @@ pub fn draw_drawing(
                 let (risk_ps, reward_ps) = position_risk_reward(p0, p1);
                 let (x0, x1) = (sp[0].x, sp[1].x);
                 let (l, r0) = (x0.min(x1), x0.max(x1));
-                let r = if r0 - l < 24.0 { (l + 130.0).min(plot.right()) } else { r0.min(plot.right()) };
+                let r = if r0 - l < 24.0 {
+                    (l + 130.0).min(plot.right())
+                } else {
+                    r0.min(plot.right())
+                };
                 let entry_y = geom.y(p0.price);
                 let stop_y = geom.y(p1.price);
-                let target_price = if d.kind == DrawingKind::LongPosition { p0.price + reward_ps } else { p0.price - reward_ps };
+                let target_price = if d.kind == DrawingKind::LongPosition {
+                    p0.price + reward_ps
+                } else {
+                    p0.price - reward_ps
+                };
                 let target_y = geom.y(target_price);
                 let (py0, py1) = (entry_y.min(target_y), entry_y.max(target_y));
-                p.rect_filled(Rect::from_min_max(pos2(l, py0), pos2(r, py1)), CornerRadius::same(0), with_alpha(th.p.up, 0.15));
+                p.rect_filled(
+                    Rect::from_min_max(pos2(l, py0), pos2(r, py1)),
+                    CornerRadius::same(0),
+                    with_alpha(th.p.up, 0.15),
+                );
                 let (sy0, sy1) = (entry_y.min(stop_y), entry_y.max(stop_y));
-                p.rect_filled(Rect::from_min_max(pos2(l, sy0), pos2(r, sy1)), CornerRadius::same(0), with_alpha(th.p.down, 0.15));
-                p.line_segment([pos2(l, entry_y), pos2(r, entry_y)], Stroke::new(w.max(1.4), color));
-                dashed_line(&p, pos2(l, target_y), pos2(r, target_y), Stroke::new(1.0, with_alpha(th.p.up, 0.9)), 4.0, 3.0);
-                dashed_line(&p, pos2(l, stop_y), pos2(r, stop_y), Stroke::new(1.0, with_alpha(th.p.down, 0.9)), 4.0, 3.0);
-                let risk_pct = if p0.price > 0.0 { risk_ps / p0.price * 100.0 } else { 0.0 };
-                let reward_pct = if p0.price > 0.0 { reward_ps / p0.price * 100.0 } else { 0.0 };
-                p.text(pos2(l + 6.0, entry_y - 4.0), Align2::LEFT_BOTTOM, format!("Entry {}", fmt_price(p0.price, dec)), font(10.5, true), th.p.text);
-                p.text(pos2(l + 6.0, target_y - 4.0), Align2::LEFT_BOTTOM, format!("Target {} (+{})", fmt_price(target_price, dec), fmt_pct(reward_pct)), font(10.5, false), th.p.up);
-                p.text(pos2(l + 6.0, stop_y + 4.0), Align2::LEFT_TOP, format!("Stop {} (-{})", fmt_price(p1.price, dec), fmt_pct(risk_pct)), font(10.5, false), th.p.down);
+                p.rect_filled(
+                    Rect::from_min_max(pos2(l, sy0), pos2(r, sy1)),
+                    CornerRadius::same(0),
+                    with_alpha(th.p.down, 0.15),
+                );
+                p.line_segment(
+                    [pos2(l, entry_y), pos2(r, entry_y)],
+                    Stroke::new(w.max(1.4), color),
+                );
+                dashed_line(
+                    &p,
+                    pos2(l, target_y),
+                    pos2(r, target_y),
+                    Stroke::new(1.0, with_alpha(th.p.up, 0.9)),
+                    4.0,
+                    3.0,
+                );
+                dashed_line(
+                    &p,
+                    pos2(l, stop_y),
+                    pos2(r, stop_y),
+                    Stroke::new(1.0, with_alpha(th.p.down, 0.9)),
+                    4.0,
+                    3.0,
+                );
+                let risk_pct = if p0.price > 0.0 {
+                    risk_ps / p0.price * 100.0
+                } else {
+                    0.0
+                };
+                let reward_pct = if p0.price > 0.0 {
+                    reward_ps / p0.price * 100.0
+                } else {
+                    0.0
+                };
+                p.text(
+                    pos2(l + 6.0, entry_y - 4.0),
+                    Align2::LEFT_BOTTOM,
+                    format!("Entry {}", fmt_price(p0.price, dec)),
+                    font(10.5, true),
+                    th.p.text,
+                );
+                p.text(
+                    pos2(l + 6.0, target_y - 4.0),
+                    Align2::LEFT_BOTTOM,
+                    format!(
+                        "Target {} (+{})",
+                        fmt_price(target_price, dec),
+                        fmt_pct(reward_pct)
+                    ),
+                    font(10.5, false),
+                    th.p.up,
+                );
+                p.text(
+                    pos2(l + 6.0, stop_y + 4.0),
+                    Align2::LEFT_TOP,
+                    format!("Stop {} (-{})", fmt_price(p1.price, dec), fmt_pct(risk_pct)),
+                    font(10.5, false),
+                    th.p.down,
+                );
                 let rr_y = (entry_y + target_y) * 0.5;
-                p.text(pos2((l + r) * 0.5, rr_y), Align2::CENTER_CENTER, "Risk / Reward  1 : 2", font(10.0, true), th.p.text);
+                p.text(
+                    pos2((l + r) * 0.5, rr_y),
+                    Align2::CENTER_CENTER,
+                    "Risk / Reward  1 : 2",
+                    font(10.0, true),
+                    th.p.text,
+                );
                 if (r - l) > 150.0 {
-                    p.text(pos2(l + 6.0, rr_y), Align2::LEFT_CENTER, "Profit", font(10.0, false), with_alpha(th.p.up, 0.9));
+                    p.text(
+                        pos2(l + 6.0, rr_y),
+                        Align2::LEFT_CENTER,
+                        "Profit",
+                        font(10.0, false),
+                        with_alpha(th.p.up, 0.9),
+                    );
                 }
             }
         }
@@ -343,7 +539,10 @@ pub fn hit_drawing(
         return None;
     }
     if let Some(sel) = selected {
-        if let Some(d) = drawings.iter().find(|d| d.id == sel && d.visible && !d.locked) {
+        if let Some(d) = drawings
+            .iter()
+            .find(|d| d.id == sel && d.visible && !d.locked)
+        {
             let sp = screen_pts(geom, data, tf, d);
             for (i, q) in sp.iter().enumerate() {
                 if (p - *q).length() <= 8.0 {
@@ -364,27 +563,40 @@ pub fn hit_drawing(
         let hit = match d.kind {
             DrawingKind::TrendLine | DrawingKind::Arrow | DrawingKind::Measure => {
                 sp.len() >= 2 && point_seg_dist(p, sp[0], sp[1]) <= 7.0
-                    || (d.kind == DrawingKind::Measure && sp.len() >= 2 && Rect::from_two_pos(sp[0], sp[1]).expand(3.0).contains(p) && (sp[0].y - p.y).abs() < 8.0)
+                    || (d.kind == DrawingKind::Measure
+                        && sp.len() >= 2
+                        && Rect::from_two_pos(sp[0], sp[1]).expand(3.0).contains(p)
+                        && (sp[0].y - p.y).abs() < 8.0)
             }
             DrawingKind::Ray | DrawingKind::ExtendedLine => {
                 if sp.len() >= 2 {
-                    let (a, b) = extend_line(plot, sp[0], sp[1], d.kind == DrawingKind::ExtendedLine);
+                    let (a, b) =
+                        extend_line(plot, sp[0], sp[1], d.kind == DrawingKind::ExtendedLine);
                     point_seg_dist(p, a, b) <= 7.0
                 } else {
                     false
                 }
             }
-            DrawingKind::HorizontalLine => (p.y - sp[0].y).abs() <= 6.0 && plot.x_range().contains(p.x),
-            DrawingKind::HorizontalRay => (p.y - sp[0].y).abs() <= 6.0 && p.x >= sp[0].x - 4.0 && p.x <= plot.right() + 2.0,
-            DrawingKind::VerticalLine => (p.x - sp[0].x).abs() <= 6.0 && plot.y_range().contains(p.y),
+            DrawingKind::HorizontalLine => {
+                (p.y - sp[0].y).abs() <= 6.0 && plot.x_range().contains(p.x)
+            }
+            DrawingKind::HorizontalRay => {
+                (p.y - sp[0].y).abs() <= 6.0 && p.x >= sp[0].x - 4.0 && p.x <= plot.right() + 2.0
+            }
+            DrawingKind::VerticalLine => {
+                (p.x - sp[0].x).abs() <= 6.0 && plot.y_range().contains(p.y)
+            }
             DrawingKind::Triangle => {
                 if sp.len() >= 3 {
                     let (a, b, c) = (sp[0], sp[1], sp[2]);
-                    let edge = point_seg_dist(p, a, b) <= 7.0 || point_seg_dist(p, b, c) <= 7.0 || point_seg_dist(p, c, a) <= 7.0;
+                    let edge = point_seg_dist(p, a, b) <= 7.0
+                        || point_seg_dist(p, b, c) <= 7.0
+                        || point_seg_dist(p, c, a) <= 7.0;
                     let s1 = (p.x - b.x) * (a.y - b.y) - (a.x - b.x) * (p.y - b.y);
                     let s2 = (p.x - c.x) * (b.y - c.y) - (b.x - c.x) * (p.y - c.y);
                     let s3 = (p.x - a.x) * (c.y - a.y) - (c.x - a.x) * (p.y - a.y);
-                    let inside = (s1 >= 0.0 && s2 >= 0.0 && s3 >= 0.0) || (s1 <= 0.0 && s2 <= 0.0 && s3 <= 0.0);
+                    let inside = (s1 >= 0.0 && s2 >= 0.0 && s3 >= 0.0)
+                        || (s1 <= 0.0 && s2 <= 0.0 && s3 <= 0.0);
                     edge || inside
                 } else {
                     false
@@ -403,7 +615,9 @@ pub fn hit_drawing(
                         top = top.min(y);
                         bot = bot.max(y);
                     }
-                    Rect::from_min_max(pos2(l, top), pos2(r, bot)).expand(6.0).contains(p)
+                    Rect::from_min_max(pos2(l, top), pos2(r, bot))
+                        .expand(6.0)
+                        .contains(p)
                 } else {
                     false
                 }
@@ -448,9 +662,16 @@ pub fn hit_drawing(
                     let (t, b) = (sp[0].y.min(sp[1].y), sp[0].y.max(sp[1].y));
                     let near_anchor = sp.iter().any(|q| (*q - p).length() <= 9.0);
                     // GannFan rays extend rightward past p1; include that extent.
-                    let extend = if d.kind == DrawingKind::GannFan { (r - l) * 0.6 } else { 0.0 };
+                    let extend = if d.kind == DrawingKind::GannFan {
+                        (r - l) * 0.6
+                    } else {
+                        0.0
+                    };
                     (near_anchor
-                        || (p.x >= l - 6.0 && p.x <= r + extend + 6.0 && p.y >= t - 6.0 && p.y <= b + 6.0))
+                        || (p.x >= l - 6.0
+                            && p.x <= r + extend + 6.0
+                            && p.y >= t - 6.0
+                            && p.y <= b + 6.0))
                 } else {
                     false
                 }
@@ -470,7 +691,10 @@ pub fn hit_drawing(
                     let y_t = geom.y(target);
                     let y_s = geom.y(d.points[1].price);
                     let y_e = geom.y(d.points[0].price);
-                    let (l, r) = (sp[0].x.min(sp[1].x), sp[0].x.max(sp[1].x).max(sp[0].x + 130.0));
+                    let (l, r) = (
+                        sp[0].x.min(sp[1].x),
+                        sp[0].x.max(sp[1].x).max(sp[0].x + 130.0),
+                    );
                     let (t, b) = (y_e.min(y_s).min(y_t), y_e.max(y_s).max(y_t));
                     Rect::from_min_max(pos2(l, t), pos2(r, b)).contains(p)
                 } else {

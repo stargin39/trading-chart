@@ -4,8 +4,8 @@ use crate::state::IndicatorInstance;
 use crate::theme::font;
 use egui::{pos2, Align2, Color32, Painter, Pos2, Rect, Stroke};
 use rchart_core::{
-    fmt_price, fmt_price_auto, fmt_pct, fmt_signed, fmt_utc_date, fmt_utc_time, ts_to_ymd, ymd_to_ts, Candle,
-    ChartPoint, Timeframe, Ts,
+    fmt_pct, fmt_price, fmt_price_auto, fmt_signed, fmt_utc_date, fmt_utc_time, ts_to_ymd,
+    ymd_to_ts, Candle, ChartPoint, Timeframe, Ts,
 };
 use rchart_data::symbol_info;
 
@@ -63,7 +63,10 @@ impl Geom {
     /// Label shown on the price axis for a numeric price (price or percent mode).
     pub fn axis_label(&self, price: f64) -> String {
         if self.pct && self.base_price > 0.0 {
-            format!("{}%", fmt_signed((price / self.base_price - 1.0) * 100.0, 2))
+            format!(
+                "{}%",
+                fmt_signed((price / self.base_price - 1.0) * 100.0, 2)
+            )
         } else {
             fmt_price(price, self.dec)
         }
@@ -98,7 +101,11 @@ pub fn ts_to_index(candles: &[Candle], ts: f64, tf: Timeframe) -> f64 {
     if pos >= n {
         let last_step = if n >= 2 {
             let s = (candles[n - 1].ts - candles[n - 2].ts) as f64;
-            if s > 0.0 { s } else { step }
+            if s > 0.0 {
+                s
+            } else {
+                step
+            }
         } else {
             step
         };
@@ -121,7 +128,11 @@ pub fn index_to_ts(candles: &[Candle], idx: f64, tf: Timeframe) -> f64 {
     }
     let last_step = {
         let s = (candles[n - 1].ts - candles[n - 2].ts) as f64;
-        if s > 0.0 { s } else { tf.as_secs() as f64 * 1000.0 }
+        if s > 0.0 {
+            s
+        } else {
+            tf.as_secs() as f64 * 1000.0
+        }
     };
     if idx >= (n - 1) as f64 {
         return candles[n - 1].ts as f64 + (idx - (n - 1) as f64) * last_step;
@@ -134,9 +145,18 @@ pub fn index_to_ts(candles: &[Candle], idx: f64, tf: Timeframe) -> f64 {
 }
 
 /// Convert a screen position on the main plot to a chart anchor (snapping to OHLC when magnet is on).
-pub fn anchor_from_screen(geom: &Geom, data: &[Candle], tf: Timeframe, magnet: bool, p: Pos2) -> ChartPoint {
+pub fn anchor_from_screen(
+    geom: &Geom,
+    data: &[Candle],
+    tf: Timeframe,
+    magnet: bool,
+    p: Pos2,
+) -> ChartPoint {
     if data.is_empty() {
-        return ChartPoint { ts: 0.0, price: 0.0 };
+        return ChartPoint {
+            ts: 0.0,
+            price: 0.0,
+        };
     }
     let px = p.x.clamp(geom.plot.left(), geom.plot.right());
     let py = p.y.clamp(geom.plot.top(), geom.plot.bottom());
@@ -155,10 +175,16 @@ pub fn anchor_from_screen(geom: &Geom, data: &[Candle], tf: Timeframe, magnet: b
             }
         }
         if best_d <= 16.0 {
-            return ChartPoint { ts: c.ts as f64, price: best };
+            return ChartPoint {
+                ts: c.ts as f64,
+                price: best,
+            };
         }
     }
-    ChartPoint { ts: index_to_ts(data, idx, tf), price: geom.price_at(py) }
+    ChartPoint {
+        ts: index_to_ts(data, idx, tf),
+        price: geom.price_at(py),
+    }
 }
 
 pub fn dashed_line(painter: &Painter, a: Pos2, b: Pos2, stroke: Stroke, dash: f32, gap: f32) {
@@ -222,14 +248,20 @@ pub fn extend_line(plot: Rect, a: Pos2, b: Pos2, both: bool) -> (Pos2, Pos2) {
     (a + d * t0, a + d * t1)
 }
 
-const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
 
 fn days_in_month(y: i32, m: u32) -> u32 {
     match m {
         1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
         4 | 6 | 9 | 11 => 30,
         2 => {
-            if (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 { 29 } else { 28 }
+            if (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 {
+                29
+            } else {
+                28
+            }
         }
         _ => 30,
     }
@@ -269,8 +301,21 @@ pub fn time_ticks(geom: &Geom, data: &[Candle], tf: Timeframe) -> Vec<(Ts, Strin
     let t_right = time_at_x(geom.plot.right());
     let day = 86_400_000_i64;
     let steps: [i64; 15] = [
-        60_000, 300_000, 900_000, 1_800_000, 3_600_000, 7_200_000, 14_400_000, 21_600_000,
-        43_200_000, day, 2 * day, 3 * day, 7 * day, 14 * day, 28 * day,
+        60_000,
+        300_000,
+        900_000,
+        1_800_000,
+        3_600_000,
+        7_200_000,
+        14_400_000,
+        21_600_000,
+        43_200_000,
+        day,
+        2 * day,
+        3 * day,
+        7 * day,
+        14 * day,
+        28 * day,
     ];
     let mut out: Vec<(Ts, String)> = Vec::new();
     let mut chosen: Option<i64> = None;
@@ -385,7 +430,11 @@ pub fn pane_range(inst: &IndicatorInstance, i0: usize, i1: usize) -> (f64, f64) 
         return (-1.0, 1.0);
     }
     if (hi - lo).abs() < 1e-12 {
-        let d = if hi.abs() > 1e-9 { hi.abs() * 0.05 } else { 1.0 };
+        let d = if hi.abs() > 1e-9 {
+            hi.abs() * 0.05
+        } else {
+            1.0
+        };
         return (lo - d, hi + d);
     }
     let pad = (hi - lo) * 0.08;
@@ -414,9 +463,21 @@ pub fn fmt_axis_num(v: f64) -> String {
 
 /// Small helper to paint text with a rounded background pill; returns the occupied rect.
 #[allow(clippy::too_many_arguments)]
-pub fn tag(painter: &Painter, pos: Pos2, align: Align2, text: &str, size: f32, bold: bool, fg: Color32, bg: Color32, pad: egui::Vec2) -> Rect {
+pub fn tag(
+    painter: &Painter,
+    pos: Pos2,
+    align: Align2,
+    text: &str,
+    size: f32,
+    bold: bool,
+    fg: Color32,
+    bg: Color32,
+    pad: egui::Vec2,
+) -> Rect {
     let g = painter.layout_no_wrap(text.to_owned(), font(size, bold), fg);
-    let rect = align.align_size_within_rect(g.size(), Rect::from_center_size(pos, g.size())).expand2(pad);
+    let rect = align
+        .align_size_within_rect(g.size(), Rect::from_center_size(pos, g.size()))
+        .expand2(pad);
     painter.rect_filled(rect, egui::CornerRadius::same(3), bg);
     painter.galley(rect.min + pad, g, fg);
     rect
@@ -427,5 +488,9 @@ pub fn pct_change_str(delta: f64, pct: f64) -> String {
 }
 
 pub fn fmt_signed_pct(v: f64) -> String {
-    if v > 0.0 { format!("+{}", fmt_pct(v)) } else { fmt_pct(v) }
+    if v > 0.0 {
+        format!("+{}", fmt_pct(v))
+    } else {
+        fmt_pct(v)
+    }
 }

@@ -3,14 +3,16 @@
 use crate::dialogs::Dialog;
 use crate::theme::{Theme, ThemeMode};
 use crate::tools::{Tool, ToolGroup};
+use rchart_broker::{BrokerAdapter, CredentialStore, OandaBroker};
 use rchart_core::{
-    evaluate_alerts, fmt_price, fmt_price_auto, merge_live_candle, Alert, AlertCondition, Candle, ChartPoint,
-    Drawing, DrawingKind, DrawingStore, Fill, IndicatorDef, OrderType, PaperAccount, PendingOrder,
-    Plot, Position, Side, Timeframe, Ts,
+    evaluate_alerts, fmt_price, fmt_price_auto, fmt_qty, merge_live_candle, Alert, AlertCondition,
+    Candle, ChartPoint, Drawing, DrawingKind, DrawingStore, Fill, IndicatorDef, OrderType,
+    PaperAccount, PendingOrder, Plot, Position, Side, Timeframe, Ts,
 };
 use rchart_data::{
-    config_dir, default_watchlist, fetch_klines, fetch_tickers, load_cached_klines, save_cached_klines,
-    spawn_stream, symbol_info, StreamEvent, StreamHandle, Ticker,
+    config_dir, default_watchlist, fetch_klines, fetch_tickers, load_cached_klines,
+    save_cached_klines, spawn_stream, symbol_info, validate_contract_qty, ContractSpec,
+    StreamEvent, StreamHandle, Ticker,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -19,6 +21,22 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const HISTORY_LIMIT: usize = 1000;
 pub const DEFAULT_BALANCE: f64 = 10_000.0;
+
+fn default_stale_threshold() -> i64 {
+    60000
+}
+fn default_max_risk() -> f64 {
+    0.02
+}
+fn default_daily_loss() -> f64 {
+    0.05
+}
+fn default_margin_call() -> f64 {
+    100.0
+}
+fn default_next_workspace_id() -> u64 {
+    1
+}
 
 pub fn now_ms() -> Ts {
     SystemTime::now()
@@ -63,15 +81,22 @@ pub enum RightTab {
     Details,
     Alerts,
     Paper,
+    Broker,
 }
 
 impl RightTab {
-    pub const ALL: [RightTab; 3] = [RightTab::Details, RightTab::Alerts, RightTab::Paper];
+    pub const ALL: [RightTab; 4] = [
+        RightTab::Details,
+        RightTab::Alerts,
+        RightTab::Paper,
+        RightTab::Broker,
+    ];
     pub fn label(self) -> &'static str {
         match self {
             RightTab::Details => "Details",
             RightTab::Alerts => "Alerts",
             RightTab::Paper => "Paper",
+            RightTab::Broker => "Broker",
         }
     }
 }
@@ -152,7 +177,13 @@ pub struct ReplayState {
 
 impl Default for ReplayState {
     fn default() -> Self {
-        Self { active: false, pos: 0, playing: false, speed: 2.0, last_step: 0.0 }
+        Self {
+            active: false,
+            pos: 0,
+            playing: false,
+            speed: 2.0,
+            last_step: 0.0,
+        }
     }
 }
 
@@ -175,9 +206,19 @@ pub struct DragState {
 }
 
 pub enum FetchMsg {
-    Klines { seq: u64, symbol: String, tf: Timeframe, result: Result<Vec<Candle>, String> },
-    Tickers { result: Result<Vec<Ticker>, String> },
-    Spark { symbol: String, result: Result<Vec<Candle>, String> },
+    Klines {
+        seq: u64,
+        symbol: String,
+        tf: Timeframe,
+        result: Result<Vec<Candle>, String>,
+    },
+    Tickers {
+        result: Result<Vec<Ticker>, String>,
+    },
+    Spark {
+        symbol: String,
+        result: Result<Vec<Candle>, String>,
+    },
 }
 
 #[derive(Clone)]
@@ -194,7 +235,13 @@ impl IndicatorInstance {
         let def = rchart_core::indicator_def(id)?;
         let params = rchart_core::default_params(id);
         let colors = def.outputs.iter().map(|o| o.color_slot).collect();
-        Some(Self { def, params, colors, visible: true, plots: Vec::new() })
+        Some(Self {
+            def,
+            params,
+            colors,
+            visible: true,
+            plots: Vec::new(),
+        })
     }
 
     pub fn recompute(&mut self, candles: &[Candle]) {
@@ -233,6 +280,24 @@ pub struct PersistedLayout {
     pub drawings_by_symbol: HashMap<String, DrawingStore>,
     pub alerts: Vec<Alert>,
     pub paper: Option<PaperAccount>,
+    #[serde(default)]
+    pub paper_accounts: Vec<PaperAccount>,
+    #[serde(default)]
+    pub active_paper: usize,
+    #[serde(default)]
+    pub workspaces: Vec<Workspace>,
+    #[serde(default)]
+    pub active_workspace: Option<usize>,
+    #[serde(default = "default_next_workspace_id")]
+    pub next_workspace_id: u64,
+    #[serde(default = "default_stale_threshold")]
+    pub stale_threshold_ms: i64,
+    #[serde(default = "default_max_risk")]
+    pub max_risk_per_trade: f64,
+    #[serde(default = "default_daily_loss")]
+    pub daily_loss_limit: f64,
+    #[serde(default = "default_margin_call")]
+    pub margin_call_threshold: f64,
     pub right_tab: RightTab,
     pub right_open: bool,
     pub magnet: bool,
@@ -263,6 +328,15 @@ impl Default for PersistedLayout {
             drawings_by_symbol: HashMap::new(),
             alerts: Vec::new(),
             paper: None,
+            paper_accounts: Vec::new(),
+            active_paper: 0,
+            workspaces: Vec::new(),
+            active_workspace: None,
+            next_workspace_id: 1,
+            stale_threshold_ms: 60000,
+            max_risk_per_trade: 0.02,
+            daily_loss_limit: 0.05,
+            margin_call_threshold: 100.0,
             right_tab: RightTab::Details,
             right_open: true,
             magnet: false,
@@ -274,6 +348,94 @@ impl Default for PersistedLayout {
             next_alert_id: 0,
         }
     }
+}
+
+/// Contract/lot assumptions for the paper account. The engine keeps order
+/// quantities in base units; this type converts the user-facing contract
+/// quantity and enforces the symbol's minimum when a spec is available.
+#[derive(Clone)]
+pub struct PaperContract {
+    pub spec: Option<ContractSpec>,
+    pub contract_size: f64,
+}
+
+impl PaperContract {
+    pub fn new(symbol: &str) -> Self {
+        let mut spec = symbol_info(symbol).contract_spec();
+        let mut contract_size = spec.as_ref().map(|s| s.contract_size).unwrap_or(1.0);
+        if !contract_size.is_finite() || contract_size <= 0.0 {
+            spec = None;
+            contract_size = 1.0;
+        }
+        Self {
+            spec,
+            contract_size,
+        }
+    }
+
+    pub fn qty_to_base(&self, qty: f64) -> f64 {
+        if self.spec.is_some() && self.contract_size > 0.0 {
+            qty * self.contract_size
+        } else {
+            qty
+        }
+    }
+
+    pub fn base_to_qty(&self, qty: f64) -> f64 {
+        if self.spec.is_some() && self.contract_size > 0.0 {
+            qty / self.contract_size
+        } else {
+            qty
+        }
+    }
+
+    pub fn qty_label(&self) -> &'static str {
+        match self.spec.as_ref() {
+            Some(s) if s.contract_size != 1.0 => "Quantity (contracts)",
+            _ => "Quantity (base units)",
+        }
+    }
+
+    pub fn spec_label(&self) -> Option<String> {
+        self.spec.as_ref().map(|s| {
+            format!(
+                "Contract size {} · Tick value {} · Min qty {}",
+                fmt_qty(s.contract_size),
+                fmt_qty(s.tick_value),
+                fmt_qty(s.min_qty)
+            )
+        })
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum WorkspaceKind {
+    TradingAccount,
+    Chart,
+    Backtesting,
+    StrategyLab,
+}
+
+impl WorkspaceKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            WorkspaceKind::TradingAccount => "Trading Account",
+            WorkspaceKind::Chart => "Chart",
+            WorkspaceKind::Backtesting => "Backtesting",
+            WorkspaceKind::StrategyLab => "Strategy Lab",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Workspace {
+    pub id: u64,
+    pub name: String,
+    pub kind: WorkspaceKind,
+    pub symbol: String,
+    pub timeframe: Timeframe,
+    pub account_index: Option<usize>,
+    pub created_at: i64,
 }
 
 pub struct App {
@@ -301,6 +463,9 @@ pub struct App {
     pub watch_filter: String,
     pub watch_candles: HashMap<String, Vec<Candle>>,
     pub paper: PaperAccount,
+    pub paper_accounts: Vec<PaperAccount>,
+    pub paper_account_names: Vec<String>,
+    pub active_paper: usize,
     // channels / workers
     pub data_tx: Sender<FetchMsg>,
     pub data_rx: Receiver<FetchMsg>,
@@ -352,6 +517,7 @@ pub struct App {
     pub alerts: Vec<Alert>,
     pub next_alert_id: u64,
     pub last_price: Option<f64>,
+    pub last_price_at: Option<std::time::Instant>,
     // replay
     pub replay: ReplayState,
     // paper form
@@ -359,6 +525,8 @@ pub struct App {
     pub paper_type: OrderType,
     pub paper_qty: String,
     pub paper_price: String,
+    /// When enabled, market orders use the manually entered execution price.
+    pub paper_market_custom: bool,
     pub paper_sl: String,
     pub paper_tp: String,
     pub paper_msg: Option<(String, bool)>,
@@ -366,6 +534,41 @@ pub struct App {
     pub paper_balance_input: String,
     /// Two-step confirmation for resetting a non-empty paper account.
     pub paper_confirm_reset: bool,
+    /// Inputs for the risk / position-size calculator.
+    pub paper_risk_percent: String,
+    pub paper_calc_entry: String,
+    pub paper_calc_stop: String,
+    pub paper_calc_rr: String,
+    pub paper_editing: Option<u64>,
+    pub paper_edit_sl: String,
+    pub paper_edit_tp: String,
+    pub paper_partial_qty: String,
+    pub workspaces: Vec<Workspace>,
+    pub active_workspace: Option<usize>,
+    pub next_workspace_id: u64,
+    pub new_workspace_open: bool,
+    pub new_workspace_name: String,
+    pub new_workspace_kind: WorkspaceKind,
+    // broker
+    pub broker_practice: bool,
+    pub broker_token_input: String,
+    pub broker_account_id: String,
+    pub broker_status: String,
+    pub broker_connected: bool,
+    pub broker_accounts: Vec<String>,
+    pub broker_selected: usize,
+    pub broker_balance: f64,
+    pub broker_equity: f64,
+    pub broker_positions: Vec<String>,
+    // risk settings
+    pub stale_threshold_ms: i64,
+    pub max_risk_per_trade: f64,
+    pub daily_loss_limit: f64,
+    pub margin_call_threshold: f64,
+    pub stale_threshold_input: String,
+    pub max_risk_input: String,
+    pub daily_loss_input: String,
+    pub margin_call_input: String,
     // dialog form state
     pub search_query: String,
     /// Asset-class filter in the quick-search dialog ("all", "stocks", "forex", …).
@@ -419,6 +622,20 @@ impl App {
             watch_filter: String::new(),
             watch_candles: HashMap::new(),
             paper: PaperAccount::new(DEFAULT_BALANCE),
+            paper_accounts: vec![PaperAccount::new(DEFAULT_BALANCE)],
+            paper_account_names: vec!["Default".to_string()],
+            active_paper: 0,
+            workspaces: Vec::new(),
+            active_workspace: None,
+            next_workspace_id: 1,
+            stale_threshold_ms: 60000,
+            max_risk_per_trade: 0.02,
+            daily_loss_limit: 0.05,
+            margin_call_threshold: 100.0,
+            stale_threshold_input: "60000".to_string(),
+            max_risk_input: "0.02".to_string(),
+            daily_loss_input: "0.05".to_string(),
+            margin_call_input: "100".to_string(),
             data_tx,
             data_rx,
             stream_tx,
@@ -456,16 +673,39 @@ impl App {
             alerts: Vec::new(),
             next_alert_id: def.next_alert_id,
             last_price: None,
+            last_price_at: None,
             replay: ReplayState::default(),
             paper_side: Side::Buy,
             paper_type: OrderType::Market,
             paper_qty: "0.01".to_string(),
             paper_price: String::new(),
+            paper_market_custom: false,
             paper_sl: String::new(),
             paper_tp: String::new(),
             paper_msg: None,
             paper_balance_input: fmt_balance_input(DEFAULT_BALANCE),
             paper_confirm_reset: false,
+            paper_risk_percent: "1".to_string(),
+            paper_calc_entry: String::new(),
+            paper_calc_stop: String::new(),
+            paper_calc_rr: "2".to_string(),
+            paper_editing: None,
+            paper_edit_sl: String::new(),
+            paper_edit_tp: String::new(),
+            paper_partial_qty: String::new(),
+            new_workspace_open: false,
+            new_workspace_name: String::new(),
+            new_workspace_kind: WorkspaceKind::Chart,
+            broker_practice: true,
+            broker_token_input: String::new(),
+            broker_account_id: String::new(),
+            broker_status: "Disconnected".to_string(),
+            broker_connected: false,
+            broker_accounts: Vec::new(),
+            broker_selected: 0,
+            broker_balance: 0.0,
+            broker_equity: 0.0,
+            broker_positions: Vec::new(),
             search_query: String::new(),
             search_class: "all".to_string(),
             search_autofocus: false,
@@ -505,14 +745,22 @@ impl App {
 
     fn load_persisted(&mut self) {
         let path = config_dir().join("layout.json");
-        let Ok(s) = std::fs::read_to_string(&path) else { return };
-        let Ok(l) = serde_json::from_str::<PersistedLayout>(&s) else { return };
+        let Ok(s) = std::fs::read_to_string(&path) else {
+            return;
+        };
+        let Ok(l) = serde_json::from_str::<PersistedLayout>(&s) else {
+            return;
+        };
         // Layout v1 shipped with a light theme and a crypto-only watchlist. Migrate to
         // the dark terminal default and pull in the broad-market symbols so forex,
         // indices and Nasdaq names are visible right away.
         let legacy = l.version < 2;
         self.th = Theme::from_mode(if legacy { ThemeMode::Dark } else { l.theme });
-        self.symbol = if l.symbol.is_empty() { "BTCUSDT".into() } else { l.symbol };
+        self.symbol = if l.symbol.is_empty() {
+            "BTCUSDT".into()
+        } else {
+            l.symbol
+        };
         self.timeframe = l.timeframe;
         self.chart_type = l.chart_type;
         if !l.watchlist.is_empty() {
@@ -562,8 +810,27 @@ impl App {
         self.undo.clear();
         self.redo.clear();
         self.alerts = l.alerts;
-        if let Some(p) = l.paper {
-            self.paper = p;
+        if !l.paper_accounts.is_empty() {
+            self.paper_accounts = l.paper_accounts;
+            self.active_paper = l
+                .active_paper
+                .min(self.paper_accounts.len().saturating_sub(1));
+            self.paper = self.paper_accounts[self.active_paper].clone();
+        } else if let Some(p) = l.paper {
+            if p.validate() {
+                self.paper = p.clone();
+                self.paper_accounts = vec![p];
+                self.paper_account_names = vec!["Default".to_string()];
+                self.active_paper = 0;
+            } else {
+                self.paper = PaperAccount::new(self.paper.initial_balance.max(1.0));
+                self.toast("Paper account data was invalid and was reset");
+            }
+        }
+        if self.paper_account_names.len() != self.paper_accounts.len() {
+            self.paper_account_names = (0..self.paper_accounts.len())
+                .map(|i| format!("Account {}", i + 1))
+                .collect();
         }
         self.paper_balance_input = fmt_balance_input(self.paper.initial_balance);
         self.right_tab = l.right_tab;
@@ -574,7 +841,9 @@ impl App {
         self.pct_scale = l.pct_scale;
         self.show_last_price = l.show_last_price;
         self.sub_pane_heights = l.sub_pane_heights.clone();
-        self.next_alert_id = l.next_alert_id.max(self.alerts.iter().map(|a| a.id).max().unwrap_or(0));
+        self.next_alert_id = l
+            .next_alert_id
+            .max(self.alerts.iter().map(|a| a.id).max().unwrap_or(0));
         self.last_saved_json = s;
     }
 
@@ -588,8 +857,26 @@ impl App {
         let mut books = self.drawing_books.clone();
         books.insert(
             self.symbol.clone(),
-            DrawingStore { drawings: active_snapshot.clone(), next_id: self.drawings.next_id },
+            DrawingStore {
+                drawings: active_snapshot.clone(),
+                next_id: self.drawings.next_id,
+            },
         );
+        if let Ok(v) = self.stale_threshold_input.parse::<i64>() {
+            self.stale_threshold_ms = v;
+        }
+        if let Ok(v) = self.max_risk_input.parse::<f64>() {
+            self.max_risk_per_trade = v;
+        }
+        if let Ok(v) = self.daily_loss_input.parse::<f64>() {
+            self.daily_loss_limit = v;
+        }
+        if let Ok(v) = self.margin_call_input.parse::<f64>() {
+            self.margin_call_threshold = v;
+        }
+        if !self.paper_accounts.is_empty() && self.active_paper < self.paper_accounts.len() {
+            self.paper_accounts[self.active_paper] = self.paper.clone();
+        }
         let layout = PersistedLayout {
             version: 3,
             theme: self.th.mode,
@@ -611,6 +898,15 @@ impl App {
             drawings_by_symbol: books,
             alerts: self.alerts.clone(),
             paper: Some(self.paper.clone()),
+            paper_accounts: self.paper_accounts.clone(),
+            active_paper: self.active_paper,
+            workspaces: self.workspaces.clone(),
+            active_workspace: self.active_workspace,
+            next_workspace_id: self.next_workspace_id,
+            stale_threshold_ms: self.stale_threshold_ms,
+            max_risk_per_trade: self.max_risk_per_trade,
+            daily_loss_limit: self.daily_loss_limit,
+            margin_call_threshold: self.margin_call_threshold,
             right_tab: self.right_tab,
             right_open: self.right_open,
             magnet: self.magnet,
@@ -626,6 +922,10 @@ impl App {
                 let dir = config_dir();
                 let _ = std::fs::create_dir_all(&dir);
                 let path = dir.join("layout.json");
+                // Keep a safe backup of the previous file before overwriting.
+                if path.exists() {
+                    let _ = std::fs::copy(&path, dir.join("layout.json.bak"));
+                }
                 let tmp = path.with_extension("json.tmp");
                 if std::fs::write(&tmp, &s).is_ok() && std::fs::rename(&tmp, &path).is_ok() {
                     self.last_saved_json = s;
@@ -651,7 +951,11 @@ impl App {
 
     pub fn toast_colored(&mut self, text: impl Into<String>, color: egui::Color32) {
         let now = self.now();
-        self.toasts.push(Toast { text: text.into(), color, born: now });
+        self.toasts.push(Toast {
+            text: text.into(),
+            color,
+            born: now,
+        });
         if self.toasts.len() > 5 {
             let drop = self.toasts.len() - 5;
             self.toasts.drain(0..drop);
@@ -717,6 +1021,7 @@ impl App {
         self.alert_price_input.clear();
         if let Some(c) = load_cached_klines(&sym, tf) {
             self.last_price = c.last().map(|x| x.close);
+            self.last_price_at = self.last_price.map(|_| std::time::Instant::now());
             self.candles = c;
         }
         self.fit_pending = true;
@@ -727,10 +1032,17 @@ impl App {
         self.restart_stream();
         let tx = self.data_tx.clone();
         let sym_thread = sym.clone();
-        let _ = std::thread::Builder::new().name("rchart-klines".into()).spawn(move || {
-            let result = fetch_klines(&sym_thread, tf, HISTORY_LIMIT);
-            let _ = tx.send(FetchMsg::Klines { seq, symbol: sym_thread, tf, result });
-        });
+        let _ = std::thread::Builder::new()
+            .name("rchart-klines".into())
+            .spawn(move || {
+                let result = fetch_klines(&sym_thread, tf, HISTORY_LIMIT);
+                let _ = tx.send(FetchMsg::Klines {
+                    seq,
+                    symbol: sym_thread,
+                    tf,
+                    result,
+                });
+            });
         if changed {
             self.mark_dirty();
         }
@@ -756,7 +1068,12 @@ impl App {
                 syms.push(s);
             }
         }
-        let handle = spawn_stream(self.symbol.clone(), self.timeframe, syms, self.stream_tx.clone());
+        let handle = spawn_stream(
+            self.symbol.clone(),
+            self.timeframe,
+            syms,
+            self.stream_tx.clone(),
+        );
         self.stream = Some(handle);
         self.live_connected = false;
         self.stream_status = "connecting".to_string();
@@ -768,10 +1085,12 @@ impl App {
             return;
         }
         let tx = self.data_tx.clone();
-        let _ = std::thread::Builder::new().name("rchart-tickers".into()).spawn(move || {
-            let result = fetch_tickers(&syms);
-            let _ = tx.send(FetchMsg::Tickers { result });
-        });
+        let _ = std::thread::Builder::new()
+            .name("rchart-tickers".into())
+            .spawn(move || {
+                let result = fetch_tickers(&syms);
+                let _ = tx.send(FetchMsg::Tickers { result });
+            });
     }
 
     /// Fetch a short candle history for every watchlist row so the panel can
@@ -788,7 +1107,10 @@ impl App {
             .spawn(move || {
                 for sym in syms {
                     let result = fetch_klines(&sym, tf, 160);
-                    let _ = tx.send(FetchMsg::Spark { symbol: sym, result });
+                    let _ = tx.send(FetchMsg::Spark {
+                        symbol: sym,
+                        result,
+                    });
                 }
             });
     }
@@ -809,7 +1131,12 @@ impl App {
     pub fn pump_messages(&mut self) {
         while let Ok(msg) = self.data_rx.try_recv() {
             match msg {
-                FetchMsg::Klines { seq, symbol, tf, result } => {
+                FetchMsg::Klines {
+                    seq,
+                    symbol,
+                    tf,
+                    result,
+                } => {
                     if seq != self.seq || symbol != self.symbol || tf != self.timeframe {
                         continue;
                     }
@@ -817,6 +1144,7 @@ impl App {
                     match result {
                         Ok(cs) if !cs.is_empty() => {
                             self.last_price = cs.last().map(|x| x.close);
+                            self.last_price_at = self.last_price.map(|_| std::time::Instant::now());
                             self.candles = cs;
                             let _ = save_cached_klines(&symbol, tf, &self.candles);
                             self.load_error = None;
@@ -826,32 +1154,35 @@ impl App {
                         }
                         Ok(_) => {
                             if self.candles.is_empty() {
-                                self.load_error = Some("The data provider returned no candles for this symbol.".into());
+                                self.load_error = Some(
+                                    "The data provider returned no candles for this symbol.".into(),
+                                );
                             }
                         }
                         Err(e) => {
                             if self.candles.is_empty() {
                                 self.load_error = Some(e);
                             } else {
-                                self.load_error = Some(format!("Offline — showing cached data ({e})"));
+                                self.load_error =
+                                    Some(format!("Offline — showing cached data ({e})"));
                             }
                         }
                     }
                 }
-FetchMsg::Tickers { result } => {
-                        if let Ok(list) = result {
-                            for t in list {
-                                self.tickers.insert(t.symbol.clone(), t);
-                            }
+                FetchMsg::Tickers { result } => {
+                    if let Ok(list) = result {
+                        for t in list {
+                            self.tickers.insert(t.symbol.clone(), t);
                         }
                     }
-                    FetchMsg::Spark { symbol, result } => {
-                        if let Ok(cs) = result {
-                            if !cs.is_empty() {
-                                self.watch_candles.insert(symbol, cs);
-                            }
+                }
+                FetchMsg::Spark { symbol, result } => {
+                    if let Ok(cs) = result {
+                        if !cs.is_empty() {
+                            self.watch_candles.insert(symbol, cs);
                         }
                     }
+                }
             }
         }
         while let Ok(ev) = self.stream_rx.try_recv() {
@@ -869,7 +1200,11 @@ FetchMsg::Tickers { result } => {
                 self.live_connected = false;
                 self.stream_status = format!("reconnecting… ({e})");
             }
-            StreamEvent::Kline { symbol, candle, closed: _ } => {
+            StreamEvent::Kline {
+                symbol,
+                candle,
+                closed: _,
+            } => {
                 if symbol != self.symbol {
                     return;
                 }
@@ -916,9 +1251,14 @@ FetchMsg::Tickers { result } => {
         let prev = self.last_seen.insert(symbol.to_string(), last);
         if symbol == self.symbol {
             self.last_price = Some(last);
+            self.last_price_at = Some(std::time::Instant::now());
         }
         if !self.replay.active {
-            let (h, l) = if high > 0.0 && low > 0.0 { (high.max(last), low.min(last)) } else { (last, last) };
+            let (h, l) = if high > 0.0 && low > 0.0 {
+                (high.max(last), low.min(last))
+            } else {
+                (last, last)
+            };
             let had_positions = !self.paper.positions.is_empty();
             let had_orders = !self.paper.orders.is_empty();
             self.paper.on_price(symbol, h, l, last, ts);
@@ -928,11 +1268,15 @@ FetchMsg::Tickers { result } => {
         }
         let triggered = evaluate_alerts(&mut self.alerts, symbol, prev, last, ts);
         for id in triggered {
-            if let Some((sym, cond, price, msg)) = self
-                .alerts
-                .iter()
-                .find(|a| a.id == id)
-                .map(|a| (a.symbol.clone(), a.condition.label().to_string(), a.price, a.message.clone()))
+            if let Some((sym, cond, price, msg)) =
+                self.alerts.iter().find(|a| a.id == id).map(|a| {
+                    (
+                        a.symbol.clone(),
+                        a.condition.label().to_string(),
+                        a.price,
+                        a.message.clone(),
+                    )
+                })
             {
                 let text = if msg.trim().is_empty() {
                     format!("Alert triggered: {sym} {cond} {}", fmt_price_auto(price))
@@ -950,6 +1294,13 @@ FetchMsg::Tickers { result } => {
         self.last_price
             .or_else(|| self.tickers.get(&self.symbol).map(|t| t.last))
             .or_else(|| self.candles.last().map(|c| c.close))
+    }
+
+    pub fn price_is_stale(&self, max_age: std::time::Duration) -> bool {
+        match self.last_price_at {
+            Some(t) => t.elapsed() > max_age,
+            None => false,
+        }
     }
 
     pub fn symbol_price(&self, sym: &str) -> Option<f64> {
@@ -987,7 +1338,9 @@ FetchMsg::Tickers { result } => {
             self.toast("Indicator limit reached (12 panes/overlays)");
             return false;
         }
-        let Some(mut inst) = IndicatorInstance::new(id) else { return false };
+        let Some(mut inst) = IndicatorInstance::new(id) else {
+            return false;
+        };
         inst.recompute(self.effective_candles_slice());
         let name = inst.def.name.clone();
         self.indicators.push(inst);
@@ -1050,7 +1403,11 @@ FetchMsg::Tickers { result } => {
             Tool::Cursor
         } else {
             let t = self.group_last[g.index()];
-            if ToolGroup::of(t) == g { t } else { g.default_tool() }
+            if ToolGroup::of(t) == g {
+                t
+            } else {
+                g.default_tool()
+            }
         }
     }
 
@@ -1066,7 +1423,10 @@ FetchMsg::Tickers { result } => {
         if let Some(prev) = self.undo.pop() {
             self.redo.push(self.drawings.snapshot());
             self.drawings.restore(prev);
-            if self.selected.is_some_and(|id| self.drawings.get(id).is_none()) {
+            if self
+                .selected
+                .is_some_and(|id| self.drawings.get(id).is_none())
+            {
                 self.selected = None;
             }
             self.mark_dirty();
@@ -1077,7 +1437,10 @@ FetchMsg::Tickers { result } => {
         if let Some(next) = self.redo.pop() {
             self.undo.push(self.drawings.snapshot());
             self.drawings.restore(next);
-            if self.selected.is_some_and(|id| self.drawings.get(id).is_none()) {
+            if self
+                .selected
+                .is_some_and(|id| self.drawings.get(id).is_none())
+            {
                 self.selected = None;
             }
             self.mark_dirty();
@@ -1112,7 +1475,13 @@ FetchMsg::Tickers { result } => {
 
     // ------------------------------------------------------------------ alerts
 
-    pub fn create_alert(&mut self, symbol: String, condition: AlertCondition, price: f64, message: String) -> Option<u64> {
+    pub fn create_alert(
+        &mut self,
+        symbol: String,
+        condition: AlertCondition,
+        price: f64,
+        message: String,
+    ) -> Option<u64> {
         if !price.is_finite() || price <= 0.0 {
             return None;
         }
@@ -1224,25 +1593,49 @@ FetchMsg::Tickers { result } => {
     /// open positions and minus the notional of resting pending orders.
     pub fn paper_available(&self) -> f64 {
         let prices = self.paper_prices();
-        let reserved: f64 = self.paper.orders.iter().map(|o| (o.qty * o.price).abs()).sum();
+        let reserved: f64 = self
+            .paper
+            .orders
+            .iter()
+            .map(|o| (o.qty * o.price).abs())
+            .sum();
         (self.paper.available_funds(&prices) - reserved).max(0.0)
     }
 
     pub fn place_paper_order(&mut self) {
         let sym = self.symbol.clone();
-        let Some(last) = self.current_price() else {
-            self.paper_msg = Some(("No live price for this symbol".into(), false));
-            return;
-        };
-        let qty = match parse_num(&self.paper_qty) {
+        let last = self.current_price();
+        let contract = PaperContract::new(&sym);
+        let qty_input = match parse_num(&self.paper_qty) {
             Some(q) if q > 0.0 => q,
             _ => {
                 self.paper_msg = Some(("Quantity must be a positive number".into(), false));
                 return;
             }
         };
+        let qty = contract.qty_to_base(qty_input);
+        if let Err(msg) = validate_contract_qty(contract.spec.as_ref(), qty) {
+            self.paper_msg = Some((msg, false));
+            return;
+        }
         let price = match self.paper_type {
-            OrderType::Market => last,
+            OrderType::Market if self.paper_market_custom => match parse_num(&self.paper_price) {
+                Some(p) if p > 0.0 => p,
+                _ => {
+                    self.paper_msg = Some(("Enter a valid manual execution price".into(), false));
+                    return;
+                }
+            },
+            OrderType::Market => match last {
+                Some(p) => p,
+                None => {
+                    self.paper_msg = Some((
+                        "No live price. Enable manual execution price to enter one.".into(),
+                        false,
+                    ));
+                    return;
+                }
+            },
             _ => match parse_num(&self.paper_price) {
                 Some(p) if p > 0.0 => p,
                 _ => {
@@ -1253,6 +1646,18 @@ FetchMsg::Tickers { result } => {
         };
         if !price.is_finite() || price <= 0.0 {
             self.paper_msg = Some(("No valid price for this order".into(), false));
+            return;
+        }
+        if self.paper_type == OrderType::Market
+            && !self.paper_market_custom
+            && self.price_is_stale(std::time::Duration::from_millis(
+                self.stale_threshold_ms as u64,
+            ))
+        {
+            self.paper_msg = Some((
+                "Price is stale or unavailable; enable manual execution price.".into(),
+                false,
+            ));
             return;
         }
         let sl = optional_num(&self.paper_sl);
@@ -1285,6 +1690,15 @@ FetchMsg::Tickers { result } => {
             }
         }
         // Enforce the account budget: 1x, no free leverage.
+        if self.paper.orders.iter().any(|o| {
+            o.symbol == sym
+                && o.side == self.paper_side
+                && o.order_type == self.paper_type
+                && (o.price - price).abs() < 1e-9
+        }) {
+            self.paper_msg = Some(("An identical resting order already exists".into(), false));
+            return;
+        }
         let available = self.paper_available();
         let notional = qty * price;
         if notional > available + 1e-6 {
@@ -1299,18 +1713,36 @@ FetchMsg::Tickers { result } => {
             return;
         }
         let ts = now_ms();
+        let mut prices = self.paper_prices();
+        prices.insert(sym.clone(), price);
+        let equity = self.paper.equity(&prices);
         let res = match self.paper_type {
             OrderType::Market => self
                 .paper
-                .place_market(&sym, self.paper_side, qty, price, ts, sl, tp)
+                .place_market_checked(&sym, self.paper_side, qty, price, ts, sl, tp, equity, 1.0)
                 .map(|_| format!("Paper market order filled at {}", fmt_price_auto(price))),
             other => self
                 .paper
-                .place_pending(&sym, self.paper_side, other, qty, price, ts, sl, tp)
+                .place_pending_checked(
+                    &sym,
+                    self.paper_side,
+                    other,
+                    qty,
+                    price,
+                    ts,
+                    sl,
+                    tp,
+                    equity,
+                    1.0,
+                )
                 .map(|_| {
                     format!(
                         "Paper {} order placed at {}",
-                        if matches!(other, OrderType::Limit) { "limit" } else { "stop" },
+                        if matches!(other, OrderType::Limit) {
+                            "limit"
+                        } else {
+                            "stop"
+                        },
                         fmt_price_auto(price)
                     )
                 }),
@@ -1333,11 +1765,24 @@ FetchMsg::Tickers { result } => {
     }
 
     pub fn close_paper_position(&mut self, id: u64) {
-        let Some(price) = self.current_price() else { return };
+        let Some(price) = self.current_price() else {
+            return;
+        };
         let ts = now_ms();
         if self.paper.close_position(id, price, ts) {
             self.mark_dirty();
             self.toast("Paper position closed");
+        }
+    }
+
+    pub fn amend_paper_position(&mut self, id: u64, sl: Option<f64>, tp: Option<f64>) {
+        let ts = now_ms();
+        if self.paper.amend_position(id, sl, tp, ts) {
+            self.paper_msg = Some(("Position updated".into(), true));
+            self.mark_dirty();
+            self.toast("Paper position updated");
+        } else {
+            self.paper_msg = Some(("Invalid stop loss or take profit".into(), false));
         }
     }
 
@@ -1355,7 +1800,10 @@ FetchMsg::Tickers { result } => {
         }
         if closed > 0 {
             self.mark_dirty();
-            self.toast(format!("Closed {closed} paper position{}", if closed == 1 { "" } else { "s" }));
+            self.toast(format!(
+                "Closed {closed} paper position{}",
+                if closed == 1 { "" } else { "s" }
+            ));
         } else {
             self.toast("No live prices to close positions");
         }
@@ -1367,25 +1815,125 @@ FetchMsg::Tickers { result } => {
         if n > 0 {
             self.paper.orders.clear();
             self.mark_dirty();
-            self.toast(format!("Cancelled {n} pending order{}", if n == 1 { "" } else { "s" }));
+            self.toast(format!(
+                "Cancelled {n} pending order{}",
+                if n == 1 { "" } else { "s" }
+            ));
         }
     }
 
-    /// Reset the paper account with an explicit starting balance.
+    /// Change the simulated account balance and record the cash flow in history.
+    pub fn adjust_paper_balance(&mut self, new_balance: f64) {
+        if self.paper.adjust_balance(new_balance, now_ms()) {
+            self.paper_msg = Some((
+                "Account balance updated and recorded in history".into(),
+                true,
+            ));
+            self.paper_confirm_reset = false;
+            self.paper_balance_input = fmt_balance_input(new_balance);
+            self.mark_dirty();
+            self.toast(format!(
+                "Paper balance updated · {} USD",
+                fmt_price(new_balance, 2)
+            ));
+        } else {
+            self.paper_msg = Some((
+                "Enter a valid balance different from the current balance".into(),
+                false,
+            ));
+        }
+    }
+
+    /// Reset the paper account while preserving its audit history.
     pub fn reset_paper(&mut self, initial_balance: f64) {
-        if !initial_balance.is_finite() || initial_balance <= 0.0 {
+        self.close_all_paper();
+        if !self.paper.reset(initial_balance, now_ms()) {
             self.paper_msg = Some(("Starting balance must be a positive number".into(), false));
             return;
         }
-        self.paper = PaperAccount::new(initial_balance);
-        self.paper_msg = None;
+        self.paper_msg = Some((
+            "Account reset. Previous history was preserved.".into(),
+            true,
+        ));
         self.paper_confirm_reset = false;
         self.paper_balance_input = fmt_balance_input(initial_balance);
         self.mark_dirty();
-        self.toast(format!("Paper account reset · {} USD", fmt_price(initial_balance, 2)));
+        self.toast(format!(
+            "Paper account reset · {} USD",
+            fmt_price(initial_balance, 2)
+        ));
     }
 
-    /// Reset using the starting-balance field; shows a validation message on bad input.
+    pub fn broker_connect(&mut self) {
+        // Save token to keyring if provided
+        if !self.broker_token_input.is_empty() {
+            if let Err(e) =
+                CredentialStore::save_token(&self.broker_account_id, &self.broker_token_input)
+            {
+                self.broker_status = format!("Keyring error: {}", e);
+                return;
+            }
+        }
+        let token = match CredentialStore::load_token(&self.broker_account_id) {
+            Ok(Some(t)) => t,
+            Ok(None) => {
+                self.broker_status = "No token stored".into();
+                return;
+            }
+            Err(e) => {
+                self.broker_status = format!("Keyring error: {}", e);
+                return;
+            }
+        };
+        let mut broker =
+            OandaBroker::new(token, self.broker_account_id.clone(), self.broker_practice);
+        match broker.connect() {
+            Ok(()) => {
+                self.broker_connected = true;
+                self.broker_status = "Connected".into();
+                if let Ok(acc) = broker.account() {
+                    self.broker_balance = acc.balance;
+                    self.broker_equity = acc.equity;
+                }
+                if let Ok(pos) = broker.positions() {
+                    self.broker_positions = pos;
+                }
+                self.broker_token_input.clear();
+            }
+            Err(e) => {
+                self.broker_connected = false;
+                self.broker_status = format!("Error: {}", e);
+            }
+        }
+    }
+
+    pub fn broker_disconnect(&mut self) {
+        self.broker_connected = false;
+        self.broker_status = "Disconnected".into();
+        self.broker_balance = 0.0;
+        self.broker_equity = 0.0;
+        self.broker_positions.clear();
+    }
+
+    pub fn broker_delete_token(&mut self) {
+        let _ = CredentialStore::delete_token(&self.broker_account_id);
+        self.broker_token_input.clear();
+        self.broker_status = "Token deleted".into();
+    }
+
+    /// Apply the balance field as an external deposit / withdrawal.
+    pub fn adjust_paper_balance_from_input(&mut self) {
+        match parse_num(&self.paper_balance_input) {
+            Some(v) if v.is_finite() && v > 0.0 => self.adjust_paper_balance(v),
+            _ => {
+                let msg = "Enter a valid balance (e.g. 10000 or 50)".to_string();
+                self.paper_msg = Some((msg.clone(), false));
+                self.toast_colored(msg, self.th.p.down);
+            }
+        }
+    }
+
+    /// Reset using the balance field; invalid values are rejected.
     pub fn reset_paper_from_input(&mut self) {
         match parse_num(&self.paper_balance_input) {
             Some(v) if v.is_finite() && v > 0.0 => self.reset_paper(v),
@@ -1396,6 +1944,107 @@ FetchMsg::Tickers { result } => {
                 self.toast_colored(msg, self.th.p.down);
             }
         }
+    }
+
+    pub fn switch_paper_account(&mut self, idx: usize) {
+        if idx >= self.paper_accounts.len() {
+            return;
+        }
+        if let Ok(v) = self.stale_threshold_input.parse::<i64>() {
+            self.stale_threshold_ms = v;
+        }
+        if let Ok(v) = self.max_risk_input.parse::<f64>() {
+            self.max_risk_per_trade = v;
+        }
+        if let Ok(v) = self.daily_loss_input.parse::<f64>() {
+            self.daily_loss_limit = v;
+        }
+        if let Ok(v) = self.margin_call_input.parse::<f64>() {
+            self.margin_call_threshold = v;
+        }
+        if !self.paper_accounts.is_empty() && self.active_paper < self.paper_accounts.len() {
+            self.paper_accounts[self.active_paper] = self.paper.clone();
+        }
+        self.active_paper = idx;
+        self.paper = self.paper_accounts[idx].clone();
+        self.paper_balance_input = fmt_balance_input(self.paper.initial_balance);
+        self.mark_dirty();
+    }
+
+    pub fn new_paper_account(&mut self, name: String, balance: f64) {
+        if !balance.is_finite() || balance <= 0.0 {
+            return;
+        }
+        if let Ok(v) = self.stale_threshold_input.parse::<i64>() {
+            self.stale_threshold_ms = v;
+        }
+        if let Ok(v) = self.max_risk_input.parse::<f64>() {
+            self.max_risk_per_trade = v;
+        }
+        if let Ok(v) = self.daily_loss_input.parse::<f64>() {
+            self.daily_loss_limit = v;
+        }
+        if let Ok(v) = self.margin_call_input.parse::<f64>() {
+            self.margin_call_threshold = v;
+        }
+        if !self.paper_accounts.is_empty() && self.active_paper < self.paper_accounts.len() {
+            self.paper_accounts[self.active_paper] = self.paper.clone();
+        }
+        self.paper_accounts.push(PaperAccount::new(balance));
+        self.paper_account_names.push(name);
+        self.active_paper = self.paper_accounts.len() - 1;
+        self.paper = self.paper_accounts[self.active_paper].clone();
+        self.paper_balance_input = fmt_balance_input(balance);
+        self.mark_dirty();
+    }
+
+    pub fn create_workspace(&mut self, name: String, kind: WorkspaceKind) {
+        let ws = Workspace {
+            id: self.next_workspace_id,
+            name,
+            kind,
+            symbol: self.symbol.clone(),
+            timeframe: self.timeframe,
+            account_index: Some(self.active_paper),
+            created_at: now_ms(),
+        };
+        self.next_workspace_id += 1;
+        self.workspaces.push(ws);
+        self.active_workspace = Some(self.workspaces.len() - 1);
+        self.new_workspace_open = false;
+        self.new_workspace_name.clear();
+        self.mark_dirty();
+    }
+
+    pub fn delete_workspace(&mut self, idx: usize) {
+        if idx >= self.workspaces.len() {
+            return;
+        }
+        self.workspaces.remove(idx);
+        self.active_workspace = if self.workspaces.is_empty() {
+            None
+        } else {
+            Some(
+                self.active_workspace
+                    .unwrap_or(0)
+                    .min(self.workspaces.len() - 1),
+            )
+        };
+        self.mark_dirty();
+    }
+
+    pub fn delete_paper_account(&mut self, idx: usize) {
+        if self.paper_accounts.len() <= 1 || idx >= self.paper_accounts.len() {
+            return;
+        }
+        self.paper_accounts.remove(idx);
+        self.paper_account_names.remove(idx);
+        if self.active_paper >= self.paper_accounts.len() {
+            self.active_paper = self.paper_accounts.len() - 1;
+        }
+        self.paper = self.paper_accounts[self.active_paper].clone();
+        self.paper_balance_input = fmt_balance_input(self.paper.initial_balance);
+        self.mark_dirty();
     }
 }
 
@@ -1414,7 +2063,10 @@ pub fn fmt_balance_input(v: f64) -> String {
 
 /// Parse a decimal number allowing thousands separators and spaces.
 pub fn parse_num(s: &str) -> Option<f64> {
-    let cleaned: String = s.chars().filter(|c| !matches!(c, ',' | '_' | ' ')).collect();
+    let cleaned: String = s
+        .chars()
+        .filter(|c| !matches!(c, ',' | '_' | ' '))
+        .collect();
     if cleaned.is_empty() {
         return None;
     }
@@ -1440,11 +2092,17 @@ pub fn setup_fonts(ctx: &egui::Context) {
         std::sync::Arc::new(egui::FontData::from_static(ROBOTO_BOLD)),
     );
     // Regular UI text: Roboto first, egui defaults as glyph fallback (symbols/arrows).
-    let prop = fonts.families.entry(egui::FontFamily::Proportional).or_default();
+    let prop = fonts
+        .families
+        .entry(egui::FontFamily::Proportional)
+        .or_default();
     prop.insert(0, "roboto".to_string());
     // Bold family: Roboto Bold first, then Roboto Regular + defaults as fallback.
     let fallbacks = prop.clone();
-    let bold = fonts.families.entry(egui::FontFamily::Name("bold".into())).or_default();
+    let bold = fonts
+        .families
+        .entry(egui::FontFamily::Name("bold".into()))
+        .or_default();
     bold.clear();
     bold.push("roboto-bold".to_string());
     for f in fallbacks {
@@ -1454,6 +2112,49 @@ pub fn setup_fonts(ctx: &egui::Context) {
     }
     ctx.set_fonts(fonts);
     ctx.request_repaint_after(Duration::from_millis(100));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paper_contract_converts_between_contracts_and_base_units() {
+        let crypto = PaperContract::new("BTCUSDT");
+        let spec = crypto.spec.as_ref().expect("crypto spec");
+        assert_eq!(spec.contract_size, 1.0);
+        assert_eq!(crypto.qty_to_base(0.5), 0.5);
+        assert_eq!(crypto.base_to_qty(0.5), 0.5);
+
+        let forex = PaperContract::new("EURUSD");
+        assert!(forex.spec.is_none());
+        assert_eq!(forex.qty_to_base(2.5), 2.5);
+        assert_eq!(forex.base_to_qty(2.5), 2.5);
+
+        let future = PaperContract {
+            spec: Some(ContractSpec {
+                contract_size: 100.0,
+                tick_value: 1.0,
+                min_qty: 100.0,
+                source: "test".into(),
+            }),
+            contract_size: 100.0,
+        };
+        assert_eq!(future.qty_to_base(1.5), 150.0);
+        assert_eq!(future.base_to_qty(150.0), 1.5);
+        assert_eq!(future.qty_label(), "Quantity (contracts)");
+        assert!(validate_contract_qty(future.spec.as_ref(), 150.0).is_ok());
+        assert!(validate_contract_qty(future.spec.as_ref(), 99.0).is_err());
+    }
+
+    #[test]
+    fn missing_contract_spec_is_base_units_and_not_enforced() {
+        let forex = PaperContract::new("EURUSD");
+        assert!(forex.spec.is_none());
+        assert_eq!(forex.qty_to_base(123.456), 123.456);
+        assert_eq!(forex.base_to_qty(123.456), 123.456);
+        assert!(validate_contract_qty(forex.spec.as_ref(), 1.0).is_ok());
+    }
 }
 
 // Re-export some core types for convenience in sibling modules.

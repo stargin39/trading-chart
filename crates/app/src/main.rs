@@ -47,7 +47,6 @@ impl RustChartApp {
             _ => rchart_data::data_dir().join("screenshots"),
         }
     }
-
 }
 
 fn handle_screenshots(app: &mut state::App, ctx: &egui::Context) {
@@ -60,13 +59,19 @@ fn handle_screenshots(app: &mut state::App, ctx: &egui::Context) {
                     .chars()
                     .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
                     .collect();
-                let name = format!("rustchart_{}_{}_{}.png", app.symbol, app.timeframe.label(), stamp);
+                let name = format!(
+                    "rustchart_{}_{}_{}.png",
+                    app.symbol,
+                    app.timeframe.label(),
+                    stamp
+                );
                 let path = dir.join(name);
                 let res = (|| -> Result<(), String> {
                     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
                     let (w, h) = (image.size[0] as u32, image.size[1] as u32);
                     let bytes: Vec<u8> = image.pixels.iter().flat_map(|p| p.to_array()).collect();
-                    let buf = image::RgbaImage::from_raw(w, h, bytes).ok_or_else(|| "invalid image buffer".to_string())?;
+                    let buf = image::RgbaImage::from_raw(w, h, bytes)
+                        .ok_or_else(|| "invalid image buffer".to_string())?;
                     buf.save(&path).map_err(|e| e.to_string())
                 })();
                 saved.push((path.display().to_string(), res));
@@ -140,7 +145,11 @@ impl eframe::App for RustChartApp {
         sidebar::right_sidebar(ctx, app);
 
         egui::CentralPanel::default()
-            .frame(Frame::new().fill(app.th.p.chart_bg).inner_margin(egui::Margin::same(0)))
+            .frame(
+                Frame::new()
+                    .fill(app.th.p.chart_bg)
+                    .inner_margin(egui::Margin::same(0)),
+            )
             .show(ctx, |ui| {
                 chart::show(ui, app);
             });

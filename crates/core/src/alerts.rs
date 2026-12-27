@@ -42,7 +42,11 @@ pub struct Alert {
 fn condition_met(cond: AlertCondition, level: f64, prev: Option<f64>, last: f64) -> bool {
     match cond {
         AlertCondition::Crossing => match prev {
-            Some(p) => (p < level && last >= level) || (p > level && last <= level) || (p == level && last != level),
+            Some(p) => {
+                (p < level && last >= level)
+                    || (p > level && last <= level)
+                    || (p == level && last != level)
+            }
             None => false,
         },
         AlertCondition::CrossingUp => matches!(prev, Some(p) if p < level && last >= level),
@@ -142,14 +146,26 @@ mod tests {
         let mut up = vec![mk(1, "X", AlertCondition::Crossing, 100.0)];
         assert_eq!(evaluate_alerts(&mut up, "X", Some(99.0), 101.0, 1), vec![1]);
         let mut down = vec![mk(1, "X", AlertCondition::Crossing, 100.0)];
-        assert_eq!(evaluate_alerts(&mut down, "X", Some(101.0), 99.0, 1), vec![1]);
+        assert_eq!(
+            evaluate_alerts(&mut down, "X", Some(101.0), 99.0, 1),
+            vec![1]
+        );
         let mut touch_up = vec![mk(1, "X", AlertCondition::Crossing, 100.0)];
-        assert_eq!(evaluate_alerts(&mut touch_up, "X", Some(99.0), 100.0, 1), vec![1]);
+        assert_eq!(
+            evaluate_alerts(&mut touch_up, "X", Some(99.0), 100.0, 1),
+            vec![1]
+        );
         let mut touch_down = vec![mk(1, "X", AlertCondition::Crossing, 100.0)];
-        assert_eq!(evaluate_alerts(&mut touch_down, "X", Some(101.0), 100.0, 1), vec![1]);
+        assert_eq!(
+            evaluate_alerts(&mut touch_down, "X", Some(101.0), 100.0, 1),
+            vec![1]
+        );
         // Equal previous value crossing away from the level counts.
         let mut from_level = vec![mk(1, "X", AlertCondition::Crossing, 100.0)];
-        assert_eq!(evaluate_alerts(&mut from_level, "X", Some(100.0), 100.5, 1), vec![1]);
+        assert_eq!(
+            evaluate_alerts(&mut from_level, "X", Some(100.0), 100.5, 1),
+            vec![1]
+        );
         // Staying on the same side does not.
         let mut same_side = vec![mk(1, "X", AlertCondition::Crossing, 100.0)];
         assert!(evaluate_alerts(&mut same_side, "X", Some(99.0), 99.5, 1).is_empty());
@@ -197,7 +213,10 @@ mod tests {
         // Next call: nothing left to fire on BTCUSDT.
         assert!(evaluate_alerts(&mut alerts, "BTCUSDT", Some(100.0), 150.0, 10).is_empty());
         // Other symbol still pending.
-        assert_eq!(evaluate_alerts(&mut alerts, "ETHUSDT", None, 101.0, 11), vec![4]);
+        assert_eq!(
+            evaluate_alerts(&mut alerts, "ETHUSDT", None, 101.0, 11),
+            vec![4]
+        );
     }
 
     #[test]

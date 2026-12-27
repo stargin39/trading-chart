@@ -98,7 +98,14 @@ mod tests {
     use crate::fmt::{ts_to_ymd, ymd_to_ts};
 
     fn c(ts: Ts, o: f64, h: f64, l: f64, cl: f64, v: f64) -> Candle {
-        Candle { ts, open: o, high: h, low: l, close: cl, volume: v }
+        Candle {
+            ts,
+            open: o,
+            high: h,
+            low: l,
+            close: cl,
+            volume: v,
+        }
     }
 
     #[test]

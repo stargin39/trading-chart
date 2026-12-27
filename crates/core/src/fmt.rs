@@ -51,7 +51,9 @@ pub fn fmt_price(v: f64, decimals: usize) -> String {
         out.push_str(f);
     }
     let all_zero = int_part.bytes().all(|b| b == b'0')
-        && frac_part.map(|f| f.bytes().all(|b| b == b'0')).unwrap_or(true);
+        && frac_part
+            .map(|f| f.bytes().all(|b| b == b'0'))
+            .unwrap_or(true);
     if neg && !all_zero {
         format!("-{}", out)
     } else {
@@ -133,7 +135,10 @@ pub fn fmt_utc_time(ts: Ts) -> String {
 /// `"12 Dec '26"` (UTC).
 pub fn fmt_utc_date(ts: Ts) -> String {
     let (y, m, d) = ts_to_ymd(ts);
-    let mon = MONTHS.get(m.saturating_sub(1) as usize).copied().unwrap_or("?");
+    let mon = MONTHS
+        .get(m.saturating_sub(1) as usize)
+        .copied()
+        .unwrap_or("?");
     format!("{:02} {} '{:02}", d, mon, y.rem_euclid(100))
 }
 
@@ -321,7 +326,10 @@ mod tests {
     fn fmt_utc_time_basic() {
         assert_eq!(fmt_utc_time(0), "00:00");
         assert_eq!(fmt_utc_time((14 * 3600 + 30 * 60) * 1000), "14:30");
-        assert_eq!(fmt_utc_time((23 * 3600 + 59 * 60 + 59) * 1000 + 999), "23:59");
+        assert_eq!(
+            fmt_utc_time((23 * 3600 + 59 * 60 + 59) * 1000 + 999),
+            "23:59"
+        );
         assert_eq!(fmt_utc_time(-1000), "23:59");
         assert_eq!(fmt_utc_time(86_400_000 + 60_000), "00:01");
     }
@@ -346,7 +354,13 @@ mod tests {
         assert_eq!(ts_to_ymd(0), (1970, 1, 1));
         assert_eq!(ts_to_ymd(-1), (1969, 12, 31));
         assert_eq!(ts_to_ymd(86_400_000), (1970, 1, 2));
-        for (y, m, d) in [(2024, 2, 29), (2023, 12, 31), (2000, 3, 1), (1999, 12, 31), (2026, 12, 26)] {
+        for (y, m, d) in [
+            (2024, 2, 29),
+            (2023, 12, 31),
+            (2000, 3, 1),
+            (1999, 12, 31),
+            (2026, 12, 26),
+        ] {
             let ts = ymd_to_ts(y, m, d);
             assert_eq!(ts_to_ymd(ts), (y, m, d), "roundtrip {}-{}-{}", y, m, d);
         }
@@ -380,16 +394,40 @@ mod tests {
             assert!(w[1] > w[0]);
         }
         // Awkward ranges still produce at least two ascending ticks near the range.
-        for (lo, hi, target) in [(0.0, 0.9, 2), (0.0, 1.1, 2), (-7.3, -6.9, 3), (1e-7, 3e-7, 4), (1e9, 1.0001e9, 5)] {
+        for (lo, hi, target) in [
+            (0.0, 0.9, 2),
+            (0.0, 1.1, 2),
+            (-7.3, -6.9, 3),
+            (1e-7, 3e-7, 4),
+            (1e9, 1.0001e9, 5),
+        ] {
             let ticks = nice_ticks(lo, hi, target);
-            assert!(ticks.len() >= 2, "too few ticks for {}..{}: {:?}", lo, hi, ticks);
+            assert!(
+                ticks.len() >= 2,
+                "too few ticks for {}..{}: {:?}",
+                lo,
+                hi,
+                ticks
+            );
             for w in ticks.windows(2) {
                 assert!(w[1] > w[0], "not ascending: {:?}", ticks);
             }
             let half = (hi - lo) * 0.5;
-            assert!(ticks[0] >= lo - half && ticks[0] <= lo + half, "first tick {:?} for {}..{}", ticks, lo, hi);
+            assert!(
+                ticks[0] >= lo - half && ticks[0] <= lo + half,
+                "first tick {:?} for {}..{}",
+                ticks,
+                lo,
+                hi
+            );
             let last = *ticks.last().unwrap();
-            assert!(last >= hi - half && last <= hi + half, "last tick {:?} for {}..{}", ticks, lo, hi);
+            assert!(
+                last >= hi - half && last <= hi + half,
+                "last tick {:?} for {}..{}",
+                ticks,
+                lo,
+                hi
+            );
         }
         // Zero range spanning negative to positive keeps a clean 0.0 tick.
         let z = nice_ticks(-1.0, 1.0, 4);

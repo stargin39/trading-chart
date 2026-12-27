@@ -6,7 +6,9 @@ use crate::icons::{paint_icon, Icon};
 use crate::state::App;
 use crate::theme::{font, Theme};
 use crate::widgets::{icon_btn, paint_symbol_badge, truncate_to_width};
-use egui::{pos2, vec2, Align2, Color32, Context, CornerRadius, Frame, Margin, Rect, Sense, Stroke};
+use egui::{
+    pos2, vec2, Align2, Color32, Context, CornerRadius, Frame, Margin, Rect, Sense, Stroke,
+};
 use rchart_core::fmt_price;
 use rchart_data::{class_order, symbol_info};
 
@@ -39,9 +41,7 @@ fn fmt_change(v: f64, dec: usize) -> String {
 
 pub fn watchlist(ctx: &Context, app: &mut App) {
     let th = app.th.clone();
-    let frame = Frame::new()
-        .fill(th.p.panel)
-        .inner_margin(Margin::same(0));
+    let frame = Frame::new().fill(th.p.panel).inner_margin(Margin::same(0));
     egui::SidePanel::left("rchart_watchlist")
         .exact_width(292.0)
         .resizable(false)
@@ -50,7 +50,10 @@ pub fn watchlist(ctx: &Context, app: &mut App) {
             // right hairline
             let full = ui.max_rect();
             ui.painter().line_segment(
-                [pos2(full.right() - 0.5, full.top()), pos2(full.right() - 0.5, full.bottom())],
+                [
+                    pos2(full.right() - 0.5, full.top()),
+                    pos2(full.right() - 0.5, full.bottom()),
+                ],
                 Stroke::new(1.0, th.p.border),
             );
 
@@ -64,30 +67,69 @@ pub fn watchlist(ctx: &Context, app: &mut App) {
                 font(14.0, true),
                 th.p.text,
             );
-            ui.scope_builder(egui::UiBuilder::new().max_rect(Rect::from_min_max(pos2(hr.right() - 36.0, hr.top() + 5.0), pos2(hr.right() - 4.0, hr.bottom() - 5.0))), |ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if icon_btn(ui, Icon::Plus, "Add symbol to watchlist (symbol search)", false, true, &th, 28.0)
+            ui.scope_builder(
+                egui::UiBuilder::new().max_rect(Rect::from_min_max(
+                    pos2(hr.right() - 36.0, hr.top() + 5.0),
+                    pos2(hr.right() - 4.0, hr.bottom() - 5.0),
+                )),
+                |ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if icon_btn(
+                            ui,
+                            Icon::Plus,
+                            "Add symbol to watchlist (symbol search)",
+                            false,
+                            true,
+                            &th,
+                            28.0,
+                        )
                         .on_hover_text("Add symbol — open symbol search")
                         .clicked()
-                    {
-                        app.dialog = Dialog::Search;
-                        app.search_autofocus = true;
-                        app.search_query.clear();
-                        app.search_class = "all".to_string();
-                    }
-                });
-            });
+                        {
+                            app.dialog = Dialog::Search;
+                            app.search_autofocus = true;
+                            app.search_query.clear();
+                            app.search_class = "all".to_string();
+                        }
+                    });
+                },
+            );
 
             // ---- column header
             let (cr, _) = ui.allocate_exact_size(vec2(w, 24.0), Sense::hover());
             let cy = cr.center().y;
             let hf = font(10.5, false);
-            ui.painter().text(pos2(cr.left() + 12.0, cy), Align2::LEFT_CENTER, "Symbol", hf.clone(), th.p.text_muted);
-            ui.painter().text(pos2(cr.right() - LAST_COL, cy), Align2::RIGHT_CENTER, "Last", hf.clone(), th.p.text_muted);
-            ui.painter().text(pos2(cr.right() - CHG_COL, cy), Align2::RIGHT_CENTER, "Chg", hf.clone(), th.p.text_muted);
-            ui.painter().text(pos2(cr.right() - PCT_COL, cy), Align2::RIGHT_CENTER, "Chg%", hf, th.p.text_muted);
+            ui.painter().text(
+                pos2(cr.left() + 12.0, cy),
+                Align2::LEFT_CENTER,
+                "Symbol",
+                hf.clone(),
+                th.p.text_muted,
+            );
+            ui.painter().text(
+                pos2(cr.right() - LAST_COL, cy),
+                Align2::RIGHT_CENTER,
+                "Last",
+                hf.clone(),
+                th.p.text_muted,
+            );
+            ui.painter().text(
+                pos2(cr.right() - CHG_COL, cy),
+                Align2::RIGHT_CENTER,
+                "Chg",
+                hf.clone(),
+                th.p.text_muted,
+            );
+            ui.painter().text(
+                pos2(cr.right() - PCT_COL, cy),
+                Align2::RIGHT_CENTER,
+                "Chg%",
+                hf,
+                th.p.text_muted,
+            );
             let (sep, _) = ui.allocate_exact_size(vec2(w, 1.0), Sense::hover());
-            ui.painter().rect_filled(sep, CornerRadius::same(0), th.p.border);
+            ui.painter()
+                .rect_filled(sep, CornerRadius::same(0), th.p.border);
 
             // ---- filter
             let q = app.watch_filter.trim().to_lowercase();
@@ -127,7 +169,10 @@ pub fn watchlist(ctx: &Context, app: &mut App) {
                 .show(ui, |ui| {
                     let w = ui.available_width();
                     for class in &classes {
-                        let members: Vec<&String> = items.iter().filter(|s| &symbol_info(s).class == class).collect();
+                        let members: Vec<&String> = items
+                            .iter()
+                            .filter(|s| &symbol_info(s).class == class)
+                            .collect();
                         let heading = symbol_info(members[0]).class_heading();
                         let (gr, _) = ui.allocate_exact_size(vec2(w, 28.0), Sense::hover());
                         crate::widgets::paint_chevron_down(
@@ -150,16 +195,27 @@ pub fn watchlist(ctx: &Context, app: &mut App) {
                             let t = app.tickers.get(sym);
                             let last = t.map(|t| t.last).filter(|v| *v > 0.0);
                             let change = t.map(|t| t.change_pct);
-                            let (rect, resp) = ui.allocate_exact_size(vec2(w, 40.0), Sense::click());
+                            let (rect, resp) =
+                                ui.allocate_exact_size(vec2(w, 40.0), Sense::click());
                             let active = *sym == app.symbol;
                             if active {
-                                ui.painter().rect_filled(rect, CornerRadius::same(0), th.p.selected);
+                                ui.painter().rect_filled(
+                                    rect,
+                                    CornerRadius::same(0),
+                                    th.p.selected,
+                                );
                             } else if resp.hovered() {
-                                ui.painter().rect_filled(rect, CornerRadius::same(0), th.p.hover);
+                                ui.painter()
+                                    .rect_filled(rect, CornerRadius::same(0), th.p.hover);
                             }
 
                             // round instrument badge
-                            paint_symbol_badge(ui.painter(), pos2(rect.left() + 21.0, rect.center().y), 11.0, &info);
+                            paint_symbol_badge(
+                                ui.painter(),
+                                pos2(rect.left() + 21.0, rect.center().y),
+                                11.0,
+                                &info,
+                            );
 
                             // ticker + muted description
                             let tick_col = if active { th.p.sel_text } else { th.p.text };
@@ -171,13 +227,22 @@ pub fn watchlist(ctx: &Context, app: &mut App) {
                                 tick_col,
                             );
                             let desc_w = (rect.width() - LAST_COL - 39.0 - 8.0).max(30.0);
-                            let desc = truncate_to_width(ui.painter(), &info.description, font(10.0, false), desc_w);
+                            let desc = truncate_to_width(
+                                ui.painter(),
+                                &info.description,
+                                font(10.0, false),
+                                desc_w,
+                            );
                             ui.painter().text(
                                 pos2(rect.left() + 39.0, rect.top() + 28.0),
                                 Align2::LEFT_CENTER,
                                 desc,
                                 font(10.0, false),
-                                if active { th.p.text_muted } else { th.p.text_faint },
+                                if active {
+                                    th.p.text_muted
+                                } else {
+                                    th.p.text_faint
+                                },
                             );
 
                             // last price
@@ -195,12 +260,26 @@ pub fn watchlist(ctx: &Context, app: &mut App) {
                             // change and change percent (coloured like the terminal candles)
                             let (chg_txt, pct_txt, change_col) = match (last, change) {
                                 (Some(price), Some(c)) => {
-                                    let prev = if (1.0 + c / 100.0).abs() > 1e-9 { price / (1.0 + c / 100.0) } else { price };
+                                    let prev = if (1.0 + c / 100.0).abs() > 1e-9 {
+                                        price / (1.0 + c / 100.0)
+                                    } else {
+                                        price
+                                    };
                                     let diff = price - prev;
                                     (
                                         fmt_change(diff, info.price_decimals()),
-                                        format!("{}{:.2}%", if c >= 0.0 { "+" } else { "-" }, c.abs()),
-                                        if c > 0.0 { th.p.up } else if c < 0.0 { th.p.down } else { th.p.text },
+                                        format!(
+                                            "{}{:.2}%",
+                                            if c >= 0.0 { "+" } else { "-" },
+                                            c.abs()
+                                        ),
+                                        if c > 0.0 {
+                                            th.p.up
+                                        } else if c < 0.0 {
+                                            th.p.down
+                                        } else {
+                                            th.p.text
+                                        },
                                     )
                                 }
                                 _ => ("—".to_string(), "—".to_string(), th.p.text_faint),
@@ -263,13 +342,19 @@ pub fn watchlist(ctx: &Context, app: &mut App) {
             // ---- footer
             let (fr, _) = ui.allocate_exact_size(vec2(w, 24.0), Sense::hover());
             ui.painter().line_segment(
-                [pos2(fr.left(), fr.top() + 0.5), pos2(fr.right(), fr.top() + 0.5)],
+                [
+                    pos2(fr.left(), fr.top() + 0.5),
+                    pos2(fr.right(), fr.top() + 0.5),
+                ],
                 Stroke::new(1.0, th.p.border),
             );
             ui.painter().text(
                 pos2(fr.left() + 11.0, fr.center().y + 1.0),
                 Align2::LEFT_CENTER,
-                format!("Data by Biquote & Binance  ·  {} symbols", app.watchlist.len()),
+                format!(
+                    "Data by Biquote & Binance  ·  {} symbols",
+                    app.watchlist.len()
+                ),
                 font(10.0, false),
                 th.p.text_faint,
             );
