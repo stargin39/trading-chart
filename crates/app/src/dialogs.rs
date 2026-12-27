@@ -269,16 +269,9 @@ fn backtest_dialog(ctx: &egui::Context, app: &mut App, strategy_lab: bool) {
         app.dialog = Dialog::None;
     }
     if fetch_range_clicked {
-        if strategy_lab {
-            // The Strategy Lab state is temporarily exposed as backtest_ui while
-            // this dialog is rendered. Restore the normal field mapping while
-            // the fetch method selects its destination from the dialog kind.
-            std::mem::swap(&mut app.backtest_ui, &mut app.strategy_lab_ui);
-            app.fetch_backtest_range();
-            std::mem::swap(&mut app.backtest_ui, &mut app.strategy_lab_ui);
-        } else {
-            app.fetch_backtest_range();
-        }
+        // backtest_dialog has restored the normal state mapping before actions
+        // are processed; fetch_backtest_range routes by the active dialog.
+        app.fetch_backtest_range();
     }
     if run_clicked {
         let parse_f64 = |s: &str| s.trim().parse::<f64>().ok().filter(|v| v.is_finite());
