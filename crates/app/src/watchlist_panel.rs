@@ -27,9 +27,12 @@ fn empty_note(ui: &mut egui::Ui, th: &Theme, text: &str) {
 }
 
 pub fn watchlist(ctx: &Context, app: &mut App) {
+    if app.right_open {
+        return;
+    }
     let th = app.th.clone();
     let frame = Frame::new().fill(th.p.panel).inner_margin(Margin::same(0));
-    egui::SidePanel::left("rchart_watchlist")
+    egui::SidePanel::right("rchart_watchlist")
         .default_width(220.0)
         .min_width(185.0)
         .max_width(320.0)
@@ -40,8 +43,8 @@ pub fn watchlist(ctx: &Context, app: &mut App) {
             let full = ui.max_rect();
             ui.painter().line_segment(
                 [
-                    pos2(full.right() - 0.5, full.top()),
-                    pos2(full.right() - 0.5, full.bottom()),
+                    pos2(full.left() + 0.5, full.top()),
+                    pos2(full.left() + 0.5, full.bottom()),
                 ],
                 Stroke::new(1.0, th.p.border),
             );

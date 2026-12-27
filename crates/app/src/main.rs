@@ -145,6 +145,7 @@ impl eframe::App for RustChartApp {
         panels::left_toolbar(ctx, app);
         watchlist_panel::watchlist(ctx, app);
         sidebar::right_sidebar(ctx, app);
+        sidebar::paper_book_panel(ctx, app);
 
         egui::CentralPanel::default()
             .frame(

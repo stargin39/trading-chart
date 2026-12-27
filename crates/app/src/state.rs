@@ -805,9 +805,9 @@ impl App {
             max_risk_per_trade: 0.02,
             daily_loss_limit: 0.05,
             margin_call_threshold: 100.0,
-            stale_threshold_input: "60000".to_string(),
-            max_risk_input: "0.02".to_string(),
-            daily_loss_input: "0.05".to_string(),
+            stale_threshold_input: "60".to_string(),
+            max_risk_input: "2".to_string(),
+            daily_loss_input: "5".to_string(),
             margin_call_input: "100".to_string(),
             data_tx,
             data_rx,
@@ -1110,13 +1110,13 @@ impl App {
                 next_id: self.drawings.next_id,
             },
         );
-        if let Ok(v) = self.stale_threshold_input.parse::<i64>() {
+        if let Ok(v) = self.stale_threshold_input.parse::<i64>().map(|v| v.saturating_mul(1000)) {
             self.stale_threshold_ms = v;
         }
-        if let Ok(v) = self.max_risk_input.parse::<f64>() {
+        if let Ok(v) = self.max_risk_input.parse::<f64>().map(|v| v / 100.0) {
             self.max_risk_per_trade = v;
         }
-        if let Ok(v) = self.daily_loss_input.parse::<f64>() {
+        if let Ok(v) = self.daily_loss_input.parse::<f64>().map(|v| v / 100.0) {
             self.daily_loss_limit = v;
         }
         if let Ok(v) = self.margin_call_input.parse::<f64>() {
@@ -1470,12 +1470,12 @@ impl App {
                             }
                         }
                         Err(e) => {
-                            if self.candles.is_empty() {
-                                self.load_error = Some(e);
+                            eprintln!("market data: {e}");
+                            self.load_error = Some(if self.candles.is_empty() {
+                                "Could not reach the data provider".into()
                             } else {
-                                self.load_error =
-                                    Some(format!("Offline — showing cached data ({e})"));
-                            }
+                                "Offline — showing cached data".into()
+                            });
                         }
                     }
                 }
@@ -2443,13 +2443,13 @@ impl App {
         if idx >= self.paper_accounts.len() {
             return;
         }
-        if let Ok(v) = self.stale_threshold_input.parse::<i64>() {
+        if let Ok(v) = self.stale_threshold_input.parse::<i64>().map(|v| v.saturating_mul(1000)) {
             self.stale_threshold_ms = v;
         }
-        if let Ok(v) = self.max_risk_input.parse::<f64>() {
+        if let Ok(v) = self.max_risk_input.parse::<f64>().map(|v| v / 100.0) {
             self.max_risk_per_trade = v;
         }
-        if let Ok(v) = self.daily_loss_input.parse::<f64>() {
+        if let Ok(v) = self.daily_loss_input.parse::<f64>().map(|v| v / 100.0) {
             self.daily_loss_limit = v;
         }
         if let Ok(v) = self.margin_call_input.parse::<f64>() {
@@ -2468,13 +2468,13 @@ impl App {
         if !balance.is_finite() || balance <= 0.0 {
             return;
         }
-        if let Ok(v) = self.stale_threshold_input.parse::<i64>() {
+        if let Ok(v) = self.stale_threshold_input.parse::<i64>().map(|v| v.saturating_mul(1000)) {
             self.stale_threshold_ms = v;
         }
-        if let Ok(v) = self.max_risk_input.parse::<f64>() {
+        if let Ok(v) = self.max_risk_input.parse::<f64>().map(|v| v / 100.0) {
             self.max_risk_per_trade = v;
         }
-        if let Ok(v) = self.daily_loss_input.parse::<f64>() {
+        if let Ok(v) = self.daily_loss_input.parse::<f64>().map(|v| v / 100.0) {
             self.daily_loss_limit = v;
         }
         if let Ok(v) = self.margin_call_input.parse::<f64>() {

@@ -257,145 +257,6 @@ fn draw_main_legend(
     }
 }
 
-fn draw_crosshair_tooltip(
-    app: &App,
-    th: &Theme,
-    p: &Painter,
-    geom: &Geom,
-    data: &[rchart_core::Candle],
-    hover: Pos2,
-) {
-    let n = data.len();
-    if n == 0 || !geom.plot.contains(hover) {
-        return;
-    }
-    let idx = geom.idx_at(hover.x).round().clamp(0.0, n as f64 - 1.0) as usize;
-    let c = data[idx];
-    let prev = if idx > 0 { data[idx - 1].close } else { c.open };
-    let chg = c.close - prev;
-    let pct = if prev != 0.0 { chg / prev * 100.0 } else { 0.0 };
-    let chg_col = if chg >= 0.0 { th.p.up } else { th.p.down };
-
-    let mut rows: Vec<(String, String, Color32)> = Vec::new();
-    rows.push((fmt_utc_datetime(c.ts), String::new(), th.p.text));
-    rows.push((
-        "O".to_string(),
-        fmt_price(c.open, geom.dec),
-        th.p.text_muted,
-    ));
-    rows.push((
-        "H".to_string(),
-        fmt_price(c.high, geom.dec),
-        th.p.text_muted,
-    ));
-    rows.push(("L".to_string(), fmt_price(c.low, geom.dec), th.p.text_muted));
-    rows.push(("C".to_string(), fmt_price(c.close, geom.dec), chg_col));
-    rows.push(("Vol".to_string(), fmt_volume(c.volume), th.p.text_muted));
-    for inst in &app.indicators {
-        if !inst.visible {
-            continue;
-        }
-        for (pi, pl) in inst.plots.iter().enumerate() {
-            if let Some(v) = pl.data.get(idx).copied().flatten() {
-                if v.is_finite() {
-                    let name = if inst.def.outputs.len() > 1 {
-                        let out = inst
-                            .def
-                            .outputs
-                            .get(pi)
-                            .map(|o| o.label.as_str())
-                            .unwrap_or("");
-                        format!("{} {out}", inst.def.short_name)
-                    } else {
-                        inst.def.short_name.clone()
-                    };
-                    rows.push((
-                        name,
-                        fmt_axis_num(v),
-                        th.indicator_color(inst.color_idx(pi, pl.color_slot)),
-                    ));
-                }
-            }
-        }
-    }
-    if rows.len() > 18 {
-        rows.truncate(18);
-    }
-
-    let label_f = font(11.0, false);
-    let value_f = font(11.0, false);
-    let label_w = rows
-        .iter()
-        .map(|(l, _, _)| {
-            p.layout_no_wrap(l.clone(), label_f.clone(), th.p.text)
-                .size()
-                .x
-        })
-        .fold(0.0_f32, f32::max);
-    let value_w = rows
-        .iter()
-        .map(|(_, v, _)| {
-            p.layout_no_wrap(v.clone(), value_f.clone(), th.p.text)
-                .size()
-                .x
-        })
-        .fold(0.0_f32, f32::max);
-    let pad_x = 9.0;
-    let pad_y = 7.0;
-    let row_h = 16.0;
-    let w = label_w + value_w + pad_x * 2.0 + 10.0;
-    let h = rows.len() as f32 * row_h + pad_y * 2.0 + 8.0;
-
-    let mut x = hover.x + 16.0;
-    let mut y = hover.y - h - 16.0;
-    if x + w > geom.plot.right() - 4.0 {
-        x = hover.x - w - 16.0;
-    }
-    if y < geom.plot.top() + 4.0 {
-        y = geom.plot.top() + 4.0;
-    }
-    if y + h > geom.plot.bottom() - 4.0 {
-        y = geom.plot.bottom() - h - 4.0;
-    }
-    let rect = Rect::from_min_max(pos2(x, y), pos2(x + w, y + h));
-    p.rect_filled(rect, CornerRadius::same(5), th.p.elevated);
-    p.rect_stroke(
-        rect,
-        CornerRadius::same(5),
-        Stroke::new(1.0, th.p.border),
-        StrokeKind::Inside,
-    );
-
-    let mut yy = rect.top() + pad_y;
-    for (i, (l, v, col)) in rows.iter().enumerate() {
-        if i == 1 {
-            p.line_segment(
-                [
-                    pos2(rect.left() + pad_x, yy - 4.0),
-                    pos2(rect.right() - pad_x, yy - 4.0),
-                ],
-                Stroke::new(1.0, th.p.border),
-            );
-            yy += 4.0;
-        }
-        p.text(
-            pos2(rect.left() + pad_x, yy),
-            Align2::LEFT_CENTER,
-            l,
-            label_f.clone(),
-            th.p.text_muted,
-        );
-        p.text(
-            pos2(rect.right() - pad_x, yy),
-            Align2::RIGHT_CENTER,
-            v,
-            value_f.clone(),
-            *col,
-        );
-        yy += row_h;
-    }
-    let _ = pct;
-}
 
 pub fn paint(
     app: &App,
@@ -1204,15 +1065,11 @@ pub fn paint(
         }
     }
 
-    // ---------------------------------------------------------------- crosshair tooltip
-    if let Some(hp) = hover.filter(|q| geom.plot.contains(*q)) {
-        draw_crosshair_tooltip(app, th, p, &geom, data, hp);
-    }
     if let Some(e) = &app.load_error {
         if !data.is_empty() {
             p.text(
-                pos2(plot.right() - 10.0, plot.top() + 14.0),
-                Align2::RIGHT_CENTER,
+                pos2(plot.left() + 10.0, plot.bottom() - 12.0),
+                Align2::LEFT_CENTER,
                 e.as_str(),
                 font(10.5, false),
                 th.p.warning,

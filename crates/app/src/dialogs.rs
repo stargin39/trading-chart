@@ -864,6 +864,13 @@ fn indicators_dialog(ctx: &egui::Context, app: &mut App) {
                     label(ui, "No indicators match", 13.0, false, th.p.text_muted)
                 });
             }
+            let mut filtered = filtered;
+            filtered.sort_by_key(|d| match d.category {
+                IndicatorCategory::Trend => 0,
+                IndicatorCategory::Momentum => 1,
+                IndicatorCategory::Volatility => 2,
+                IndicatorCategory::Volume => 3,
+            });
             let row_w = ui.available_width();
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
@@ -895,20 +902,12 @@ fn indicators_dialog(ctx: &egui::Context, app: &mut App) {
                             font(13.0, true),
                             th.p.text,
                         );
-                        let tag = if d.overlay { "overlay" } else { "pane" };
                         ui.painter().text(
-                            pos2(rect.left() + 200.0, rect.center().y),
+                            pos2(rect.left() + 250.0, rect.center().y),
                             Align2::LEFT_CENTER,
                             d.short_name.as_str(),
                             font(11.0, false),
                             th.p.text_muted,
-                        );
-                        ui.painter().text(
-                            pos2(rect.right() - 40.0, rect.center().y),
-                            Align2::RIGHT_CENTER,
-                            tag,
-                            font(10.0, false),
-                            th.p.text_faint,
                         );
                         let plus = Rect::from_center_size(
                             pos2(rect.right() - 18.0, rect.center().y),
