@@ -951,17 +951,29 @@ fn workspace_dialog(ctx: &egui::Context, app: &mut crate::state::App) {
                 ui.separator();
             }
             let mut to_delete = None;
+            let mut to_activate = None;
             for (i, ws) in app.workspaces.iter().enumerate() {
                 ui.horizontal(|ui| {
                     let active = app.active_workspace == Some(i);
-                    if ui.selectable_label(active, &ws.name).clicked() {
-                        app.active_workspace = Some(i);
+                    if ui.selectable_label(active, &ws.name).clicked() && !active {
+                        to_activate = Some(i);
                     }
                     ui.label(ws.kind.label());
+                    if let Some(account) = ws.account_index {
+                        let account_name = app
+                            .paper_account_names
+                            .get(account)
+                            .map(String::as_str)
+                            .unwrap_or("Unlinked");
+                        ui.label(format!("· {}", account_name));
+                    }
                     if ui.small_button("Delete").clicked() {
                         to_delete = Some(i);
                     }
                 });
+            }
+            if let Some(i) = to_activate {
+                app.switch_workspace(i);
             }
             if let Some(i) = to_delete {
                 app.delete_workspace(i);
