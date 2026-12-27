@@ -417,10 +417,24 @@ pub fn handle(
                         }
                         let ox = geom.x(ts_to_index(data, o.ts, tf));
                         let oy = geom.y(o.price);
-                        let nx = (ox + dx).clamp(plot.left(), plot.right());
+                        let is_position_target = matches!(
+                            d.kind,
+                            DrawingKind::LongPosition | DrawingKind::ShortPosition
+                        ) && hh == Some(2);
+                        // TP is a price-level handle, not a free corner: keep it on
+                        // the right edge of the position tool while dragging vertically.
+                        let nx = if is_position_target {
+                            ox
+                        } else {
+                            (ox + dx).clamp(plot.left(), plot.right())
+                        };
                         let ny = (oy + dy).clamp(plot.top(), plot.bottom());
                         let np = geom.price_at(ny).max(1e-12);
-                        let nts = index_to_ts(data, geom.idx_at(nx), tf);
+                        let nts = if is_position_target {
+                            o.ts
+                        } else {
+                            index_to_ts(data, geom.idx_at(nx), tf)
+                        };
                         if nts.is_finite() && np.is_finite() {
                             d.points[i] = ChartPoint { ts: nts, price: np };
                             moved = true;
