@@ -805,14 +805,14 @@ pub fn top_bar(ctx: &Context, app: &mut App) {
                         ui,
                         &th,
                         Icon::Settings,
-                        "Shortcuts & help (?)",
-                        false,
+                        "Tool settings",
+                        app.dialog == Dialog::ToolSettings,
                         true,
                         32.0,
                     )
                     .clicked()
                     {
-                        app.dialog = Dialog::Shortcuts;
+                        app.dialog = Dialog::ToolSettings;
                     }
 
                     let theme_icon = if app.th.mode == ThemeMode::Dark {
