@@ -189,10 +189,20 @@ impl eframe::App for RustChartApp {
 }
 
 fn main() -> eframe::Result<()> {
+    let icon_image = image::load_from_memory(include_bytes!("../assets/rustchart-icon.png"))
+        .expect("RustChart app icon must be a valid PNG")
+        .into_rgba8();
+    let (icon_width, icon_height) = icon_image.dimensions();
+    let app_icon = egui::IconData {
+        rgba: icon_image.into_raw(),
+        width: icon_width,
+        height: icon_height,
+    };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("RustChart")
             .with_app_id("rustchart")
+            .with_icon(Some(std::sync::Arc::new(app_icon)))
             .with_inner_size([1400.0, 840.0])
             .with_min_inner_size([960.0, 580.0]),
         vsync: true,
