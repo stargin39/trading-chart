@@ -1191,7 +1191,7 @@ fn alert_dialog(ctx: &egui::Context, app: &mut App) {
                     app.alert_price_input.clear();
                     app.alert_message_input.clear();
                     app.dialog = Dialog::None;
-                    app.right_tab = crate::state::RightTab::Alerts;
+                    app.dialog = Dialog::Alerts;
                 }
             }
             _ => {
