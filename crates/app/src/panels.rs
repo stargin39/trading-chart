@@ -243,7 +243,6 @@ pub fn top_bar(ctx: &Context, app: &mut App) {
                     .map(|(i, ws)| (i, ws.id, ws.name.clone(), ws.kind)).collect();
                 let drag_id = egui::Id::new("workspace_tab_drag_source");
                 let mut drop_target: Option<usize> = None;
-                let drag_source = ctx.data(|d| d.get_temp::<usize>(drag_id));
                 for (i, id, name, kind) in workspace_tabs {
                     let width = (ui.painter().layout_no_wrap(name.clone(), font(11.5, app.active_workspace == Some(i)), th.p.text).size().x + 38.0).clamp(82.0, 142.0);
                     let (r, resp) = ui.allocate_exact_size(vec2(width, 29.0), Sense::hover());
@@ -253,7 +252,11 @@ pub fn top_bar(ctx: &Context, app: &mut App) {
                     else if resp.hovered() { ui.painter().rect_filled(r.shrink2(vec2(1.0, 1.0)), CornerRadius::same(6), th.p.hover); }
                     ui.painter().text(pos2(r.left()+9.0, r.center().y), Align2::LEFT_CENTER, &name, font(11.5, active), if active { th.p.sel_text } else { th.p.text_muted });
                     ui.painter().text(pos2(r.right()-13.0, r.center().y), Align2::CENTER_CENTER, "×", font(13.0, false), th.p.text_faint);
-                    if resp.clicked() && !active { app.switch_workspace(i); }
+                    if resp.clicked() {
+                        let close_hit = ctx.input(|inp| inp.pointer.interact_pos()).is_some_and(|p| p.x >= r.right() - 23.0);
+                        if close_hit { app.delete_workspace(i); }
+                        else if !active { app.switch_workspace(i); }
+                    }
                     if resp.middle_clicked() { app.delete_workspace(i); }
                     if resp.drag_started() { ctx.data_mut(|d| d.insert_temp(drag_id, i)); }
                     if resp.hovered() && ctx.input(|inp| inp.pointer.any_released()) { drop_target = Some(i); }
