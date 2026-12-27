@@ -2113,7 +2113,7 @@ impl App {
             kind,
             symbol: self.symbol.clone(),
             timeframe: self.timeframe,
-            account_index: Some(self.active_paper),
+            account_index: (kind == WorkspaceKind::TradingAccount).then_some(self.active_paper),
             chart_type: Some(self.chart_type),
             indicators: self.indicators.iter().map(|i| PersistedIndicator {
                 id: i.def.id.clone(),
@@ -2129,6 +2129,19 @@ impl App {
         self.active_workspace = Some(self.workspaces.len() - 1);
         self.new_workspace_open = false;
         self.new_workspace_name.clear();
+        match kind {
+            WorkspaceKind::Chart => {
+                self.right_tab = RightTab::Details;
+                self.dialog = Dialog::None;
+            }
+            WorkspaceKind::TradingAccount => {
+                self.right_tab = RightTab::Paper;
+                self.paper_section = PaperSection::Overview;
+                self.dialog = Dialog::None;
+            }
+            WorkspaceKind::Backtesting => self.dialog = Dialog::Backtest,
+            WorkspaceKind::StrategyLab => self.dialog = Dialog::Backtest,
+        }
         self.mark_dirty();
     }
 
@@ -2138,7 +2151,7 @@ impl App {
                 let current = &mut self.workspaces[active];
                 current.symbol = self.symbol.clone();
                 current.timeframe = self.timeframe;
-                current.account_index = Some(self.active_paper);
+                current.account_index = (current.kind == WorkspaceKind::TradingAccount).then_some(self.active_paper);
                 current.chart_type = Some(self.chart_type);
                 current.indicators = self.indicators.iter().map(|i| PersistedIndicator {
                     id: i.def.id.clone(),
@@ -2156,7 +2169,7 @@ impl App {
             if let Some(current) = self.workspaces.get_mut(active) {
                 current.symbol = self.symbol.clone();
                 current.timeframe = self.timeframe;
-                current.account_index = Some(self.active_paper);
+                current.account_index = (current.kind == WorkspaceKind::TradingAccount).then_some(self.active_paper);
                 current.chart_type = Some(self.chart_type);
                 current.indicators = self.indicators.iter().map(|i| PersistedIndicator {
                     id: i.def.id.clone(),
@@ -2180,9 +2193,11 @@ impl App {
         let target = self.workspaces[idx].clone();
         self.active_workspace = Some(idx);
 
-        if let Some(account) = target.account_index {
+        if target.kind == WorkspaceKind::TradingAccount {
+            if let Some(account) = target.account_index {
             if account < self.paper_accounts.len() && account != self.active_paper {
                 self.switch_paper_account(account);
+            }
             }
         }
         if !target.symbol.is_empty()
