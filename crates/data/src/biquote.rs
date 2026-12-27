@@ -214,23 +214,23 @@ fn parse_latest_ticker(symbol: &str, v: &Value) -> Option<Ticker> {
     })
 }
 
-/// Signed percent change of `last` versus the previous daily close. Falls back to
-/// `fallback` when the symbol has fewer than two daily bars.
-fn daily_change_pct(symbol: &str, last: f64, fallback: f64) -> f64 {
-    let Ok(v) = get_json(&format!("/api/{symbol}/ohlc?interval=1d&limit=3")) else { return fallback };
-    let Some(arr) = v.get("bars").and_then(|b| b.as_array()) else { return fallback };
+/// Fetch the previous completed daily close. It remains stable between sessions.
+fn previous_daily_close(symbol: &str) -> Option<f64> {
+    let v = get_json(&format!("/api/{symbol}/ohlc?interval=1d&limit=3")).ok()?;
+    let arr = v.get("bars")?.as_array()?;
     let mut bars: Vec<Candle> = arr.iter().filter_map(parse_bar).collect();
-    bars.sort_by_key(|c| c.ts);
-    bars.dedup_by_key(|c| c.ts);
-    if bars.len() < 2 {
-        return fallback;
-    }
-    let prev = bars[bars.len() - 2].close;
-    if prev > 0.0 && last > 0.0 {
-        ((last - prev) / prev * 100.0).clamp(-99.0, 500.0)
-    } else {
-        fallback
-    }
+    bars.sort_by_key(|c| c.ts); bars.dedup_by_key(|c| c.ts);
+    (bars.len() >= 2).then(|| bars[bars.len() - 2].close).filter(|p| *p > 0.0)
+}
+
+fn change_from_previous_close(last: f64, previous: f64, fallback: f64) -> f64 {
+    if previous.is_finite() && previous > 0.0 && last.is_finite() && last > 0.0 {
+        ((last - previous) / previous * 100.0).clamp(-99.0, 500.0)
+    } else { fallback }
+}
+
+fn daily_change_pct(symbol: &str, last: f64, fallback: f64) -> f64 {
+    previous_daily_close(symbol).map(|p| change_from_previous_close(last, p, fallback)).unwrap_or(fallback)
 }
 
 fn latest_map(symbols: &[String]) -> Result<HashMap<String, Value>, String> {
@@ -328,6 +328,8 @@ pub fn spawn_stream(
                 return;
             }
             let mut connected = false;
+            // Reuse completed daily closes for 15 minutes instead of requesting OHLC on every quote poll.
+            let mut daily_close_cache: HashMap<String, (f64, Instant)> = HashMap::new();
             while !stop_thread.load(Ordering::SeqCst) {
                 let mut open_market = false;
                 match latest_map(&syms) {
@@ -350,32 +352,36 @@ pub fn spawn_stream(
                                 tickers.push(t);
                             }
                         }
-                        // Previous-close change is computed from daily bars for each symbol
-                        // in parallel so watchlist rows and the details panel agree with
-                        // the daily candle history.
-                        let n = tickers.len();
-                        let computed: Vec<Option<f64>> = {
+                        // Refresh missing/expired previous closes in parallel; normal 5-second
+                        // quote polls calculate percentage change locally with no OHLC requests.
+                        let refresh: Vec<String> = tickers.iter().map(|t| t.symbol.clone())
+                            .filter(|sym| daily_close_cache.get(sym)
+                                .map(|(_, at)| at.elapsed() >= Duration::from_secs(15 * 60)).unwrap_or(true))
+                            .collect();
+                        if !refresh.is_empty() {
                             let next = std::sync::atomic::AtomicUsize::new(0);
-                            let slots: Vec<std::sync::Mutex<Option<f64>>> =
-                                (0..n).map(|_| std::sync::Mutex::new(None)).collect();
+                            let slots: Vec<std::sync::Mutex<Option<(String, f64)>>> =
+                                (0..refresh.len()).map(|_| std::sync::Mutex::new(None)).collect();
                             std::thread::scope(|scope| {
-                                for _ in 0..n.clamp(1, 6) {
+                                for _ in 0..refresh.len().clamp(1, 6) {
                                     scope.spawn(|| loop {
                                         let i = next.fetch_add(1, Ordering::Relaxed);
-                                        if i >= n {
-                                            break;
-                                        }
-                                        let pct = daily_change_pct(&tickers[i].symbol, tickers[i].last, 0.0);
-                                        if pct.is_finite() {
-                                            *slots[i].lock().unwrap() = Some(pct);
+                                        if i >= refresh.len() { break; }
+                                        if let Some(close) = previous_daily_close(&refresh[i]) {
+                                            *slots[i].lock().unwrap() = Some((refresh[i].clone(), close));
                                         }
                                     });
                                 }
                             });
-                            slots.into_iter().map(|m| *m.lock().unwrap()).collect()
-                        };
-                        for (mut t, pct) in tickers.into_iter().zip(computed) {
-                            t.change_pct = pct.unwrap_or(0.0);
+                            for slot in slots {
+                                if let Some((symbol, close)) = slot.into_inner().unwrap() {
+                                    daily_close_cache.insert(symbol, (close, Instant::now()));
+                                }
+                            }
+                        }
+                        for mut t in tickers {
+                            t.change_pct = daily_close_cache.get(&t.symbol)
+                                .map(|(close, _)| change_from_previous_close(t.last, *close, 0.0)).unwrap_or(0.0);
                             let _ = tx.send(crate::StreamEvent::Ticker(t));
                         }
                         if let Some((sym, tf)) = &active {
@@ -419,6 +425,12 @@ mod tests {
         assert_eq!(parse_iso_ms("2026-12-24T21:00:00.250Z"), Some(1_798_146_000_250));
         assert_eq!(parse_iso_ms("2026-12-24T23:00:00+02:00"), Some(1_798_146_000_000));
         assert_eq!(parse_iso_ms("garbage"), None);
+        assert_eq!(parse_iso_ms("2026-02-30T12:00:00Z"), None);
+        assert_eq!(parse_iso_ms("2026-13-01T12:00:00Z"), None);
+        assert_eq!(parse_iso_ms("2026-12-24T24:00:00Z"), None);
+        assert_eq!(parse_iso_ms("2026-12-24T21:00:00"), None);
+        assert_eq!(parse_iso_ms("2026-12-24T21:00:00+15:00"), None);
+        assert_eq!(parse_iso_ms("2026-12-24T21:00:00.1Z"), Some(1_798_146_000_100));
     }
 
     #[test]
@@ -431,6 +443,8 @@ mod tests {
         assert_eq!(c.ts, 1_798_146_000_000);
         assert_eq!(c.volume, 1066.0);
         assert!((c.close - 1.075).abs() < 1e-12);
+        let invalid: Value = serde_json::from_str(r#"{"openTime":"2026-12-24T21:00:00Z","open":1.07,"high":1.05,"low":1.06,"close":1.075,"volume":0}"#).unwrap();
+        assert!(parse_bar(&invalid).is_none());
     }
 
     #[test]
