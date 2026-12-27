@@ -12,8 +12,8 @@ fn valid_sl_tp(side: Side, price: f64, stop_loss: Option<f64>, take_profit: Opti
             return false;
         }
         match side {
-            Side::Buy if sl >= price => return false,
-            Side::Sell if sl <= price => return false,
+            Side::Buy if sl > price => return false,
+            Side::Sell if sl < price => return false,
             _ => {}
         }
     }
@@ -560,6 +560,34 @@ impl PaperAccount {
         true
     }
 
+    /// Move an open position's stop loss to its entry price once the trade is
+    /// in profit. Returns false when the position is missing, not profitable,
+    /// or already protected at break-even (or better).
+    pub fn move_stop_to_breakeven(&mut self, id: u64, market_price: f64, ts: Ts) -> bool {
+        if !market_price.is_finite() || market_price <= 0.0 {
+            return false;
+        }
+        let Some(pos) = self.positions.iter().find(|p| p.id == id) else {
+            return false;
+        };
+        let favorable = match pos.side {
+            Side::Buy => market_price > pos.entry,
+            Side::Sell => market_price < pos.entry,
+        };
+        if !favorable {
+            return false;
+        }
+        let already_protected = match (pos.side, pos.stop_loss) {
+            (Side::Buy, Some(sl)) => sl >= pos.entry,
+            (Side::Sell, Some(sl)) => sl <= pos.entry,
+            (_, None) => false,
+        };
+        if already_protected {
+            return false;
+        }
+        self.amend_position(id, Some(pos.entry), pos.take_profit, ts)
+    }
+
     pub fn close_all(&mut self, symbol: &str, price: f64, ts: Ts) {
         let ids: Vec<u64> = self
             .positions
@@ -752,6 +780,16 @@ mod tests {
 
     fn acct() -> PaperAccount {
         PaperAccount::new(10_000.0)
+    }
+
+    #[test]
+    fn break_even_moves_stop_to_entry_only_after_price_is_favorable() {
+        let mut a = acct();
+        let id = a.place_market(BTC, Side::Buy, 1.0, 100.0, 1, Some(90.0), None).unwrap();
+        assert!(!a.move_stop_to_breakeven(id, 100.0, 2));
+        assert!(a.move_stop_to_breakeven(id, 105.0, 3));
+        assert_eq!(a.positions[0].stop_loss, Some(100.0));
+        assert!(!a.move_stop_to_breakeven(id, 106.0, 4));
     }
 
     #[test]
