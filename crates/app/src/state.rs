@@ -359,6 +359,8 @@ pub struct App {
     pub paper_type: OrderType,
     pub paper_qty: String,
     pub paper_price: String,
+    /// When enabled, market orders use the manually entered execution price.
+    pub paper_market_custom: bool,
     pub paper_sl: String,
     pub paper_tp: String,
     pub paper_msg: Option<(String, bool)>,
@@ -366,6 +368,11 @@ pub struct App {
     pub paper_balance_input: String,
     /// Two-step confirmation for resetting a non-empty paper account.
     pub paper_confirm_reset: bool,
+    /// Inputs for the risk / position-size calculator.
+    pub paper_risk_percent: String,
+    pub paper_calc_entry: String,
+    pub paper_calc_stop: String,
+    pub paper_calc_rr: String,
     // dialog form state
     pub search_query: String,
     /// Asset-class filter in the quick-search dialog ("all", "stocks", "forex", …).
@@ -461,11 +468,16 @@ impl App {
             paper_type: OrderType::Market,
             paper_qty: "0.01".to_string(),
             paper_price: String::new(),
+            paper_market_custom: false,
             paper_sl: String::new(),
             paper_tp: String::new(),
             paper_msg: None,
             paper_balance_input: fmt_balance_input(DEFAULT_BALANCE),
             paper_confirm_reset: false,
+            paper_risk_percent: "1".to_string(),
+            paper_calc_entry: String::new(),
+            paper_calc_stop: String::new(),
+            paper_calc_rr: "2".to_string(),
             search_query: String::new(),
             search_class: "all".to_string(),
             search_autofocus: false,
@@ -1242,6 +1254,13 @@ FetchMsg::Tickers { result } => {
             }
         };
         let price = match self.paper_type {
+            OrderType::Market if self.paper_market_custom => match parse_num(&self.paper_price) {
+                Some(p) if p > 0.0 => p,
+                _ => {
+                    self.paper_msg = Some(("Enter a valid manual execution price".into(), false));
+                    return;
+                }
+            },
             OrderType::Market => last,
             _ => match parse_num(&self.paper_price) {
                 Some(p) if p > 0.0 => p,
@@ -1371,21 +1390,45 @@ FetchMsg::Tickers { result } => {
         }
     }
 
-    /// Reset the paper account with an explicit starting balance.
+    /// Change the simulated account balance and record the cash flow in history.
+    pub fn adjust_paper_balance(&mut self, new_balance: f64) {
+        if self.paper.adjust_balance(new_balance, now_ms()) {
+            self.paper_msg = Some(("Account balance updated and recorded in history".into(), true));
+            self.paper_confirm_reset = false;
+            self.paper_balance_input = fmt_balance_input(new_balance);
+            self.mark_dirty();
+            self.toast(format!("Paper balance updated · {} USD", fmt_price(new_balance, 2)));
+        } else {
+            self.paper_msg = Some(("Enter a valid balance different from the current balance".into(), false));
+        }
+    }
+
+    /// Reset the paper account while preserving its audit history.
     pub fn reset_paper(&mut self, initial_balance: f64) {
-        if !initial_balance.is_finite() || initial_balance <= 0.0 {
+        if !self.paper.reset(initial_balance, now_ms()) {
             self.paper_msg = Some(("Starting balance must be a positive number".into(), false));
             return;
         }
-        self.paper = PaperAccount::new(initial_balance);
-        self.paper_msg = None;
+        self.paper_msg = Some(("Account reset. Previous history was preserved.".into(), true));
         self.paper_confirm_reset = false;
         self.paper_balance_input = fmt_balance_input(initial_balance);
         self.mark_dirty();
         self.toast(format!("Paper account reset · {} USD", fmt_price(initial_balance, 2)));
     }
 
-    /// Reset using the starting-balance field; shows a validation message on bad input.
+    /// Apply the balance field as an external deposit / withdrawal.
+    pub fn adjust_paper_balance_from_input(&mut self) {
+        match parse_num(&self.paper_balance_input) {
+            Some(v) if v.is_finite() && v > 0.0 => self.adjust_paper_balance(v),
+            _ => {
+                let msg = "Enter a valid balance (e.g. 10000 or 50)".to_string();
+                self.paper_msg = Some((msg.clone(), false));
+                self.toast_colored(msg, self.th.p.down);
+            }
+        }
+    }
+
+    /// Reset using the balance field; invalid values are rejected.
     pub fn reset_paper_from_input(&mut self) {
         match parse_num(&self.paper_balance_input) {
             Some(v) if v.is_finite() && v > 0.0 => self.reset_paper(v),
