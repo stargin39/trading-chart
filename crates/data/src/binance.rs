@@ -56,7 +56,9 @@ fn parse_kline(v: &Value) -> Option<Candle> {
     if a.len() < 6 {
         return None;
     }
-    let ts = a[0].as_i64().or_else(|| a[0].as_str().and_then(|s| s.parse().ok()))?;
+    let ts = a[0]
+        .as_i64()
+        .or_else(|| a[0].as_str().and_then(|s| s.parse().ok()))?;
     Some(Candle {
         ts,
         open: num(&a[1])?,
@@ -120,13 +122,14 @@ pub fn fetch_klines(symbol: &str, tf: Timeframe, limit: usize) -> Result<Vec<Can
 fn parse_ticker(v: &Value, percent_field: &str) -> Option<Ticker> {
     let symbol = v.get("symbol")?.as_str()?.to_string();
     let last = num(v.get("lastPrice")?)?;
-    let change_pct = v
-        .get(percent_field)
-        .and_then(num)
-        .unwrap_or_else(|| {
-            let open = v.get("openPrice").and_then(num).unwrap_or(0.0);
-            if open > 0.0 { (last - open) / open * 100.0 } else { 0.0 }
-        });
+    let change_pct = v.get(percent_field).and_then(num).unwrap_or_else(|| {
+        let open = v.get("openPrice").and_then(num).unwrap_or(0.0);
+        if open > 0.0 {
+            (last - open) / open * 100.0
+        } else {
+            0.0
+        }
+    });
     Some(Ticker {
         symbol,
         last,
@@ -148,9 +151,14 @@ pub fn fetch_tickers(symbols: &[String]) -> Result<Vec<Ticker>, String> {
         .map(|s| format!("\"{}\"", s.to_ascii_uppercase()))
         .collect::<Vec<_>>()
         .join(",");
-    let q = format!("/api/v3/ticker/24hr?symbols={}", encode(&format!("[{list}]")));
+    let q = format!(
+        "/api/v3/ticker/24hr?symbols={}",
+        encode(&format!("[{list}]"))
+    );
     let v = get_json(&q)?;
-    let arr = v.as_array().ok_or_else(|| "unexpected ticker response".to_string())?;
+    let arr = v
+        .as_array()
+        .ok_or_else(|| "unexpected ticker response".to_string())?;
     Ok(arr
         .iter()
         .filter_map(|x| parse_ticker(x, "priceChangePercent"))
@@ -162,7 +170,9 @@ fn encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len() * 2);
     for b in s.bytes() {
         match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
             _ => out.push_str(&format!("%{:02X}", b)),
         }
     }
@@ -180,7 +190,11 @@ pub enum StreamEvent {
     /// Stream lost; a reconnect will be attempted automatically.
     Disconnected(String),
     /// Update for the active symbol's current candle (`closed=false`) or a finalized candle.
-    Kline { symbol: String, candle: Candle, closed: bool },
+    Kline {
+        symbol: String,
+        candle: Candle,
+        closed: bool,
+    },
     /// 24h mini-ticker update for a symbol (watchlist rows, last price).
     Ticker(Ticker),
 }
@@ -241,7 +255,11 @@ pub fn spawn_stream(
         .name("rchart-binance-ws".to_string())
         .spawn(move || {
             let sym = symbol.to_ascii_uppercase();
-            let mut streams: Vec<String> = vec![format!("{}@kline_{}", sym.to_ascii_lowercase(), tf.binance())];
+            let mut streams: Vec<String> = vec![format!(
+                "{}@kline_{}",
+                sym.to_ascii_lowercase(),
+                tf.binance()
+            )];
             let mut seen: Vec<String> = vec![sym.clone()];
             for w in watch {
                 let w = w.to_ascii_uppercase();
@@ -277,7 +295,9 @@ pub fn spawn_stream(
                                     let _ = ws.send(tungstenite::Message::Pong(p));
                                 }
                                 Ok(tungstenite::Message::Close(_)) => {
-                                    let _ = tx.send(StreamEvent::Disconnected("stream closed".to_string()));
+                                    let _ = tx.send(StreamEvent::Disconnected(
+                                        "stream closed".to_string(),
+                                    ));
                                     break;
                                 }
                                 Ok(_) => {}
@@ -318,7 +338,9 @@ fn handle_text(text: &str, tx: &Sender<StreamEvent>) {
                 .or_else(|| k.get("s").and_then(|x| x.as_str()))
                 .unwrap_or("")
                 .to_string();
-            let Some(ts) = k.get("t").and_then(|x| x.as_i64()) else { return };
+            let Some(ts) = k.get("t").and_then(|x| x.as_i64()) else {
+                return;
+            };
             let (Some(open), Some(high), Some(low), Some(close)) = (
                 k.get("o").and_then(num),
                 k.get("h").and_then(num),
@@ -331,7 +353,14 @@ fn handle_text(text: &str, tx: &Sender<StreamEvent>) {
             let closed = k.get("x").and_then(|x| x.as_bool()).unwrap_or(false);
             let _ = tx.send(StreamEvent::Kline {
                 symbol: symbol.clone(),
-                candle: Candle { ts, open, high, low, close, volume },
+                candle: Candle {
+                    ts,
+                    open,
+                    high,
+                    low,
+                    close,
+                    volume,
+                },
                 closed,
             });
             // The candle close is also the latest price for the watchlist row.
@@ -344,11 +373,19 @@ fn handle_text(text: &str, tx: &Sender<StreamEvent>) {
             }
         }
         "24hrMiniTicker" => {
-            let Some(symbol) = data.get("s").and_then(|x| x.as_str()) else { return };
-            let (Some(close), Some(open)) = (data.get("c").and_then(num), data.get("o").and_then(num)) else {
+            let Some(symbol) = data.get("s").and_then(|x| x.as_str()) else {
                 return;
             };
-            let change_pct = if open > 0.0 { (close - open) / open * 100.0 } else { 0.0 };
+            let (Some(close), Some(open)) =
+                (data.get("c").and_then(num), data.get("o").and_then(num))
+            else {
+                return;
+            };
+            let change_pct = if open > 0.0 {
+                (close - open) / open * 100.0
+            } else {
+                0.0
+            };
             let _ = tx.send(StreamEvent::Ticker(Ticker {
                 symbol: symbol.to_string(),
                 last: close,
@@ -424,7 +461,11 @@ mod tests {
         let msg = r#"{"stream":"btcusdt@kline_1m","data":{"e":"kline","E":1700000000000,"s":"BTCUSDT","k":{"t":1700000000000,"o":"100","h":"101","l":"99","c":"100.5","v":"12.5","x":false}}}"#;
         handle_text(msg, &tx);
         match rx.recv().unwrap() {
-            StreamEvent::Kline { symbol, candle, closed } => {
+            StreamEvent::Kline {
+                symbol,
+                candle,
+                closed,
+            } => {
                 assert_eq!(symbol, "BTCUSDT");
                 assert_eq!(candle.ts, 1700000000000);
                 assert!((candle.close - 100.5).abs() < 1e-9);

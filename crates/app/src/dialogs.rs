@@ -5,8 +5,14 @@ use crate::chart_input;
 use crate::icons::{paint_icon, Icon};
 use crate::state::App;
 use crate::theme::{font, with_alpha, Theme, ThemeMode};
-use crate::widgets::{btn, btn_primary, btn_small, hsep, icon_btn, label, paint_symbol_badge, swatch, text_btn, text_field, truncate_to_width};
-use egui::{pos2, vec2, Align, Align2, Color32, CornerRadius, Id, Key, Layout, Order, Rect, RichText, Sense, Stroke, Ui};
+use crate::widgets::{
+    btn, btn_primary, btn_small, hsep, icon_btn, label, paint_symbol_badge, swatch, text_btn,
+    text_field, truncate_to_width,
+};
+use egui::{
+    pos2, vec2, Align, Align2, Color32, CornerRadius, Id, Key, Layout, Order, Rect, RichText,
+    Sense, Stroke, Ui,
+};
 use rchart_core::{fmt_price, fmt_qty, AlertCondition, IndicatorCategory};
 use rchart_data::{search_symbols, symbol_info};
 
@@ -55,9 +61,15 @@ fn dim_backdrop(ctx: &egui::Context, app: &App) {
     // never fall back to a heavy dark scrim, only a subtle frosted wash.
     let p = &app.th.p;
     let (tint, fallback) = if app.th.mode == ThemeMode::Dark {
-        ([0.07, 0.08, 0.11, 0.22], Color32::from_rgba_unmultiplied(15, 18, 26, 150))
+        (
+            [0.07, 0.08, 0.11, 0.22],
+            Color32::from_rgba_unmultiplied(15, 18, 26, 150),
+        )
     } else {
-        ([0.94, 0.95, 0.98, 0.20], Color32::from_rgba_unmultiplied(240, 242, 248, 120))
+        (
+            [0.94, 0.95, 0.98, 0.20],
+            Color32::from_rgba_unmultiplied(240, 242, 248, 120),
+        )
     };
     app.backdrop.paint(ctx, screen, tint, fallback);
 }
@@ -343,7 +355,9 @@ fn indicators_dialog(ctx: &egui::Context, app: &mut App) {
                 .collect();
             if filtered.is_empty() {
                 ui.add_space(24.0);
-                ui.vertical_centered(|ui| label(ui, "No indicators match", 13.0, false, th.p.text_muted));
+                ui.vertical_centered(|ui| {
+                    label(ui, "No indicators match", 13.0, false, th.p.text_muted)
+                });
             }
             let row_w = ui.available_width();
             egui::ScrollArea::vertical()
@@ -366,15 +380,59 @@ fn indicators_dialog(ctx: &egui::Context, app: &mut App) {
                         }
                         let (rect, r) = ui.allocate_exact_size(vec2(row_w, 38.0), Sense::click());
                         if r.hovered() {
-                            ui.painter().rect_filled(rect, CornerRadius::same(6), th.p.hover);
+                            ui.painter()
+                                .rect_filled(rect, CornerRadius::same(6), th.p.hover);
                         }
-                        ui.painter().text(pos2(rect.left() + 10.0, rect.center().y), Align2::LEFT_CENTER, d.name.as_str(), font(13.0, true), th.p.text);
+                        ui.painter().text(
+                            pos2(rect.left() + 10.0, rect.center().y),
+                            Align2::LEFT_CENTER,
+                            d.name.as_str(),
+                            font(13.0, true),
+                            th.p.text,
+                        );
                         let tag = if d.overlay { "overlay" } else { "pane" };
-                        ui.painter().text(pos2(rect.left() + 200.0, rect.center().y), Align2::LEFT_CENTER, d.short_name.as_str(), font(11.0, false), th.p.text_muted);
-                        ui.painter().text(pos2(rect.right() - 40.0, rect.center().y), Align2::RIGHT_CENTER, tag, font(10.0, false), th.p.text_faint);
-                        let plus = Rect::from_center_size(pos2(rect.right() - 18.0, rect.center().y), vec2(20.0, 20.0));
-                        ui.painter().circle_stroke(plus.center(), 9.0, Stroke::new(1.3, if r.hovered() { th.p.accent } else { th.p.text_muted }));
-                        paint_icon(ui.painter(), Icon::Plus, plus.shrink(4.0), if r.hovered() { th.p.accent } else { th.p.text_muted }, th.p.panel_alt, 1.4);
+                        ui.painter().text(
+                            pos2(rect.left() + 200.0, rect.center().y),
+                            Align2::LEFT_CENTER,
+                            d.short_name.as_str(),
+                            font(11.0, false),
+                            th.p.text_muted,
+                        );
+                        ui.painter().text(
+                            pos2(rect.right() - 40.0, rect.center().y),
+                            Align2::RIGHT_CENTER,
+                            tag,
+                            font(10.0, false),
+                            th.p.text_faint,
+                        );
+                        let plus = Rect::from_center_size(
+                            pos2(rect.right() - 18.0, rect.center().y),
+                            vec2(20.0, 20.0),
+                        );
+                        ui.painter().circle_stroke(
+                            plus.center(),
+                            9.0,
+                            Stroke::new(
+                                1.3,
+                                if r.hovered() {
+                                    th.p.accent
+                                } else {
+                                    th.p.text_muted
+                                },
+                            ),
+                        );
+                        paint_icon(
+                            ui.painter(),
+                            Icon::Plus,
+                            plus.shrink(4.0),
+                            if r.hovered() {
+                                th.p.accent
+                            } else {
+                                th.p.text_muted
+                            },
+                            th.p.panel_alt,
+                            1.4,
+                        );
                         if r.clicked() {
                             add = Some(d.id.clone());
                         }
@@ -426,7 +484,13 @@ fn indicator_settings_dialog(ctx: &egui::Context, app: &mut App, idx: usize) {
                 shown = true;
                 let v = params.entry(ps.key.clone()).or_insert(ps.default);
                 ui.horizontal(|ui| {
-                    label(ui, &format!("{} ({})", ps.label, ps.key), 12.0, false, th.p.text_muted);
+                    label(
+                        ui,
+                        &format!("{} ({})", ps.label, ps.key),
+                        12.0,
+                        false,
+                        th.p.text_muted,
+                    );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let before = *v;
                         ui.add(
@@ -445,7 +509,13 @@ fn indicator_settings_dialog(ctx: &egui::Context, app: &mut App, idx: usize) {
                 });
             }
             if !shown {
-                label(ui, "This indicator has no adjustable parameters.", 12.0, false, th.p.text_muted);
+                label(
+                    ui,
+                    "This indicator has no adjustable parameters.",
+                    12.0,
+                    false,
+                    th.p.text_muted,
+                );
             }
             ui.add_space(8.0);
             label(ui, "PLOT COLOURS", 10.0, true, th.p.text_faint);
@@ -465,7 +535,19 @@ fn indicator_settings_dialog(ctx: &egui::Context, app: &mut App, idx: usize) {
             }
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                if btn_small(ui, if visible { "Hide on chart" } else { "Show on chart" }, false, true, &th).clicked() {
+                if btn_small(
+                    ui,
+                    if visible {
+                        "Hide on chart"
+                    } else {
+                        "Show on chart"
+                    },
+                    false,
+                    true,
+                    &th,
+                )
+                .clicked()
+                {
                     visible = !visible;
                     changed = true;
                 }
@@ -524,7 +606,18 @@ fn alert_dialog(ctx: &egui::Context, app: &mut App) {
         .show(ctx, |ui| {
             header(ui, "Create Alert", &th, &mut close);
             let ainfo = symbol_info(&sym);
-            label(ui, &format!("{} — {} on {}", ainfo.ticker(), ainfo.description, ainfo.venue_label()), 12.0, false, th.p.text_muted);
+            label(
+                ui,
+                &format!(
+                    "{} — {} on {}",
+                    ainfo.ticker(),
+                    ainfo.description,
+                    ainfo.venue_label()
+                ),
+                12.0,
+                false,
+                th.p.text_muted,
+            );
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 label(ui, "Condition", 12.0, false, th.p.text_muted);
@@ -556,16 +649,38 @@ fn alert_dialog(ctx: &egui::Context, app: &mut App) {
             ui.horizontal(|ui| {
                 label(ui, "Message", 12.0, false, th.p.text_muted);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    text_field(ui, &mut app.alert_message_input, "optional note", 180.0, &th);
+                    text_field(
+                        ui,
+                        &mut app.alert_message_input,
+                        "optional note",
+                        180.0,
+                        &th,
+                    );
                 });
             });
             ui.add_space(12.0);
             ui.horizontal(|ui| {
-                label(ui, "Alerts fire on live price ticks while RustChart is open.", 10.5, false, th.p.text_faint);
+                label(
+                    ui,
+                    "Alerts fire on live price ticks while RustChart is open.",
+                    10.5,
+                    false,
+                    th.p.text_faint,
+                );
             });
             ui.add_space(8.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if btn_primary(ui, "Create alert", th.p.accent, Color32::WHITE, 130.0, 30.0, true).clicked() {
+                if btn_primary(
+                    ui,
+                    "Create alert",
+                    th.p.accent,
+                    Color32::WHITE,
+                    130.0,
+                    30.0,
+                    true,
+                )
+                .clicked()
+                {
                     create = true;
                 }
                 if btn(ui, "Cancel", false, true, &th).clicked() {
@@ -578,8 +693,15 @@ fn alert_dialog(ctx: &egui::Context, app: &mut App) {
         match price {
             Some(p) if p > 0.0 => {
                 let msg = app.alert_message_input.trim().to_string();
-                if app.create_alert(sym.clone(), app.alert_condition, p, msg).is_some() {
-                    app.toast(format!("Alert created for {} at {}", symbol_info(&sym).pair_label(), fmt_price(p, dec)));
+                if app
+                    .create_alert(sym.clone(), app.alert_condition, p, msg)
+                    .is_some()
+                {
+                    app.toast(format!(
+                        "Alert created for {} at {}",
+                        symbol_info(&sym).pair_label(),
+                        fmt_price(p, dec)
+                    ));
                     app.alert_price_input.clear();
                     app.alert_message_input.clear();
                     app.dialog = Dialog::None;
@@ -602,7 +724,11 @@ fn text_note_dialog(ctx: &egui::Context, app: &mut App) {
     let th = app.th.clone();
     let mut close = false;
     let mut save = false;
-    let title = if app.text_edit_id.is_some() { "Edit Note" } else { "Add Text Note" };
+    let title = if app.text_edit_id.is_some() {
+        "Edit Note"
+    } else {
+        "Add Text Note"
+    };
     egui::Window::new("dlg_text_note")
         .title_bar(false)
         .order(Order::Foreground)
@@ -613,8 +739,17 @@ fn text_note_dialog(ctx: &egui::Context, app: &mut App) {
         .frame(window_frame(&th))
         .show(ctx, |ui| {
             header(ui, title, &th, &mut close);
-            let resp = text_field(ui, &mut app.text_dialog_value, "Type your note…", 320.0, &th);
-            if app.text_edit_id.is_none() && !resp.has_focus() && ui.memory(|m| m.focused().is_none()) {
+            let resp = text_field(
+                ui,
+                &mut app.text_dialog_value,
+                "Type your note…",
+                320.0,
+                &th,
+            );
+            if app.text_edit_id.is_none()
+                && !resp.has_focus()
+                && ui.memory(|m| m.focused().is_none())
+            {
                 resp.request_focus();
             }
             if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
@@ -622,7 +757,17 @@ fn text_note_dialog(ctx: &egui::Context, app: &mut App) {
             }
             ui.add_space(10.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if btn_primary(ui, "Save note", th.p.accent, Color32::WHITE, 110.0, 30.0, true).clicked() {
+                if btn_primary(
+                    ui,
+                    "Save note",
+                    th.p.accent,
+                    Color32::WHITE,
+                    110.0,
+                    30.0,
+                    true,
+                )
+                .clicked()
+                {
                     save = true;
                 }
                 if btn(ui, "Cancel", false, true, &th).clicked() {
@@ -637,7 +782,11 @@ fn text_note_dialog(ctx: &egui::Context, app: &mut App) {
     if close {
         app.dialog = Dialog::None;
         app.text_edit_id = None;
-        if app.draft.as_ref().is_some_and(|d| d.kind == rchart_core::DrawingKind::TextNote) {
+        if app
+            .draft
+            .as_ref()
+            .is_some_and(|d| d.kind == rchart_core::DrawingKind::TextNote)
+        {
             app.draft = None;
         }
     }
@@ -688,32 +837,59 @@ fn shortcuts_dialog(ctx: &egui::Context, app: &mut App) {
             ui.add_space(4.0);
             let rows: [(&str, &str); 16] = [
                 ("Mouse wheel", "Zoom time axis around cursor"),
-                ("Shift + wheel / drag", "Pan the chart · drag price axis to scale, time axis to zoom"),
+                (
+                    "Shift + wheel / drag",
+                    "Pan the chart · drag price axis to scale, time axis to zoom",
+                ),
                 ("Esc", "Cancel drawing / deselect / back to cursor"),
-                ("Delete / Backspace", "Delete selected drawing (if unlocked)"),
-                ("Ctrl + Z  /  Ctrl + Shift + Z", "Undo / redo drawing changes"),
+                (
+                    "Delete / Backspace",
+                    "Delete selected drawing (if unlocked)",
+                ),
+                (
+                    "Ctrl + Z  /  Ctrl + Shift + Z",
+                    "Undo / redo drawing changes",
+                ),
                 ("Enter", "Finish a freehand brush drawing"),
                 ("Home", "Reset view to the latest bars"),
                 ("Left / Right", "Step one bar back / forward in replay mode"),
                 ("Double-click a text note", "Edit its text"),
-                ("Click … click", "Place 2-anchor drawings; 3 clicks for parallel channel"),
-                ("Press … drag … release", "Place 2-anchor drawings and freehand brush"),
-                ("Right-click chart", "Context menu (alerts, grid, log scale, clear drawings)"),
+                (
+                    "Click … click",
+                    "Place 2-anchor drawings; 3 clicks for parallel channel",
+                ),
+                (
+                    "Press … drag … release",
+                    "Place 2-anchor drawings and freehand brush",
+                ),
+                (
+                    "Right-click chart",
+                    "Context menu (alerts, grid, log scale, clear drawings)",
+                ),
                 ("Drag handle / body", "Resize or move the selected drawing"),
                 ("Ctrl + S", "Save layout now (also auto-saved)"),
                 ("F11", "Toggle fullscreen"),
                 ("?", "Open this help"),
             ];
-            egui::Grid::new("shortcut_grid").num_columns(2).spacing([18.0, 6.0]).show(ui, |ui| {
-                for (k, v) in rows {
-                    ui.label(RichText::new(k).font(font(12.0, true)).color(th.p.text));
-                    ui.label(RichText::new(v).font(font(12.0, false)).color(th.p.text_muted));
-                    ui.end_row();
-                }
-            });
+            egui::Grid::new("shortcut_grid")
+                .num_columns(2)
+                .spacing([18.0, 6.0])
+                .show(ui, |ui| {
+                    for (k, v) in rows {
+                        ui.label(RichText::new(k).font(font(12.0, true)).color(th.p.text));
+                        ui.label(
+                            RichText::new(v)
+                                .font(font(12.0, false))
+                                .color(th.p.text_muted),
+                        );
+                        ui.end_row();
+                    }
+                });
             ui.add_space(10.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if btn_primary(ui, "Got it", th.p.accent, Color32::WHITE, 90.0, 30.0, true).clicked() {
+                if btn_primary(ui, "Got it", th.p.accent, Color32::WHITE, 90.0, 30.0, true)
+                    .clicked()
+                {
                     close = true;
                 }
             });

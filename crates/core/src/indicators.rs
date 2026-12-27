@@ -121,30 +121,300 @@ fn def(
 /// All indicator definitions supported by the terminal.
 pub fn indicator_defs() -> Vec<IndicatorDef> {
     vec![
-        def("sma", "Simple Moving Average", "SMA", Trend, true, vec![pi("length", "Length", 9.0, 1.0, 500.0)], vec![os("SMA", Line, 0)], vec![]),
-        def("ema", "Exponential Moving Average", "EMA", Trend, true, vec![pi("length", "Length", 9.0, 1.0, 500.0)], vec![os("EMA", Line, 0)], vec![]),
-        def("wma", "Weighted Moving Average", "WMA", Trend, true, vec![pi("length", "Length", 9.0, 1.0, 500.0)], vec![os("WMA", Line, 0)], vec![]),
-        def("vwma", "Volume Weighted Moving Average", "VWMA", Trend, true, vec![pi("length", "Length", 14.0, 1.0, 500.0)], vec![os("VWMA", Line, 0)], vec![]),
-        def("bb", "Bollinger Bands", "BB", Volatility, true, vec![pi("length", "Length", 20.0, 1.0, 500.0), pf("mult", "Multiplier", 2.0, 0.1, 10.0, 0.1)], vec![os("Basis", Line, 0), os("Upper", Line, 1), os("Lower", Line, 2)], vec![]),
-        def("vwap", "VWAP", "VWAP", Trend, true, vec![], vec![os("VWAP", Line, 0)], vec![]),
-        def("supertrend", "SuperTrend", "SuperTrend", Trend, true, vec![pi("atr_length", "ATR Length", 10.0, 1.0, 500.0), pf("factor", "Factor", 3.0, 0.1, 20.0, 0.1)], vec![os("SuperTrend", Line, 0)], vec![]),
-        def("psar", "Parabolic SAR", "PSAR", Trend, true, vec![pf("step", "Step", 0.02, 0.001, 1.0, 0.001), pf("max", "Max", 0.2, 0.01, 1.0, 0.01)], vec![os("SAR", Dots, 0)], vec![]),
-        def("ichimoku", "Ichimoku Cloud", "Ichimoku", Trend, true, vec![pi("tenkan", "Tenkan", 9.0, 1.0, 500.0), pi("kijun", "Kijun", 26.0, 1.0, 500.0), pi("senkou", "Senkou", 52.0, 1.0, 500.0)], vec![os("Conversion Line", Line, 0), os("Base Line", Line, 1), os("Lagging Span", Line, 2), os("Lead 1", Line, 3), os("Lead 2", Line, 4)], vec![]),
-        def("keltner", "Keltner Channels", "KC", Volatility, true, vec![pi("length", "Length", 20.0, 1.0, 500.0), pf("mult", "Multiplier", 2.0, 0.1, 10.0, 0.1)], vec![os("Basis", Line, 0), os("Upper", Line, 1), os("Lower", Line, 2)], vec![]),
-        def("donchian", "Donchian Channels", "DC", Volatility, true, vec![pi("length", "Length", 20.0, 1.0, 500.0)], vec![os("Basis", Line, 0), os("Upper", Line, 1), os("Lower", Line, 2)], vec![]),
-        def("volume", "Volume", "Vol", Volume, false, vec![pi("ma_length", "MA Length", 20.0, 1.0, 500.0)], vec![os("Volume", Histogram, 0), os("MA", Line, 1)], vec![]),
-        def("rsi", "Relative Strength Index", "RSI", Momentum, false, vec![pi("length", "Length", 14.0, 1.0, 500.0)], vec![os("RSI", Line, 0)], vec![70.0, 30.0]),
-        def("macd", "MACD", "MACD", Momentum, false, vec![pi("fast", "Fast", 12.0, 1.0, 500.0), pi("slow", "Slow", 26.0, 1.0, 500.0), pi("signal", "Signal", 9.0, 1.0, 500.0)], vec![os("MACD", Line, 0), os("Signal", Line, 1), os("Histogram", Histogram, 2)], vec![]),
-        def("stoch", "Stochastic", "Stoch", Momentum, false, vec![pi("k", "K", 14.0, 1.0, 500.0), pi("d", "D", 3.0, 1.0, 500.0), pi("smooth", "Smooth", 3.0, 1.0, 500.0)], vec![os("%K", Line, 0), os("%D", Line, 1)], vec![80.0, 20.0]),
-        def("stochrsi", "Stochastic RSI", "Stoch RSI", Momentum, false, vec![pi("rsi_length", "RSI Length", 14.0, 1.0, 500.0), pi("stoch_length", "Stoch Length", 14.0, 1.0, 500.0), pi("k", "K", 3.0, 1.0, 500.0), pi("d", "D", 3.0, 1.0, 500.0)], vec![os("%K", Line, 0), os("%D", Line, 1)], vec![80.0, 20.0]),
-        def("cci", "Commodity Channel Index", "CCI", Momentum, false, vec![pi("length", "Length", 20.0, 1.0, 500.0)], vec![os("CCI", Line, 0)], vec![100.0, -100.0]),
-        def("adx", "Average Directional Index", "ADX", Momentum, false, vec![pi("di_length", "DI Length", 14.0, 1.0, 500.0), pi("adx_smoothing", "ADX Smoothing", 14.0, 1.0, 500.0)], vec![os("ADX", Line, 0), os("+DI", Line, 1), os("-DI", Line, 2)], vec![25.0]),
-        def("atr", "Average True Range", "ATR", Volatility, false, vec![pi("length", "Length", 14.0, 1.0, 500.0)], vec![os("ATR", Line, 0)], vec![]),
-        def("obv", "On Balance Volume", "OBV", Volume, false, vec![], vec![os("OBV", Line, 0)], vec![]),
-        def("mfi", "Money Flow Index", "MFI", Volume, false, vec![pi("length", "Length", 14.0, 1.0, 500.0)], vec![os("MFI", Line, 0)], vec![80.0, 20.0]),
-        def("momentum", "Momentum", "Mom", Momentum, false, vec![pi("length", "Length", 10.0, 1.0, 500.0)], vec![os("Mom", Line, 0)], vec![0.0]),
-        def("roc", "Rate of Change", "ROC", Momentum, false, vec![pi("length", "Length", 9.0, 1.0, 500.0)], vec![os("ROC", Line, 0)], vec![0.0]),
-        def("williams_r", "Williams %R", "%R", Momentum, false, vec![pi("length", "Length", 14.0, 1.0, 500.0)], vec![os("%R", Line, 0)], vec![-20.0, -80.0]),
+        def(
+            "sma",
+            "Simple Moving Average",
+            "SMA",
+            Trend,
+            true,
+            vec![pi("length", "Length", 9.0, 1.0, 500.0)],
+            vec![os("SMA", Line, 0)],
+            vec![],
+        ),
+        def(
+            "ema",
+            "Exponential Moving Average",
+            "EMA",
+            Trend,
+            true,
+            vec![pi("length", "Length", 9.0, 1.0, 500.0)],
+            vec![os("EMA", Line, 0)],
+            vec![],
+        ),
+        def(
+            "wma",
+            "Weighted Moving Average",
+            "WMA",
+            Trend,
+            true,
+            vec![pi("length", "Length", 9.0, 1.0, 500.0)],
+            vec![os("WMA", Line, 0)],
+            vec![],
+        ),
+        def(
+            "vwma",
+            "Volume Weighted Moving Average",
+            "VWMA",
+            Trend,
+            true,
+            vec![pi("length", "Length", 14.0, 1.0, 500.0)],
+            vec![os("VWMA", Line, 0)],
+            vec![],
+        ),
+        def(
+            "bb",
+            "Bollinger Bands",
+            "BB",
+            Volatility,
+            true,
+            vec![
+                pi("length", "Length", 20.0, 1.0, 500.0),
+                pf("mult", "Multiplier", 2.0, 0.1, 10.0, 0.1),
+            ],
+            vec![
+                os("Basis", Line, 0),
+                os("Upper", Line, 1),
+                os("Lower", Line, 2),
+            ],
+            vec![],
+        ),
+        def(
+            "vwap",
+            "VWAP",
+            "VWAP",
+            Trend,
+            true,
+            vec![],
+            vec![os("VWAP", Line, 0)],
+            vec![],
+        ),
+        def(
+            "supertrend",
+            "SuperTrend",
+            "SuperTrend",
+            Trend,
+            true,
+            vec![
+                pi("atr_length", "ATR Length", 10.0, 1.0, 500.0),
+                pf("factor", "Factor", 3.0, 0.1, 20.0, 0.1),
+            ],
+            vec![os("SuperTrend", Line, 0)],
+            vec![],
+        ),
+        def(
+            "psar",
+            "Parabolic SAR",
+            "PSAR",
+            Trend,
+            true,
+            vec![
+                pf("step", "Step", 0.02, 0.001, 1.0, 0.001),
+                pf("max", "Max", 0.2, 0.01, 1.0, 0.01),
+            ],
+            vec![os("SAR", Dots, 0)],
+            vec![],
+        ),
+        def(
+            "ichimoku",
+            "Ichimoku Cloud",
+            "Ichimoku",
+            Trend,
+            true,
+            vec![
+                pi("tenkan", "Tenkan", 9.0, 1.0, 500.0),
+                pi("kijun", "Kijun", 26.0, 1.0, 500.0),
+                pi("senkou", "Senkou", 52.0, 1.0, 500.0),
+            ],
+            vec![
+                os("Conversion Line", Line, 0),
+                os("Base Line", Line, 1),
+                os("Lagging Span", Line, 2),
+                os("Lead 1", Line, 3),
+                os("Lead 2", Line, 4),
+            ],
+            vec![],
+        ),
+        def(
+            "keltner",
+            "Keltner Channels",
+            "KC",
+            Volatility,
+            true,
+            vec![
+                pi("length", "Length", 20.0, 1.0, 500.0),
+                pf("mult", "Multiplier", 2.0, 0.1, 10.0, 0.1),
+            ],
+            vec![
+                os("Basis", Line, 0),
+                os("Upper", Line, 1),
+                os("Lower", Line, 2),
+            ],
+            vec![],
+        ),
+        def(
+            "donchian",
+            "Donchian Channels",
+            "DC",
+            Volatility,
+            true,
+            vec![pi("length", "Length", 20.0, 1.0, 500.0)],
+            vec![
+                os("Basis", Line, 0),
+                os("Upper", Line, 1),
+                os("Lower", Line, 2),
+            ],
+            vec![],
+        ),
+        def(
+            "volume",
+            "Volume",
+            "Vol",
+            Volume,
+            false,
+            vec![pi("ma_length", "MA Length", 20.0, 1.0, 500.0)],
+            vec![os("Volume", Histogram, 0), os("MA", Line, 1)],
+            vec![],
+        ),
+        def(
+            "rsi",
+            "Relative Strength Index",
+            "RSI",
+            Momentum,
+            false,
+            vec![pi("length", "Length", 14.0, 1.0, 500.0)],
+            vec![os("RSI", Line, 0)],
+            vec![70.0, 30.0],
+        ),
+        def(
+            "macd",
+            "MACD",
+            "MACD",
+            Momentum,
+            false,
+            vec![
+                pi("fast", "Fast", 12.0, 1.0, 500.0),
+                pi("slow", "Slow", 26.0, 1.0, 500.0),
+                pi("signal", "Signal", 9.0, 1.0, 500.0),
+            ],
+            vec![
+                os("MACD", Line, 0),
+                os("Signal", Line, 1),
+                os("Histogram", Histogram, 2),
+            ],
+            vec![],
+        ),
+        def(
+            "stoch",
+            "Stochastic",
+            "Stoch",
+            Momentum,
+            false,
+            vec![
+                pi("k", "K", 14.0, 1.0, 500.0),
+                pi("d", "D", 3.0, 1.0, 500.0),
+                pi("smooth", "Smooth", 3.0, 1.0, 500.0),
+            ],
+            vec![os("%K", Line, 0), os("%D", Line, 1)],
+            vec![80.0, 20.0],
+        ),
+        def(
+            "stochrsi",
+            "Stochastic RSI",
+            "Stoch RSI",
+            Momentum,
+            false,
+            vec![
+                pi("rsi_length", "RSI Length", 14.0, 1.0, 500.0),
+                pi("stoch_length", "Stoch Length", 14.0, 1.0, 500.0),
+                pi("k", "K", 3.0, 1.0, 500.0),
+                pi("d", "D", 3.0, 1.0, 500.0),
+            ],
+            vec![os("%K", Line, 0), os("%D", Line, 1)],
+            vec![80.0, 20.0],
+        ),
+        def(
+            "cci",
+            "Commodity Channel Index",
+            "CCI",
+            Momentum,
+            false,
+            vec![pi("length", "Length", 20.0, 1.0, 500.0)],
+            vec![os("CCI", Line, 0)],
+            vec![100.0, -100.0],
+        ),
+        def(
+            "adx",
+            "Average Directional Index",
+            "ADX",
+            Momentum,
+            false,
+            vec![
+                pi("di_length", "DI Length", 14.0, 1.0, 500.0),
+                pi("adx_smoothing", "ADX Smoothing", 14.0, 1.0, 500.0),
+            ],
+            vec![os("ADX", Line, 0), os("+DI", Line, 1), os("-DI", Line, 2)],
+            vec![25.0],
+        ),
+        def(
+            "atr",
+            "Average True Range",
+            "ATR",
+            Volatility,
+            false,
+            vec![pi("length", "Length", 14.0, 1.0, 500.0)],
+            vec![os("ATR", Line, 0)],
+            vec![],
+        ),
+        def(
+            "obv",
+            "On Balance Volume",
+            "OBV",
+            Volume,
+            false,
+            vec![],
+            vec![os("OBV", Line, 0)],
+            vec![],
+        ),
+        def(
+            "mfi",
+            "Money Flow Index",
+            "MFI",
+            Volume,
+            false,
+            vec![pi("length", "Length", 14.0, 1.0, 500.0)],
+            vec![os("MFI", Line, 0)],
+            vec![80.0, 20.0],
+        ),
+        def(
+            "momentum",
+            "Momentum",
+            "Mom",
+            Momentum,
+            false,
+            vec![pi("length", "Length", 10.0, 1.0, 500.0)],
+            vec![os("Mom", Line, 0)],
+            vec![0.0],
+        ),
+        def(
+            "roc",
+            "Rate of Change",
+            "ROC",
+            Momentum,
+            false,
+            vec![pi("length", "Length", 9.0, 1.0, 500.0)],
+            vec![os("ROC", Line, 0)],
+            vec![0.0],
+        ),
+        def(
+            "williams_r",
+            "Williams %R",
+            "%R",
+            Momentum,
+            false,
+            vec![pi("length", "Length", 14.0, 1.0, 500.0)],
+            vec![os("%R", Line, 0)],
+            vec![-20.0, -80.0],
+        ),
     ]
 }
 
@@ -155,7 +425,11 @@ pub fn indicator_def(id: &str) -> Option<IndicatorDef> {
 /// Parameter defaults for `def_id` (empty map for unknown ids).
 pub fn default_params(def_id: &str) -> BTreeMap<String, f64> {
     match indicator_def(def_id) {
-        Some(d) => d.params.iter().map(|p| (p.key.clone(), p.default)).collect(),
+        Some(d) => d
+            .params
+            .iter()
+            .map(|p| (p.key.clone(), p.default))
+            .collect(),
         None => BTreeMap::new(),
     }
 }
@@ -470,7 +744,13 @@ pub fn compute_indicator(
         "supertrend" => {
             let n = pu(params, "atr_length", 10.0, 1.0, 500.0);
             let factor = pfv(params, "factor", 3.0, 0.0, 1000.0);
-            Some(vec![mk("SuperTrend", Line, 0, supertrend(candles, n, factor), None)])
+            Some(vec![mk(
+                "SuperTrend",
+                Line,
+                0,
+                supertrend(candles, n, factor),
+                None,
+            )])
         }
         "psar" => {
             let step = pfv(params, "step", 0.02, 1e-6, 10.0);
@@ -481,8 +761,7 @@ pub fn compute_indicator(
             let tenkan = pu(params, "tenkan", 9.0, 1.0, 500.0);
             let kijun = pu(params, "kijun", 26.0, 1.0, 500.0);
             let senkou = pu(params, "senkou", 52.0, 1.0, 500.0);
-            let (conv, base, lag, lead1, lead2) =
-                ichimoku(candles, tenkan, kijun, senkou);
+            let (conv, base, lag, lead1, lead2) = ichimoku(candles, tenkan, kijun, senkou);
             Some(vec![
                 mk("Conversion Line", Line, 0, conv, None),
                 mk("Base Line", Line, 1, base, None),
@@ -547,7 +826,10 @@ pub fn compute_indicator(
             let d = pu(params, "d", 3.0, 1.0, 500.0);
             let smooth = pu(params, "smooth", 3.0, 1.0, 500.0);
             let (kp, dp) = stochastic(candles, k, d, smooth);
-            Some(vec![mk("%K", Line, 0, kp, None), mk("%D", Line, 1, dp, None)])
+            Some(vec![
+                mk("%K", Line, 0, kp, None),
+                mk("%D", Line, 1, dp, None),
+            ])
         }
         "stochrsi" => {
             let rlen = pu(params, "rsi_length", 14.0, 1.0, 500.0);
@@ -555,7 +837,10 @@ pub fn compute_indicator(
             let k = pu(params, "k", 3.0, 1.0, 500.0);
             let d = pu(params, "d", 3.0, 1.0, 500.0);
             let (kp, dp) = stoch_rsi(&closes, rlen, slen, k, d);
-            Some(vec![mk("%K", Line, 0, kp, None), mk("%D", Line, 1, dp, None)])
+            Some(vec![
+                mk("%K", Line, 0, kp, None),
+                mk("%D", Line, 1, dp, None),
+            ])
         }
         "cci" => {
             let n = pu(params, "length", 20.0, 1.0, 500.0);
@@ -704,7 +989,11 @@ fn vwap(candles: &[Candle]) -> Vec<Option<f64>> {
             cum_pv = 0.0;
             cum_v = 0.0;
         }
-        if !c.high.is_finite() || !c.low.is_finite() || !c.close.is_finite() || !c.volume.is_finite() {
+        if !c.high.is_finite()
+            || !c.low.is_finite()
+            || !c.close.is_finite()
+            || !c.volume.is_finite()
+        {
             out.push(None);
             continue;
         }
@@ -735,7 +1024,9 @@ fn supertrend(candles: &[Candle], n: usize, factor: f64) -> Vec<Option<f64>> {
     let mut fl = 0.0;
     let mut up = true;
     for i in 0..len {
-        let Some(a) = atr[i].filter(|a| a.is_finite()) else { continue };
+        let Some(a) = atr[i].filter(|a| a.is_finite()) else {
+            continue;
+        };
         let c = candles[i];
         if !c.high.is_finite() || !c.low.is_finite() || !c.close.is_finite() {
             continue;
@@ -780,8 +1071,16 @@ fn psar(candles: &[Candle], step0: f64, max0: f64) -> Vec<Option<f64>> {
     if len == 0 {
         return out;
     }
-    let step = if step0.is_finite() && step0 > 0.0 { step0 } else { 0.02 };
-    let max = if max0.is_finite() && max0 >= step { max0 } else { 0.2f64.max(step) };
+    let step = if step0.is_finite() && step0 > 0.0 {
+        step0
+    } else {
+        0.02
+    };
+    let max = if max0.is_finite() && max0 >= step {
+        max0
+    } else {
+        0.2f64.max(step)
+    };
     if len == 1 {
         if candles[0].low.is_finite() {
             out[0] = Some(candles[0].low);
@@ -948,7 +1247,11 @@ fn rsi(closes: &[f64], n: usize) -> Vec<Option<f64>> {
         if !diff.is_finite() {
             break;
         }
-        let (g, l) = if diff >= 0.0 { (diff, 0.0) } else { (0.0, -diff) };
+        let (g, l) = if diff >= 0.0 {
+            (diff, 0.0)
+        } else {
+            (0.0, -diff)
+        };
         avg_gain = (avg_gain * (nf - 1.0) + g) / nf;
         avg_loss = (avg_loss * (nf - 1.0) + l) / nf;
         out[i] = Some(rsi_value(avg_gain, avg_loss));
@@ -1084,7 +1387,11 @@ fn adx_calc(
     let mut mdm = vec![0.0; len];
     for i in 1..len {
         let (h, l) = (candles[i].high, candles[i].low);
-        let (ph, pl, pc) = (candles[i - 1].high, candles[i - 1].low, candles[i - 1].close);
+        let (ph, pl, pc) = (
+            candles[i - 1].high,
+            candles[i - 1].low,
+            candles[i - 1].close,
+        );
         if !(h.is_finite() && l.is_finite() && ph.is_finite() && pl.is_finite() && pc.is_finite()) {
             tr[i] = f64::NAN;
             continue;
@@ -1346,9 +1653,30 @@ mod tests {
         ids.dedup();
         assert_eq!(ids.len(), 24);
         let expected = [
-            "sma", "ema", "wma", "vwma", "bb", "vwap", "supertrend", "psar", "ichimoku",
-            "keltner", "donchian", "volume", "rsi", "macd", "stoch", "stochrsi", "cci", "adx",
-            "atr", "obv", "mfi", "momentum", "roc", "williams_r",
+            "sma",
+            "ema",
+            "wma",
+            "vwma",
+            "bb",
+            "vwap",
+            "supertrend",
+            "psar",
+            "ichimoku",
+            "keltner",
+            "donchian",
+            "volume",
+            "rsi",
+            "macd",
+            "stoch",
+            "stochrsi",
+            "cci",
+            "adx",
+            "atr",
+            "obv",
+            "mfi",
+            "momentum",
+            "roc",
+            "williams_r",
         ];
         for id in expected {
             assert!(indicator_def(id).is_some(), "missing def {}", id);
@@ -1384,7 +1712,11 @@ mod tests {
             assert_eq!(o.kind, PlotKind::Line);
             assert_eq!(o.color_slot, i);
         }
-        let len = bb.params.iter().find(|p| p.key == "length").expect("length");
+        let len = bb
+            .params
+            .iter()
+            .find(|p| p.key == "length")
+            .expect("length");
         assert_eq!(len.default, 20.0);
         assert!(len.integer);
         let mult = bb.params.iter().find(|p| p.key == "mult").expect("mult");
@@ -1404,13 +1736,34 @@ mod tests {
 
         let adx = indicator_def("adx").expect("adx");
         assert_eq!(adx.outputs.len(), 3);
-        assert_eq!(adx.outputs.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(), vec!["ADX", "+DI", "-DI"]);
-        assert_eq!(adx.params.iter().map(|p| p.key.as_str()).collect::<Vec<_>>(), vec!["di_length", "adx_smoothing"]);
+        assert_eq!(
+            adx.outputs
+                .iter()
+                .map(|o| o.label.as_str())
+                .collect::<Vec<_>>(),
+            vec!["ADX", "+DI", "-DI"]
+        );
+        assert_eq!(
+            adx.params
+                .iter()
+                .map(|p| p.key.as_str())
+                .collect::<Vec<_>>(),
+            vec!["di_length", "adx_smoothing"]
+        );
         assert_eq!(adx.hlines, vec![25.0]);
 
         let ichi = indicator_def("ichimoku").expect("ichimoku");
-        assert_eq!(ichi.params.iter().map(|p| p.key.as_str()).collect::<Vec<_>>(), vec!["tenkan", "kijun", "senkou"]);
-        assert_eq!(ichi.params.iter().map(|p| p.default).collect::<Vec<_>>(), vec![9.0, 26.0, 52.0]);
+        assert_eq!(
+            ichi.params
+                .iter()
+                .map(|p| p.key.as_str())
+                .collect::<Vec<_>>(),
+            vec!["tenkan", "kijun", "senkou"]
+        );
+        assert_eq!(
+            ichi.params.iter().map(|p| p.default).collect::<Vec<_>>(),
+            vec![9.0, 26.0, 52.0]
+        );
         assert_eq!(ichi.outputs.len(), 5);
         assert_eq!(ichi.outputs[4].color_slot, 4);
 
@@ -1430,9 +1783,16 @@ mod tests {
     fn every_definition_computes_matching_plots() {
         let candles = test_candles(120);
         for d in indicator_defs() {
-            let with_defaults = compute_indicator(&d.id, &candles, &default_params(&d.id)).expect("computed");
-            let with_empty = compute_indicator(&d.id, &candles, &BTreeMap::new()).expect("computed");
-            assert_eq!(with_defaults.len(), d.outputs.len(), "plot count for {}", d.id);
+            let with_defaults =
+                compute_indicator(&d.id, &candles, &default_params(&d.id)).expect("computed");
+            let with_empty =
+                compute_indicator(&d.id, &candles, &BTreeMap::new()).expect("computed");
+            assert_eq!(
+                with_defaults.len(),
+                d.outputs.len(),
+                "plot count for {}",
+                d.id
+            );
             assert_eq!(
                 serde_json::to_string(&with_defaults).expect("json"),
                 serde_json::to_string(&with_empty).expect("json"),
@@ -1442,15 +1802,29 @@ mod tests {
             for (plot, spec) in with_defaults.iter().zip(d.outputs.iter()) {
                 assert_eq!(plot.label, spec.label, "label for {}", d.id);
                 assert_eq!(plot.kind, spec.kind, "kind for {} {}", d.id, spec.label);
-                assert_eq!(plot.color_slot, spec.color_slot, "slot for {} {}", d.id, spec.label);
+                assert_eq!(
+                    plot.color_slot, spec.color_slot,
+                    "slot for {} {}",
+                    d.id, spec.label
+                );
                 assert_eq!(plot.data.len(), candles.len(), "data len for {}", d.id);
-                assert!(plot.data.iter().any(|v| v.is_some()), "no values for {} {}", d.id, spec.label);
+                assert!(
+                    plot.data.iter().any(|v| v.is_some()),
+                    "no values for {} {}",
+                    d.id,
+                    spec.label
+                );
                 for v in plot.data.iter().flatten() {
                     assert!(v.is_finite(), "non-finite value in {} {}", d.id, spec.label);
                 }
             }
             for p in &d.params {
-                assert!(p.default >= p.min && p.default <= p.max, "default out of range for {} {}", d.id, p.key);
+                assert!(
+                    p.default >= p.min && p.default <= p.max,
+                    "default out of range for {} {}",
+                    d.id,
+                    p.key
+                );
                 assert!(p.step > 0.0, "step for {} {}", d.id, p.key);
                 assert!(p.min < p.max, "range for {} {}", d.id, p.key);
                 assert!(!p.key.is_empty() && !p.label.is_empty());
@@ -1470,10 +1844,16 @@ mod tests {
         let candles = closes(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0]);
         let def = run("sma", &candles, &[]);
         let explicit = run("sma", &candles, &[("length", 9.0)]);
-        assert_eq!(serde_json::to_string(&def).expect("j"), serde_json::to_string(&explicit).expect("j"));
+        assert_eq!(
+            serde_json::to_string(&def).expect("j"),
+            serde_json::to_string(&explicit).expect("j")
+        );
         // Non-finite or missing params use the default, not NaN results.
         let nan_param = run("sma", &candles, &[("length", f64::NAN)]);
-        assert_eq!(serde_json::to_string(&nan_param).expect("j"), serde_json::to_string(&def).expect("j"));
+        assert_eq!(
+            serde_json::to_string(&nan_param).expect("j"),
+            serde_json::to_string(&def).expect("j")
+        );
         // A different valid length changes the output.
         let short = run("sma", &candles, &[("length", 3.0)]);
         approx(short[0].data[2], 2.0);
@@ -1539,7 +1919,10 @@ mod tests {
         approx(p[0].data[4], 30.0);
         // alpha = 2/6 = 1/3; 1/3*60 + 2/3*30 = 40.
         approx(p[0].data[5], 40.0);
-        assert!(run("ema", &c, &[("length", 7.0)])[0].data.iter().all(|v| v.is_none()));
+        assert!(run("ema", &c, &[("length", 7.0)])[0]
+            .data
+            .iter()
+            .all(|v| v.is_none()));
     }
 
     #[test]
@@ -1633,7 +2016,14 @@ mod tests {
         let mut c: Vec<Candle> = (0..30)
             .map(|i| {
                 let base = 10.0 + i as f64;
-                Candle { ts: i as i64 * 60_000, open: base - 0.2, high: base + 0.5, low: base - 0.5, close: base, volume: 1.0 }
+                Candle {
+                    ts: i as i64 * 60_000,
+                    open: base - 0.2,
+                    high: base + 0.5,
+                    low: base - 0.5,
+                    close: base,
+                    volume: 1.0,
+                }
             })
             .collect();
         let p = run("supertrend", &c, &[("atr_length", 3.0), ("factor", 3.0)]);
@@ -1643,22 +2033,45 @@ mod tests {
         assert!(p[0].data[1].is_none());
         for i in 2..30 {
             let st = p[0].data[i].expect("supertrend value");
-            assert!(st <= c[i].close, "uptrend line {} above close {} at {}", st, c[i].close, i);
+            assert!(
+                st <= c[i].close,
+                "uptrend line {} above close {} at {}",
+                st,
+                c[i].close,
+                i
+            );
         }
         let early = p[0].data[2].expect("early");
         let late = p[0].data[29].expect("late");
-        assert!(late > early, "uptrend line should rise: {} vs {}", late, early);
+        assert!(
+            late > early,
+            "uptrend line should rise: {} vs {}",
+            late,
+            early
+        );
 
         // Sharp drop flips the trend: line moves above price.
         for k in 0..8 {
             let ts = ((30 + k) as i64) * 60_000;
             let base = 39.0 - 3.0 * (k as f64 + 1.0);
-            c.push(Candle { ts, open: base + 0.2, high: base + 0.5, low: base - 0.5, close: base, volume: 1.0 });
+            c.push(Candle {
+                ts,
+                open: base + 0.2,
+                high: base + 0.5,
+                low: base - 0.5,
+                close: base,
+                volume: 1.0,
+            });
         }
         let p = run("supertrend", &c, &[("atr_length", 3.0), ("factor", 3.0)]);
         let last_close = c.last().expect("last").close;
         let last_st = p[0].data.last().copied().flatten().expect("last value");
-        assert!(last_st > last_close, "downtrend line {} should sit above close {}", last_st, last_close);
+        assert!(
+            last_st > last_close,
+            "downtrend line {} should sit above close {}",
+            last_st,
+            last_close
+        );
     }
 
     #[test]
@@ -1667,10 +2080,18 @@ mod tests {
         assert!(p[0].data.is_empty());
         let one = run("supertrend", &closes(&[10.0]), &[]);
         assert_eq!(one[0].data, vec![None]);
-        let three = run("supertrend", &closes(&[10.0, 11.0, 12.0]), &[("atr_length", 5.0)]);
+        let three = run(
+            "supertrend",
+            &closes(&[10.0, 11.0, 12.0]),
+            &[("atr_length", 5.0)],
+        );
         assert!(three[0].data.iter().all(|v| v.is_none()));
         // Zero ATR window/factor clamps safely without panicking or NaN.
-        let four = run("supertrend", &closes(&[10.0, 11.0, 12.0, 13.0]), &[("atr_length", 0.0), ("factor", 0.0)]);
+        let four = run(
+            "supertrend",
+            &closes(&[10.0, 11.0, 12.0, 13.0]),
+            &[("atr_length", 0.0), ("factor", 0.0)],
+        );
         assert!(four[0].data[0].is_some());
     }
 
@@ -1679,7 +2100,14 @@ mod tests {
         let mut c: Vec<Candle> = (0..20)
             .map(|i| {
                 let base = 10.0 + i as f64;
-                Candle { ts: i as i64 * 60_000, open: base, high: base + 0.5, low: base - 0.5, close: base, volume: 1.0 }
+                Candle {
+                    ts: i as i64 * 60_000,
+                    open: base,
+                    high: base + 0.5,
+                    low: base - 0.5,
+                    close: base,
+                    volume: 1.0,
+                }
             })
             .collect();
         let p = run("psar", &c, &[]);
@@ -1687,7 +2115,13 @@ mod tests {
         assert_eq!(p[0].data.len(), 20);
         for i in 1..20 {
             let sar = p[0].data[i].expect("sar");
-            assert!(sar <= c[i].low, "SAR {} should be at/below low {} at {}", sar, c[i].low, i);
+            assert!(
+                sar <= c[i].low,
+                "SAR {} should be at/below low {} at {}",
+                sar,
+                c[i].low,
+                i
+            );
             assert!(sar < c[i].close);
         }
         assert!(p[0].data[19].expect("last") > p[0].data[1].expect("first"));
@@ -1695,17 +2129,36 @@ mod tests {
         for k in 0..6 {
             let ts = ((20 + k) as i64) * 60_000;
             let base = 29.0 - 4.0 * (k as f64 + 1.0);
-            c.push(Candle { ts, open: base, high: base + 0.5, low: base - 0.5, close: base, volume: 1.0 });
+            c.push(Candle {
+                ts,
+                open: base,
+                high: base + 0.5,
+                low: base - 0.5,
+                close: base,
+                volume: 1.0,
+            });
         }
         let p2 = run("psar", &c, &[]);
         let last_sar = p2[0].data.last().copied().flatten().expect("sar");
         let last_close = c.last().expect("c").close;
-        assert!(last_sar > last_close, "after reversal SAR {} should be above close {}", last_sar, last_close);
+        assert!(
+            last_sar > last_close,
+            "after reversal SAR {} should be above close {}",
+            last_sar,
+            last_close
+        );
     }
 
     #[test]
     fn psar_single_and_degenerate_params() {
-        let one = vec![Candle { ts: 0, open: 10.0, high: 11.0, low: 9.0, close: 10.5, volume: 1.0 }];
+        let one = vec![Candle {
+            ts: 0,
+            open: 10.0,
+            high: 11.0,
+            low: 9.0,
+            close: 10.5,
+            volume: 1.0,
+        }];
         let p = run("psar", &one, &[]);
         assert_eq!(p[0].data, vec![Some(9.0)]);
         let empty = run("psar", &[], &[]);
@@ -1721,10 +2174,21 @@ mod tests {
         let c: Vec<Candle> = (0..60)
             .map(|i| {
                 let cl = 10.0 + i as f64;
-                Candle { ts: i as i64 * 60_000, open: cl, high: cl + 1.0, low: cl - 1.0, close: cl, volume: 1.0 }
+                Candle {
+                    ts: i as i64 * 60_000,
+                    open: cl,
+                    high: cl + 1.0,
+                    low: cl - 1.0,
+                    close: cl,
+                    volume: 1.0,
+                }
             })
             .collect();
-        let p = run("ichimoku", &c, &[("tenkan", 3.0), ("kijun", 5.0), ("senkou", 8.0)]);
+        let p = run(
+            "ichimoku",
+            &c,
+            &[("tenkan", 3.0), ("kijun", 5.0), ("senkou", 8.0)],
+        );
         assert_eq!(p.len(), 5);
         let conv = &p[0].data;
         let base = &p[1].data;
@@ -1750,14 +2214,39 @@ mod tests {
     #[test]
     fn keltner_known_values() {
         let c: Vec<Candle> = (0..25)
-            .map(|i| Candle { ts: i as i64 * 60_000, open: 100.0, high: 101.0, low: 99.0, close: 100.0, volume: 5.0 })
+            .map(|i| Candle {
+                ts: i as i64 * 60_000,
+                open: 100.0,
+                high: 101.0,
+                low: 99.0,
+                close: 100.0,
+                volume: 5.0,
+            })
             .collect();
         let p = run("keltner", &c, &[("length", 5.0), ("mult", 2.0)]);
         assert_eq!(p.len(), 3);
         for plot in &p {
             assert!(plot.data[3].is_none());
-            approx(plot.data[4], if std::ptr::eq(plot, &p[1]) { 104.0 } else if std::ptr::eq(plot, &p[2]) { 96.0 } else { 100.0 });
-            approx(plot.data[24], if std::ptr::eq(plot, &p[1]) { 104.0 } else if std::ptr::eq(plot, &p[2]) { 96.0 } else { 100.0 });
+            approx(
+                plot.data[4],
+                if std::ptr::eq(plot, &p[1]) {
+                    104.0
+                } else if std::ptr::eq(plot, &p[2]) {
+                    96.0
+                } else {
+                    100.0
+                },
+            );
+            approx(
+                plot.data[24],
+                if std::ptr::eq(plot, &p[1]) {
+                    104.0
+                } else if std::ptr::eq(plot, &p[2]) {
+                    96.0
+                } else {
+                    100.0
+                },
+            );
         }
         let p2 = run("keltner", &c, &[("length", 5.0), ("mult", 1.5)]);
         approx(p2[1].data[24], 103.0);
@@ -1873,7 +2362,12 @@ mod tests {
 
     #[test]
     fn stoch_known_values() {
-        let c = hlc(&[(11.0, 9.0, 10.0), (13.0, 11.0, 12.0), (12.0, 10.0, 11.0), (14.0, 12.0, 13.0)]);
+        let c = hlc(&[
+            (11.0, 9.0, 10.0),
+            (13.0, 11.0, 12.0),
+            (12.0, 10.0, 11.0),
+            (14.0, 12.0, 13.0),
+        ]);
         let p = run("stoch", &c, &[("k", 3.0), ("d", 1.0), ("smooth", 1.0)]);
         assert_eq!(p.len(), 2);
         for plot in &p {
@@ -1906,7 +2400,16 @@ mod tests {
     #[test]
     fn stochrsi_flat_rsi_gives_50() {
         let c = closes(&(1..=40).map(|i| i as f64).collect::<Vec<f64>>());
-        let p = run("stochrsi", &c, &[("rsi_length", 5.0), ("stoch_length", 5.0), ("k", 2.0), ("d", 2.0)]);
+        let p = run(
+            "stochrsi",
+            &c,
+            &[
+                ("rsi_length", 5.0),
+                ("stoch_length", 5.0),
+                ("k", 2.0),
+                ("d", 2.0),
+            ],
+        );
         assert!(p[0].data[9].is_none());
         approx(p[0].data[10], 50.0);
         assert!(p[1].data[10].is_none());
@@ -1931,7 +2434,12 @@ mod tests {
 
     #[test]
     fn cci_known_values_and_flat() {
-        let c = hlc(&[(1.0, 1.0, 1.0), (2.0, 2.0, 2.0), (3.0, 3.0, 3.0), (4.0, 4.0, 4.0)]);
+        let c = hlc(&[
+            (1.0, 1.0, 1.0),
+            (2.0, 2.0, 2.0),
+            (3.0, 3.0, 3.0),
+            (4.0, 4.0, 4.0),
+        ]);
         let p = run("cci", &c, &[("length", 3.0)]);
         assert!(p[0].data[1].is_none());
         approx(p[0].data[2], 100.0);
@@ -1947,7 +2455,14 @@ mod tests {
         let c: Vec<Candle> = (0..60)
             .map(|i| {
                 let cl = 10.0 + i as f64;
-                Candle { ts: i as i64 * 60_000, open: cl, high: cl + 0.5, low: cl - 0.5, close: cl, volume: 1.0 }
+                Candle {
+                    ts: i as i64 * 60_000,
+                    open: cl,
+                    high: cl + 0.5,
+                    low: cl - 0.5,
+                    close: cl,
+                    volume: 1.0,
+                }
             })
             .collect();
         let p = run("adx", &c, &[("di_length", 3.0), ("adx_smoothing", 3.0)]);
@@ -1969,7 +2484,14 @@ mod tests {
         let c: Vec<Candle> = (0..60)
             .map(|i| {
                 let cl = 100.0 - i as f64;
-                Candle { ts: i as i64 * 60_000, open: cl, high: cl + 0.5, low: cl - 0.5, close: cl, volume: 1.0 }
+                Candle {
+                    ts: i as i64 * 60_000,
+                    open: cl,
+                    high: cl + 0.5,
+                    low: cl - 0.5,
+                    close: cl,
+                    volume: 1.0,
+                }
             })
             .collect();
         let p = run("adx", &c, &[("di_length", 3.0), ("adx_smoothing", 3.0)]);
@@ -1987,7 +2509,12 @@ mod tests {
 
     #[test]
     fn atr_known_values() {
-        let c = hlc(&[(10.0, 8.0, 9.0), (12.0, 10.0, 11.0), (13.0, 11.0, 12.0), (13.0, 11.0, 12.0)]);
+        let c = hlc(&[
+            (10.0, 8.0, 9.0),
+            (12.0, 10.0, 11.0),
+            (13.0, 11.0, 12.0),
+            (13.0, 11.0, 12.0),
+        ]);
         let p = run("atr", &c, &[("length", 2.0)]);
         assert!(p[0].data[0].is_none());
         approx(p[0].data[1], 2.5);
@@ -2009,25 +2536,43 @@ mod tests {
             k.volume = [10.0, 20.0, 30.0, 40.0][i];
         }
         let p = run("obv", &c, &[]);
-        assert_eq!(p[0].data, vec![Some(0.0), Some(20.0), Some(20.0), Some(-20.0)]);
+        assert_eq!(
+            p[0].data,
+            vec![Some(0.0), Some(20.0), Some(20.0), Some(-20.0)]
+        );
         let empty = run("obv", &[], &[]);
         assert!(empty[0].data.is_empty());
     }
 
     #[test]
     fn mfi_known_values_and_extremes() {
-        let c = hlc(&[(10.0, 10.0, 10.0), (11.0, 11.0, 11.0), (10.0, 10.0, 10.0), (11.0, 11.0, 11.0)]);
+        let c = hlc(&[
+            (10.0, 10.0, 10.0),
+            (11.0, 11.0, 11.0),
+            (10.0, 10.0, 10.0),
+            (11.0, 11.0, 11.0),
+        ]);
         let p = run("mfi", &c, &[("length", 2.0)]);
         assert!(p[0].data[0].is_none());
         assert!(p[0].data[1].is_none());
         let expected = 100.0 - 100.0 / 2.1;
         approx(p[0].data[2], expected);
         approx(p[0].data[3], expected);
-        let up = hlc(&[(10.0, 10.0, 10.0), (11.0, 11.0, 11.0), (12.0, 12.0, 12.0), (13.0, 13.0, 13.0)]);
+        let up = hlc(&[
+            (10.0, 10.0, 10.0),
+            (11.0, 11.0, 11.0),
+            (12.0, 12.0, 12.0),
+            (13.0, 13.0, 13.0),
+        ]);
         let pu = run("mfi", &up, &[("length", 2.0)]);
         approx(pu[0].data[2], 100.0);
         approx(pu[0].data[3], 100.0);
-        let down = hlc(&[(13.0, 13.0, 13.0), (12.0, 12.0, 12.0), (11.0, 11.0, 11.0), (10.0, 10.0, 10.0)]);
+        let down = hlc(&[
+            (13.0, 13.0, 13.0),
+            (12.0, 12.0, 12.0),
+            (11.0, 11.0, 11.0),
+            (10.0, 10.0, 10.0),
+        ]);
         let pd = run("mfi", &down, &[("length", 2.0)]);
         approx(pd[0].data[2], 0.0);
         let flat = hlc(&[(5.0, 5.0, 5.0); 5]);
@@ -2070,7 +2615,12 @@ mod tests {
 
     #[test]
     fn williams_r_known_values() {
-        let c = hlc(&[(11.0, 9.0, 10.0), (13.0, 11.0, 12.0), (12.0, 10.0, 11.0), (14.0, 12.0, 13.0)]);
+        let c = hlc(&[
+            (11.0, 9.0, 10.0),
+            (13.0, 11.0, 12.0),
+            (12.0, 10.0, 11.0),
+            (14.0, 12.0, 13.0),
+        ]);
         let p = run("williams_r", &c, &[("length", 3.0)]);
         assert!(p[0].data[0].is_none());
         assert!(p[0].data[1].is_none());
@@ -2093,7 +2643,11 @@ mod tests {
         assert_eq!(adx[0].hline, Some(25.0));
         assert!(adx[1].hline.is_none() && adx[2].hline.is_none());
         // Multi-level indicators keep their levels in IndicatorDef.hlines only.
-        for (id, expected) in [("rsi", vec![70.0, 30.0]), ("stoch", vec![80.0, 20.0]), ("stochrsi", vec![80.0, 20.0])] {
+        for (id, expected) in [
+            ("rsi", vec![70.0, 30.0]),
+            ("stoch", vec![80.0, 20.0]),
+            ("stochrsi", vec![80.0, 20.0]),
+        ] {
             let p = run(id, &c, &[]);
             assert!(p.iter().all(|pl| pl.hline.is_none()), "{} plot hline", id);
             assert_eq!(indicator_def(id).expect("def").hlines, expected);
@@ -2115,16 +2669,35 @@ mod tests {
             closes(&[10.0]),
             closes(&[10.0, 11.0]),
             nan5,
-            vec![Candle { ts: 0, open: f64::NAN, high: f64::NAN, low: f64::NAN, close: f64::NAN, volume: f64::NAN }],
+            vec![Candle {
+                ts: 0,
+                open: f64::NAN,
+                high: f64::NAN,
+                low: f64::NAN,
+                close: f64::NAN,
+                volume: f64::NAN,
+            }],
         ];
         for d in indicator_defs() {
             for input in &inputs {
                 let plots = compute_indicator(&d.id, input, &BTreeMap::new()).expect("known id");
                 assert_eq!(plots.len(), d.outputs.len(), "{}", d.id);
                 for plot in &plots {
-                    assert_eq!(plot.data.len(), input.len(), "{} on len {}", d.id, input.len());
+                    assert_eq!(
+                        plot.data.len(),
+                        input.len(),
+                        "{} on len {}",
+                        d.id,
+                        input.len()
+                    );
                     for v in plot.data.iter().flatten() {
-                        assert!(v.is_finite(), "{} produced non-finite {} for input len {}", d.id, v, input.len());
+                        assert!(
+                            v.is_finite(),
+                            "{} produced non-finite {} for input len {}",
+                            d.id,
+                            v,
+                            input.len()
+                        );
                     }
                 }
             }
@@ -2134,10 +2707,32 @@ mod tests {
     #[test]
     fn short_series_respect_warmups() {
         let c = closes(&[1.0; 10]);
-        for (id, expected_len) in [("sma", 1), ("ema", 1), ("wma", 1), ("vwma", 1), ("supertrend", 1), ("ichimoku", 5), ("keltner", 3), ("donchian", 3), ("volume", 2), ("macd", 3), ("stoch", 2), ("stochrsi", 2), ("cci", 1), ("adx", 3), ("atr", 1), ("obv", 1), ("mfi", 1), ("momentum", 1), ("roc", 1), ("williams_r", 1), ("psar", 1)] {
-        let plots = compute_indicator(id, &c, &BTreeMap::new()).expect("known id");
-        assert_eq!(plots.len(), expected_len, "{}", id);
-        assert!(plots.iter().all(|p| p.data.len() == c.len()), "{}", id);
+        for (id, expected_len) in [
+            ("sma", 1),
+            ("ema", 1),
+            ("wma", 1),
+            ("vwma", 1),
+            ("supertrend", 1),
+            ("ichimoku", 5),
+            ("keltner", 3),
+            ("donchian", 3),
+            ("volume", 2),
+            ("macd", 3),
+            ("stoch", 2),
+            ("stochrsi", 2),
+            ("cci", 1),
+            ("adx", 3),
+            ("atr", 1),
+            ("obv", 1),
+            ("mfi", 1),
+            ("momentum", 1),
+            ("roc", 1),
+            ("williams_r", 1),
+            ("psar", 1),
+        ] {
+            let plots = compute_indicator(id, &c, &BTreeMap::new()).expect("known id");
+            assert_eq!(plots.len(), expected_len, "{}", id);
+            assert!(plots.iter().all(|p| p.data.len() == c.len()), "{}", id);
         }
     }
 }

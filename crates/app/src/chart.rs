@@ -3,10 +3,10 @@
 
 use crate::chart_geo::{symbol_decimals, Geom, SubPane};
 use crate::chart_input;
+use crate::dialogs::Dialog;
 use crate::panels;
 use crate::state::{App, ChartType};
 use crate::ChartZone;
-use crate::dialogs::Dialog;
 use egui::{pos2, vec2, PointerButton, Rect, Response, Sense, Ui};
 use rchart_core::{fmt_price, Candle};
 
@@ -108,7 +108,9 @@ pub fn build_geom(app: &mut App, area: Rect, data: &[Candle]) -> Geom {
     } else if app.sub_pane_heights.len() == m {
         app.sub_pane_heights.clone()
     } else {
-        let auto = (total_h * 0.21).clamp(60.0, 168.0).min(total_h * 0.46 / m as f32);
+        let auto = (total_h * 0.21)
+            .clamp(60.0, 168.0)
+            .min(total_h * 0.46 / m as f32);
         vec![auto; m]
     };
     let dividers_total = divider * (m as f32 - 1.0).max(0.0);
@@ -209,7 +211,11 @@ pub fn build_geom(app: &mut App, area: Rect, data: &[Candle]) -> Geom {
         };
         geom.pmin = pmin;
         geom.pmax = pmax;
-        geom.base_price = if i0 > 0 { data[i0 - 1].close } else { data[0].open };
+        geom.base_price = if i0 > 0 {
+            data[i0 - 1].close
+        } else {
+            data[0].open
+        };
         if geom.base_price <= 0.0 {
             geom.base_price = data[0].close.max(1e-9);
         }
@@ -221,15 +227,28 @@ fn handle_scroll(app: &mut App, ctx: &egui::Context, geom: &Geom, ptr: egui::Pos
     if geom.n == 0 {
         return;
     }
-    let (scroll, zoom_delta, mods) = ctx.input(|i| (i.smooth_scroll_delta, i.zoom_delta(), i.modifiers));
+    let (scroll, zoom_delta, mods) =
+        ctx.input(|i| (i.smooth_scroll_delta, i.zoom_delta(), i.modifiers));
     let over_plot = geom.plot.contains(ptr);
     let over_axis = geom.price_axis.contains(ptr);
     let over_time = geom.time_axis.contains(ptr);
 
     // pinch-zoom or ctrl+wheel
-    let pinch = if (zoom_delta - 1.0).abs() > 1e-4 && (over_plot || over_axis) { zoom_delta } else { 1.0 };
-    let wheel_y = if over_plot || over_axis || over_time { scroll.y } else { 0.0 };
-    let wheel_x = if over_plot || over_axis || over_time { scroll.x } else { 0.0 };
+    let pinch = if (zoom_delta - 1.0).abs() > 1e-4 && (over_plot || over_axis) {
+        zoom_delta
+    } else {
+        1.0
+    };
+    let wheel_y = if over_plot || over_axis || over_time {
+        scroll.y
+    } else {
+        0.0
+    };
+    let wheel_x = if over_plot || over_axis || over_time {
+        scroll.x
+    } else {
+        0.0
+    };
 
     if pinch != 1.0 {
         let anchor_x = if over_plot || over_axis {
@@ -237,7 +256,11 @@ fn handle_scroll(app: &mut App, ctx: &egui::Context, geom: &Geom, ptr: egui::Pos
         } else {
             geom.plot.right()
         };
-        let anchor_idx = if over_axis { geom.right_edge } else { geom.idx_at(anchor_x) };
+        let anchor_idx = if over_axis {
+            geom.right_edge
+        } else {
+            geom.idx_at(anchor_x)
+        };
         zoom_around(app, geom, anchor_idx, pinch, over_axis);
         return;
     }
@@ -329,7 +352,10 @@ pub fn show(ui: &mut Ui, app: &mut App) {
 
     let data: Vec<Candle> = app.effective_candles_slice().to_vec();
     let geom: Geom = build_geom(app, area, &data);
-    let geom = Geom { subs: geom.subs.clone(), ..geom };
+    let geom = Geom {
+        subs: geom.subs.clone(),
+        ..geom
+    };
 
     let hover = resp.hover_pos().filter(|p| area.contains(*p));
     if let Some(hp) = hover {
@@ -441,20 +467,32 @@ pub fn show(ui: &mut Ui, app: &mut App) {
             ui.close_menu();
         }
         ui.separator();
-        let grid_label = if app.show_grid { "Hide grid" } else { "Show grid" };
+        let grid_label = if app.show_grid {
+            "Hide grid"
+        } else {
+            "Show grid"
+        };
         if ui.button(grid_label).clicked() {
             app.show_grid = !app.show_grid;
             app.mark_dirty();
             ui.close_menu();
         }
-        let log_label = if app.log_scale { "Disable log scale" } else { "Enable log scale" };
+        let log_label = if app.log_scale {
+            "Disable log scale"
+        } else {
+            "Enable log scale"
+        };
         if ui.button(log_label).clicked() {
             app.log_scale = !app.log_scale;
             app.frozen_range = None;
             app.mark_dirty();
             ui.close_menu();
         }
-        let pct_label = if app.pct_scale { "Show price" } else { "Show percent change" };
+        let pct_label = if app.pct_scale {
+            "Show price"
+        } else {
+            "Show percent change"
+        };
         if ui.button(pct_label).clicked() {
             app.pct_scale = !app.pct_scale;
             app.mark_dirty();
@@ -477,7 +515,10 @@ pub fn show(ui: &mut Ui, app: &mut App) {
             ui.close_menu();
         }
         if ui
-            .add_enabled(!app.drawings.drawings.is_empty(), egui::Button::new("Clear all drawings"))
+            .add_enabled(
+                !app.drawings.drawings.is_empty(),
+                egui::Button::new("Clear all drawings"),
+            )
             .clicked()
         {
             app.clear_drawings();

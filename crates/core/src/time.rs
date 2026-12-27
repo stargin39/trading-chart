@@ -134,11 +134,20 @@ mod tests {
     fn timeframe_metadata() {
         assert_eq!(Timeframe::ALL.len(), 9);
         let secs: Vec<i64> = Timeframe::ALL.iter().map(|t| t.as_secs()).collect();
-        assert_eq!(secs, vec![60, 300, 900, 1800, 3600, 14400, 86400, 604800, 2592000]);
+        assert_eq!(
+            secs,
+            vec![60, 300, 900, 1800, 3600, 14400, 86400, 604800, 2592000]
+        );
         let labels: Vec<&str> = Timeframe::ALL.iter().map(|t| t.label()).collect();
-        assert_eq!(labels, vec!["1m", "5m", "15m", "30m", "1h", "4h", "D", "W", "M"]);
+        assert_eq!(
+            labels,
+            vec!["1m", "5m", "15m", "30m", "1h", "4h", "D", "W", "M"]
+        );
         let binance: Vec<&str> = Timeframe::ALL.iter().map(|t| t.binance()).collect();
-        assert_eq!(binance, vec!["1m", "5m", "15m", "30m", "1h", "4h", "1d", "1w", "1M"]);
+        assert_eq!(
+            binance,
+            vec!["1m", "5m", "15m", "30m", "1h", "4h", "1d", "1w", "1M"]
+        );
     }
 
     #[test]
@@ -167,7 +176,14 @@ mod tests {
     #[test]
     fn align_intraday() {
         let ts = 1_700_000_123_456i64;
-        for tf in [Timeframe::M1, Timeframe::M5, Timeframe::M15, Timeframe::M30, Timeframe::H1, Timeframe::H4] {
+        for tf in [
+            Timeframe::M1,
+            Timeframe::M5,
+            Timeframe::M15,
+            Timeframe::M30,
+            Timeframe::H1,
+            Timeframe::H4,
+        ] {
             let step = tf.as_secs() * 1000;
             let a = align_ts(ts, tf);
             assert_eq!(a % step, 0);
@@ -190,7 +206,10 @@ mod tests {
         assert_eq!(align_ts(monday, Timeframe::W1), monday);
         assert_eq!(align_ts(wednesday_noon, Timeframe::W1), monday);
         assert_eq!(align_ts(sunday, Timeframe::W1), monday);
-        assert_eq!(align_ts(monday + 7 * 86_400_000, Timeframe::W1), monday + 7 * 86_400_000);
+        assert_eq!(
+            align_ts(monday + 7 * 86_400_000, Timeframe::W1),
+            monday + 7 * 86_400_000
+        );
         // Epoch (Thursday) falls in the week starting Monday 1969-12-29.
         assert_eq!(align_ts(0, Timeframe::W1), -3 * 86_400_000);
     }

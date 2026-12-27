@@ -102,7 +102,12 @@ impl ToolGroup {
     pub fn of(tool: Tool) -> ToolGroup {
         match tool {
             Tool::Cursor => ToolGroup::Cursor,
-            Tool::TrendLine | Tool::Ray | Tool::ExtendedLine | Tool::HorizontalLine | Tool::HorizontalRay | Tool::VerticalLine => ToolGroup::TrendLine,
+            Tool::TrendLine
+            | Tool::Ray
+            | Tool::ExtendedLine
+            | Tool::HorizontalLine
+            | Tool::HorizontalRay
+            | Tool::VerticalLine => ToolGroup::TrendLine,
             Tool::ParallelChannel | Tool::Pitchfork | Tool::GannFan => ToolGroup::Channel,
             Tool::FibRetracement | Tool::FibExtension | Tool::FibChannel => ToolGroup::Fib,
             Tool::Rectangle | Tool::Ellipse | Tool::Triangle => ToolGroup::Pattern,

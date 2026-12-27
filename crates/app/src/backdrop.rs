@@ -18,7 +18,9 @@ pub struct Backdrop {
 
 impl Backdrop {
     pub fn new() -> Self {
-        Self { state: Arc::new(Mutex::new(BlurState::default())) }
+        Self {
+            state: Arc::new(Mutex::new(BlurState::default())),
+        }
     }
 
     /// Blur what has been painted so far behind `rect` and tint it with `tint`
@@ -33,7 +35,8 @@ impl Backdrop {
                 .interactable(false)
                 .show(ctx, |ui| {
                     let (r, _) = ui.allocate_exact_size(rect.size(), Sense::hover());
-                    ui.painter().rect_filled(r, egui::CornerRadius::same(0), fallback);
+                    ui.painter()
+                        .rect_filled(r, egui::CornerRadius::same(0), fallback);
                 });
             return;
         }
@@ -51,7 +54,10 @@ impl Backdrop {
                         guard.failed = true;
                     }
                 });
-                ui.painter().add(PaintCallback { rect: r, callback: Arc::new(cb) });
+                ui.painter().add(PaintCallback {
+                    rect: r,
+                    callback: Arc::new(cb),
+                });
             });
     }
 }
@@ -63,7 +69,12 @@ struct BlurState {
 }
 
 impl BlurState {
-    fn paint(&mut self, gl: &Arc<glow::Context>, info: egui::PaintCallbackInfo, tint: [f32; 4]) -> Result<(), String> {
+    fn paint(
+        &mut self,
+        gl: &Arc<glow::Context>,
+        info: egui::PaintCallbackInfo,
+        tint: [f32; 4],
+    ) -> Result<(), String> {
         let w = info.screen_size_px[0] as i32;
         let h = info.screen_size_px[1] as i32;
         if w <= 0 || h <= 0 {
@@ -168,7 +179,11 @@ unsafe fn link(gl: &glow::Context, vs_src: &str, fs_src: &str) -> Result<glow::P
     gl.bind_attrib_location(program, 0, "a_pos");
     gl.link_program(program);
     let ok = gl.get_program_link_status(program);
-    let log = if ok { String::new() } else { gl.get_program_info_log(program) };
+    let log = if ok {
+        String::new()
+    } else {
+        gl.get_program_info_log(program)
+    };
     gl.detach_shader(program, vs);
     gl.detach_shader(program, fs);
     gl.delete_shader(vs);
@@ -180,7 +195,11 @@ unsafe fn link(gl: &glow::Context, vs_src: &str, fs_src: &str) -> Result<glow::P
     Ok(program)
 }
 
-unsafe fn make_target(gl: &glow::Context, w: i32, h: i32) -> Result<(glow::Texture, glow::Framebuffer), String> {
+unsafe fn make_target(
+    gl: &glow::Context,
+    w: i32,
+    h: i32,
+) -> Result<(glow::Texture, glow::Framebuffer), String> {
     let tex = gl.create_texture()?;
     gl.bind_texture(glow::TEXTURE_2D, Some(tex));
     gl.tex_image_2d(
@@ -194,13 +213,35 @@ unsafe fn make_target(gl: &glow::Context, w: i32, h: i32) -> Result<(glow::Textu
         glow::UNSIGNED_BYTE,
         glow::PixelUnpackData::Slice(None),
     );
-    gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR as i32);
-    gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32);
-    gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE as i32);
-    gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32);
+    gl.tex_parameter_i32(
+        glow::TEXTURE_2D,
+        glow::TEXTURE_MIN_FILTER,
+        glow::LINEAR as i32,
+    );
+    gl.tex_parameter_i32(
+        glow::TEXTURE_2D,
+        glow::TEXTURE_MAG_FILTER,
+        glow::LINEAR as i32,
+    );
+    gl.tex_parameter_i32(
+        glow::TEXTURE_2D,
+        glow::TEXTURE_WRAP_S,
+        glow::CLAMP_TO_EDGE as i32,
+    );
+    gl.tex_parameter_i32(
+        glow::TEXTURE_2D,
+        glow::TEXTURE_WRAP_T,
+        glow::CLAMP_TO_EDGE as i32,
+    );
     let fbo = gl.create_framebuffer()?;
     gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
-    gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(tex), 0);
+    gl.framebuffer_texture_2d(
+        glow::FRAMEBUFFER,
+        glow::COLOR_ATTACHMENT0,
+        glow::TEXTURE_2D,
+        Some(tex),
+        0,
+    );
     let status = gl.check_framebuffer_status(glow::FRAMEBUFFER);
     if status != glow::FRAMEBUFFER_COMPLETE {
         return Err(format!("framebuffer incomplete (0x{status:x})"));
@@ -233,10 +274,26 @@ impl GlBlur {
             glow::UNSIGNED_BYTE,
             glow::PixelUnpackData::Slice(None),
         );
-        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR as i32);
-        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32);
-        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE as i32);
-        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32);
+        gl.tex_parameter_i32(
+            glow::TEXTURE_2D,
+            glow::TEXTURE_MIN_FILTER,
+            glow::LINEAR as i32,
+        );
+        gl.tex_parameter_i32(
+            glow::TEXTURE_2D,
+            glow::TEXTURE_MAG_FILTER,
+            glow::LINEAR as i32,
+        );
+        gl.tex_parameter_i32(
+            glow::TEXTURE_2D,
+            glow::TEXTURE_WRAP_S,
+            glow::CLAMP_TO_EDGE as i32,
+        );
+        gl.tex_parameter_i32(
+            glow::TEXTURE_2D,
+            glow::TEXTURE_WRAP_T,
+            glow::CLAMP_TO_EDGE as i32,
+        );
 
         let (tex_a, fbo_a) = make_target(gl, hw, hh)?;
         let (tex_b, fbo_b) = make_target(gl, hw, hh)?;
@@ -246,7 +303,8 @@ impl GlBlur {
         gl.bind_vertex_array(Some(vao));
         gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
         let quad: [f32; 8] = [-1.0, -1.0, 1.0, -1.0, -1.0, 1.0, 1.0, 1.0];
-        let bytes = std::slice::from_raw_parts(quad.as_ptr() as *const u8, std::mem::size_of_val(&quad));
+        let bytes =
+            std::slice::from_raw_parts(quad.as_ptr() as *const u8, std::mem::size_of_val(&quad));
         gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes, glow::STATIC_DRAW);
         gl.enable_vertex_attrib_array(0);
         gl.vertex_attrib_pointer_f32(0, 2, glow::FLOAT, false, 8, 0);
@@ -299,9 +357,22 @@ impl GlBlur {
         gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
     }
 
-    unsafe fn blur_pass(&self, gl: &glow::Context, src: glow::Texture, dst_fbo: glow::Framebuffer, dst_tex: glow::Texture, step: (f32, f32)) {
+    unsafe fn blur_pass(
+        &self,
+        gl: &glow::Context,
+        src: glow::Texture,
+        dst_fbo: glow::Framebuffer,
+        dst_tex: glow::Texture,
+        step: (f32, f32),
+    ) {
         gl.bind_framebuffer(glow::FRAMEBUFFER, Some(dst_fbo));
-        gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(dst_tex), 0);
+        gl.framebuffer_texture_2d(
+            glow::FRAMEBUFFER,
+            glow::COLOR_ATTACHMENT0,
+            glow::TEXTURE_2D,
+            Some(dst_tex),
+            0,
+        );
         gl.viewport(0, 0, self.hw, self.hh);
         gl.use_program(Some(self.program_blur));
         gl.active_texture(glow::TEXTURE0);

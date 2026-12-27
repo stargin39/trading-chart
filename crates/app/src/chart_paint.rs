@@ -2,22 +2,28 @@
 
 use crate::chart_drawings::{draw_drawing, screen_pts};
 use crate::chart_geo::*;
+use crate::chart_input::DRAW_DEFAULT_COLOR;
 use crate::chart_series::draw_plot;
 use crate::state::{App, ChartType};
 use crate::theme::{fill_from, font, parse_color, with_alpha, Theme};
 use crate::widgets::{paint_symbol_badge, truncate_to_width};
 use crate::ChartZone;
-use egui::{pos2, vec2, Align2, Color32, CornerRadius, Painter, Pos2, Rect, Shape, Stroke, StrokeKind};
+use egui::{
+    pos2, vec2, Align2, Color32, CornerRadius, Painter, Pos2, Rect, Shape, Stroke, StrokeKind,
+};
 use rchart_core::Candle;
 use rchart_core::{
     fmt_pct, fmt_price, fmt_qty, fmt_signed, fmt_utc_datetime, fmt_volume, nice_ticks, ChartPoint,
     Drawing, DrawingKind, Plot, PlotKind, Timeframe, Ts,
 };
-use std::f32::consts::PI;
 use rchart_data::symbol_info;
-use crate::chart_input::DRAW_DEFAULT_COLOR;
+use std::f32::consts::PI;
 
-fn indicator_legend(inst: &crate::state::IndicatorInstance, idx: usize, th: &Theme) -> (String, Color32) {
+fn indicator_legend(
+    inst: &crate::state::IndicatorInstance,
+    idx: usize,
+    th: &Theme,
+) -> (String, Color32) {
     let params = inst
         .def
         .params
@@ -33,7 +39,11 @@ fn indicator_legend(inst: &crate::state::IndicatorInstance, idx: usize, th: &The
             }
         }
     }
-    let value_txt = if vals.is_empty() { "—".to_string() } else { vals.join("  ") };
+    let value_txt = if vals.is_empty() {
+        "—".to_string()
+    } else {
+        vals.join("  ")
+    };
     let text = if params.is_empty() {
         format!("{}  {}", inst.def.short_name, value_txt)
     } else {
@@ -85,9 +95,17 @@ fn draw_main_legend(
         })
         .unwrap_or(n - 1);
     let c = data[idx];
-    let dir = if c.close >= c.open { th.p.up } else { th.p.down };
+    let dir = if c.close >= c.open {
+        th.p.up
+    } else {
+        th.p.down
+    };
     let change = c.close - c.open;
-    let pct = if c.open != 0.0 { change / c.open * 100.0 } else { 0.0 };
+    let pct = if c.open != 0.0 {
+        change / c.open * 100.0
+    } else {
+        0.0
+    };
 
     let x0 = plot.left() + 8.0;
     let y1 = plot.top() + 14.0;
@@ -95,13 +113,30 @@ fn draw_main_legend(
     // badge + description + timeframe + venue
     paint_symbol_badge(p, pos2(x0 + 9.0, y1), 9.0, &info);
     let mut x = x0 + 24.0;
-    let title = truncate_to_width(p, &info.description, font(12.5, true), (plot.width() * 0.45).max(90.0));
+    let title = truncate_to_width(
+        p,
+        &info.description,
+        font(12.5, true),
+        (plot.width() * 0.45).max(90.0),
+    );
     let g = p.layout_no_wrap(title.clone(), font(12.5, true), th.p.text);
-    p.text(pos2(x, y1), Align2::LEFT_CENTER, title, font(12.5, true), th.p.text);
+    p.text(
+        pos2(x, y1),
+        Align2::LEFT_CENTER,
+        title,
+        font(12.5, true),
+        th.p.text,
+    );
     x += g.size().x + 6.0;
     let suffix = format!("· {} · {}", app.timeframe.label(), info.exchange_tag());
     let gs = p.layout_no_wrap(suffix.clone(), font(11.5, false), th.p.text_muted);
-    p.text(pos2(x, y1), Align2::LEFT_CENTER, suffix, font(11.5, false), th.p.text_muted);
+    p.text(
+        pos2(x, y1),
+        Align2::LEFT_CENTER,
+        suffix,
+        font(11.5, false),
+        th.p.text_muted,
+    );
     x += gs.size().x + 12.0;
 
     // OHLC read-out
@@ -116,26 +151,56 @@ fn draw_main_legend(
     let chg_txt = format!("{} ({})", fmt_signed_abs(change, dec), fmt_signed_pct(pct));
     let mut needed = 0.0f32;
     for (l, v) in &pieces {
-        needed += p.layout_no_wrap((*l).to_string(), label_f.clone(), th.p.text).size().x
+        needed += p
+            .layout_no_wrap((*l).to_string(), label_f.clone(), th.p.text)
+            .size()
+            .x
             + 4.0
-            + p.layout_no_wrap(v.clone(), val_f.clone(), th.p.text).size().x
+            + p.layout_no_wrap(v.clone(), val_f.clone(), th.p.text)
+                .size()
+                .x
             + 9.0;
     }
-    needed += p.layout_no_wrap(chg_txt.clone(), val_f.clone(), th.p.text).size().x;
+    needed += p
+        .layout_no_wrap(chg_txt.clone(), val_f.clone(), th.p.text)
+        .size()
+        .x;
     let inline = x + needed <= plot.right() - 8.0;
-    let (ox_start, ohlc_y) = if inline { (x, y1) } else { (x0 + 24.0, y1 + 17.0) };
+    let (ox_start, ohlc_y) = if inline {
+        (x, y1)
+    } else {
+        (x0 + 24.0, y1 + 17.0)
+    };
     let mut ox = ox_start;
     for (l, v) in &pieces {
         let gl = p.layout_no_wrap((*l).to_string(), label_f.clone(), th.p.text_muted);
         let w = gl.size().x;
-        p.text(pos2(ox, ohlc_y), Align2::LEFT_CENTER, *l, label_f.clone(), th.p.text_muted);
+        p.text(
+            pos2(ox, ohlc_y),
+            Align2::LEFT_CENTER,
+            *l,
+            label_f.clone(),
+            th.p.text_muted,
+        );
         ox += w + 4.0;
         let gv = p.layout_no_wrap(v.clone(), val_f.clone(), dir);
         let w = gv.size().x;
-        p.text(pos2(ox, ohlc_y), Align2::LEFT_CENTER, v.clone(), val_f.clone(), dir);
+        p.text(
+            pos2(ox, ohlc_y),
+            Align2::LEFT_CENTER,
+            v.clone(),
+            val_f.clone(),
+            dir,
+        );
         ox += w + 9.0;
     }
-    p.text(pos2(ox, ohlc_y), Align2::LEFT_CENTER, chg_txt, val_f.clone(), dir);
+    p.text(
+        pos2(ox, ohlc_y),
+        Align2::LEFT_CENTER,
+        chg_txt,
+        val_f.clone(),
+        dir,
+    );
 
     // overlay indicator legends (one per row under the quote line)
     let mut ly = if inline { y1 + 18.0 } else { ohlc_y + 18.0 };
@@ -151,17 +216,42 @@ fn draw_main_legend(
         let xc = origin.x + gl.size().x + 11.0;
         let x_btn = Rect::from_center_size(pos2(xc, cy), vec2(16.0, 16.0));
         let hov_x = hover.is_some_and(|hp| x_btn.contains(hp));
-        let hov_text = hover.is_some_and(|hp| Rect::from_min_size(pos2(origin.x, cy - 8.0), vec2(gl.size().x, 16.0)).contains(hp));
+        let hov_text = hover.is_some_and(|hp| {
+            Rect::from_min_size(pos2(origin.x, cy - 8.0), vec2(gl.size().x, 16.0)).contains(hp)
+        });
         if hov_x || hov_text {
-            let hc = if hov_x { th.p.text } else { with_alpha(col, 0.9) };
+            let hc = if hov_x {
+                th.p.text
+            } else {
+                with_alpha(col, 0.9)
+            };
             if hov_text && !hov_x {
-                p.rect_filled(Rect::from_min_size(pos2(origin.x - 3.0, cy - 8.0), vec2(gl.size().x + 6.0, 16.0)), CornerRadius::same(3), with_alpha(th.p.hover, 0.7));
+                p.rect_filled(
+                    Rect::from_min_size(
+                        pos2(origin.x - 3.0, cy - 8.0),
+                        vec2(gl.size().x + 6.0, 16.0),
+                    ),
+                    CornerRadius::same(3),
+                    with_alpha(th.p.hover, 0.7),
+                );
             }
         }
         let xc_col = if hov_x { th.p.text } else { th.p.text_faint };
-        p.line_segment([pos2(xc - 3.0, cy - 3.0), pos2(xc + 3.0, cy + 3.0)], Stroke::new(1.2, xc_col));
-        p.line_segment([pos2(xc + 3.0, cy - 3.0), pos2(xc - 3.0, cy + 3.0)], Stroke::new(1.2, xc_col));
-        zones.push((Rect::from_min_size(pos2(origin.x - 4.0, cy - 9.0), vec2(gl.size().x + 8.0, 18.0)), ChartZone::IndSettings(ii)));
+        p.line_segment(
+            [pos2(xc - 3.0, cy - 3.0), pos2(xc + 3.0, cy + 3.0)],
+            Stroke::new(1.2, xc_col),
+        );
+        p.line_segment(
+            [pos2(xc + 3.0, cy - 3.0), pos2(xc - 3.0, cy + 3.0)],
+            Stroke::new(1.2, xc_col),
+        );
+        zones.push((
+            Rect::from_min_size(
+                pos2(origin.x - 4.0, cy - 9.0),
+                vec2(gl.size().x + 8.0, 18.0),
+            ),
+            ChartZone::IndSettings(ii),
+        ));
         zones.push((x_btn, ChartZone::IndRemove(ii)));
         ly += 17.0;
     }
@@ -188,8 +278,16 @@ fn draw_crosshair_tooltip(
 
     let mut rows: Vec<(String, String, Color32)> = Vec::new();
     rows.push((fmt_utc_datetime(c.ts), String::new(), th.p.text));
-    rows.push(("O".to_string(), fmt_price(c.open, geom.dec), th.p.text_muted));
-    rows.push(("H".to_string(), fmt_price(c.high, geom.dec), th.p.text_muted));
+    rows.push((
+        "O".to_string(),
+        fmt_price(c.open, geom.dec),
+        th.p.text_muted,
+    ));
+    rows.push((
+        "H".to_string(),
+        fmt_price(c.high, geom.dec),
+        th.p.text_muted,
+    ));
     rows.push(("L".to_string(), fmt_price(c.low, geom.dec), th.p.text_muted));
     rows.push(("C".to_string(), fmt_price(c.close, geom.dec), chg_col));
     rows.push(("Vol".to_string(), fmt_volume(c.volume), th.p.text_muted));
@@ -201,12 +299,21 @@ fn draw_crosshair_tooltip(
             if let Some(v) = pl.data.get(idx).copied().flatten() {
                 if v.is_finite() {
                     let name = if inst.def.outputs.len() > 1 {
-                        let out = inst.def.outputs.get(pi).map(|o| o.label.as_str()).unwrap_or("");
+                        let out = inst
+                            .def
+                            .outputs
+                            .get(pi)
+                            .map(|o| o.label.as_str())
+                            .unwrap_or("");
                         format!("{} {out}", inst.def.short_name)
                     } else {
                         inst.def.short_name.clone()
                     };
-                    rows.push((name, fmt_axis_num(v), th.indicator_color(inst.color_idx(pi, pl.color_slot))));
+                    rows.push((
+                        name,
+                        fmt_axis_num(v),
+                        th.indicator_color(inst.color_idx(pi, pl.color_slot)),
+                    ));
                 }
             }
         }
@@ -219,11 +326,19 @@ fn draw_crosshair_tooltip(
     let value_f = font(11.0, false);
     let label_w = rows
         .iter()
-        .map(|(l, _, _)| p.layout_no_wrap(l.clone(), label_f.clone(), th.p.text).size().x)
+        .map(|(l, _, _)| {
+            p.layout_no_wrap(l.clone(), label_f.clone(), th.p.text)
+                .size()
+                .x
+        })
         .fold(0.0_f32, f32::max);
     let value_w = rows
         .iter()
-        .map(|(_, v, _)| p.layout_no_wrap(v.clone(), value_f.clone(), th.p.text).size().x)
+        .map(|(_, v, _)| {
+            p.layout_no_wrap(v.clone(), value_f.clone(), th.p.text)
+                .size()
+                .x
+        })
         .fold(0.0_f32, f32::max);
     let pad_x = 9.0;
     let pad_y = 7.0;
@@ -244,19 +359,39 @@ fn draw_crosshair_tooltip(
     }
     let rect = Rect::from_min_max(pos2(x, y), pos2(x + w, y + h));
     p.rect_filled(rect, CornerRadius::same(5), th.p.elevated);
-    p.rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, th.p.border), StrokeKind::Inside);
+    p.rect_stroke(
+        rect,
+        CornerRadius::same(5),
+        Stroke::new(1.0, th.p.border),
+        StrokeKind::Inside,
+    );
 
     let mut yy = rect.top() + pad_y;
     for (i, (l, v, col)) in rows.iter().enumerate() {
         if i == 1 {
             p.line_segment(
-                [pos2(rect.left() + pad_x, yy - 4.0), pos2(rect.right() - pad_x, yy - 4.0)],
+                [
+                    pos2(rect.left() + pad_x, yy - 4.0),
+                    pos2(rect.right() - pad_x, yy - 4.0),
+                ],
                 Stroke::new(1.0, th.p.border),
             );
             yy += 4.0;
         }
-        p.text(pos2(rect.left() + pad_x, yy), Align2::LEFT_CENTER, l, label_f.clone(), th.p.text_muted);
-        p.text(pos2(rect.right() - pad_x, yy), Align2::RIGHT_CENTER, v, value_f.clone(), *col);
+        p.text(
+            pos2(rect.left() + pad_x, yy),
+            Align2::LEFT_CENTER,
+            l,
+            label_f.clone(),
+            th.p.text_muted,
+        );
+        p.text(
+            pos2(rect.right() - pad_x, yy),
+            Align2::RIGHT_CENTER,
+            v,
+            value_f.clone(),
+            *col,
+        );
         yy += row_h;
     }
     let _ = pct;
@@ -297,10 +432,17 @@ pub fn paint(
             continue;
         }
         if app.show_grid {
-            p.line_segment([pos2(x, plot.top()), pos2(x, plot.bottom())], Stroke::new(1.0, th.p.grid));
+            p.line_segment(
+                [pos2(x, plot.top()), pos2(x, plot.bottom())],
+                Stroke::new(1.0, th.p.grid),
+            );
         }
     }
-    let price_ticks = nice_ticks(geom.pmin, geom.pmax, ((plot.height() / 46.0) as usize).clamp(2, 12));
+    let price_ticks = nice_ticks(
+        geom.pmin,
+        geom.pmax,
+        ((plot.height() / 46.0) as usize).clamp(2, 12),
+    );
     for t in &price_ticks {
         if *t < geom.pmin || *t > geom.pmax {
             continue;
@@ -310,7 +452,10 @@ pub fn paint(
             continue;
         }
         if app.show_grid {
-            p.line_segment([pos2(plot.left(), y), pos2(plot.right(), y)], Stroke::new(1.0, th.p.grid));
+            p.line_segment(
+                [pos2(plot.left(), y), pos2(plot.right(), y)],
+                Stroke::new(1.0, th.p.grid),
+            );
         }
         p.text(
             pos2(price_axis.left() + 8.0, y),
@@ -331,7 +476,11 @@ pub fn paint(
                 let mut poly = pts.clone();
                 poly.push(pos2(geom.x(i1 as f64), plot.bottom()));
                 poly.push(pos2(geom.x(i0 as f64), plot.bottom()));
-                p.add(Shape::convex_polygon(poly, with_alpha(th.p.accent, 0.12), Stroke::NONE));
+                p.add(Shape::convex_polygon(
+                    poly,
+                    with_alpha(th.p.accent, 0.12),
+                    Stroke::NONE,
+                ));
             }
             if pts.len() >= 2 {
                 p.add(Shape::line(pts, Stroke::new(1.7, th.p.accent)));
@@ -349,8 +498,14 @@ pub fn paint(
                 let st = Stroke::new(st_w, col);
                 p.line_segment([pos2(x, geom.y(c.high)), pos2(x, geom.y(c.low))], st);
                 let tick = (body_w * 0.55).max(2.0);
-                p.line_segment([pos2(x - tick, geom.y(c.open)), pos2(x, geom.y(c.open))], st);
-                p.line_segment([pos2(x, geom.y(c.close)), pos2(x + tick, geom.y(c.close))], st);
+                p.line_segment(
+                    [pos2(x - tick, geom.y(c.open)), pos2(x, geom.y(c.open))],
+                    st,
+                );
+                p.line_segment(
+                    [pos2(x, geom.y(c.close)), pos2(x + tick, geom.y(c.close))],
+                    st,
+                );
             }
         }
         _ => {
@@ -359,15 +514,24 @@ pub fn paint(
                 let x = geom.x(i as f64);
                 let up = c.close >= c.open;
                 let col = if up { up_col } else { down_col };
-                p.line_segment([pos2(x, geom.y(c.high)), pos2(x, geom.y(c.low))], Stroke::new(wick_w, col));
+                p.line_segment(
+                    [pos2(x, geom.y(c.high)), pos2(x, geom.y(c.low))],
+                    Stroke::new(wick_w, col),
+                );
                 let yo = geom.y(c.open);
                 let yc = geom.y(c.close);
                 let (top, bot) = if yo <= yc { (yo, yc) } else { (yc, yo) };
                 let bot = bot.max(top + 1.0);
-                let body = Rect::from_min_max(pos2(x - body_w * 0.5, top), pos2(x + body_w * 0.5, bot));
+                let body =
+                    Rect::from_min_max(pos2(x - body_w * 0.5, top), pos2(x + body_w * 0.5, bot));
                 if app.chart_type == ChartType::Hollow && up && body_w >= 3.0 {
                     p.rect_filled(body, CornerRadius::same(0), chart_bg);
-                    p.rect_stroke(body, CornerRadius::same(0), Stroke::new(1.0, col), StrokeKind::Inside);
+                    p.rect_stroke(
+                        body,
+                        CornerRadius::same(0),
+                        Stroke::new(1.0, col),
+                        StrokeKind::Inside,
+                    );
                 } else {
                     p.rect_filled(body, CornerRadius::same(0), col);
                 }
@@ -406,11 +570,17 @@ pub fn paint(
         let rect = sp.rect;
         let inst = &app.indicators[sp.idx];
         p.line_segment(
-            [pos2(area.left(), rect.top()), pos2(area.right(), rect.top())],
+            [
+                pos2(area.left(), rect.top()),
+                pos2(area.right(), rect.top()),
+            ],
             Stroke::new(1.0, th.p.border),
         );
         p.line_segment(
-            [pos2(rect.right(), rect.top()), pos2(rect.right(), rect.bottom())],
+            [
+                pos2(rect.right(), rect.top()),
+                pos2(rect.right(), rect.bottom()),
+            ],
             Stroke::new(1.0, th.p.border),
         );
         let (lo, hi) = pane_range(inst, i0, i1);
@@ -426,7 +596,10 @@ pub fn paint(
                 continue;
             }
             if app.show_grid {
-                p.line_segment([pos2(plot.left(), y), pos2(plot.right(), y)], Stroke::new(1.0, th.p.grid));
+                p.line_segment(
+                    [pos2(plot.left(), y), pos2(plot.right(), y)],
+                    Stroke::new(1.0, th.p.grid),
+                );
             }
             p.text(
                 pos2(price_axis.left() + 8.0, y),
@@ -472,7 +645,10 @@ pub fn paint(
         // pane legend
         let hovered_idx = hover
             .filter(|hp| plot.contains(*hp) || rect.contains(*hp))
-            .map(|hp| (geom.idx_at(hp.x.clamp(plot.left(), plot.right())).round() as isize).clamp(0, n as isize - 1) as usize)
+            .map(|hp| {
+                (geom.idx_at(hp.x.clamp(plot.left(), plot.right())).round() as isize)
+                    .clamp(0, n as isize - 1) as usize
+            })
             .unwrap_or(i1);
         let is_vol = inst.def.id == "volume";
         let vol_value = inst
@@ -481,9 +657,16 @@ pub fn paint(
             .and_then(|pl| pl.data.get(hovered_idx).copied().flatten())
             .unwrap_or(0.0);
         let (text, col) = if is_vol {
-            let up = data.get(hovered_idx).map(|c| c.close >= c.open).unwrap_or(true);
+            let up = data
+                .get(hovered_idx)
+                .map(|c| c.close >= c.open)
+                .unwrap_or(true);
             (
-                format!("Vol · {}  {}", symbol_info(&app.symbol).base, fmt_volume(vol_value)),
+                format!(
+                    "Vol · {}  {}",
+                    symbol_info(&app.symbol).base,
+                    fmt_volume(vol_value)
+                ),
                 if up { th.p.up } else { th.p.down },
             )
         } else {
@@ -496,15 +679,49 @@ pub fn paint(
             // "Vol · BTC" in muted grey, the value in the candle's direction colour
             let prefix = format!("Vol · {}  ", symbol_info(&app.symbol).base);
             let gp = p.layout_no_wrap(prefix.clone(), font(11.5, false), th.p.text_muted);
-            p.text(origin, Align2::LEFT_CENTER, prefix, font(11.5, false), th.p.text_muted);
-            p.text(pos2(origin.x + gp.size().x, cy), Align2::LEFT_CENTER, fmt_volume(vol_value), font(11.5, false), col);
+            p.text(
+                origin,
+                Align2::LEFT_CENTER,
+                prefix,
+                font(11.5, false),
+                th.p.text_muted,
+            );
+            p.text(
+                pos2(origin.x + gp.size().x, cy),
+                Align2::LEFT_CENTER,
+                fmt_volume(vol_value),
+                font(11.5, false),
+                col,
+            );
         } else {
-            p.text(pos2(origin.x, cy), Align2::LEFT_CENTER, text.clone(), font(11.5, false), col);
+            p.text(
+                pos2(origin.x, cy),
+                Align2::LEFT_CENTER,
+                text.clone(),
+                font(11.5, false),
+                col,
+            );
         }
-        let x_btn = Rect::from_center_size(pos2(origin.x + g.size().x + 12.0, cy), vec2(16.0, 16.0));
-        p.line_segment([pos2(x_btn.center().x - 3.2, x_btn.center().y - 3.2), pos2(x_btn.center().x + 3.2, x_btn.center().y + 3.2)], Stroke::new(1.2, th.p.text_faint));
-        p.line_segment([pos2(x_btn.center().x + 3.2, x_btn.center().y - 3.2), pos2(x_btn.center().x - 3.2, x_btn.center().y + 3.2)], Stroke::new(1.2, th.p.text_faint));
-        zones.push((Rect::from_min_size(pos2(origin.x - 4.0, cy - 9.0), vec2(g.size().x + 8.0, 18.0)), ChartZone::IndSettings(sp.idx)));
+        let x_btn =
+            Rect::from_center_size(pos2(origin.x + g.size().x + 12.0, cy), vec2(16.0, 16.0));
+        p.line_segment(
+            [
+                pos2(x_btn.center().x - 3.2, x_btn.center().y - 3.2),
+                pos2(x_btn.center().x + 3.2, x_btn.center().y + 3.2),
+            ],
+            Stroke::new(1.2, th.p.text_faint),
+        );
+        p.line_segment(
+            [
+                pos2(x_btn.center().x + 3.2, x_btn.center().y - 3.2),
+                pos2(x_btn.center().x - 3.2, x_btn.center().y + 3.2),
+            ],
+            Stroke::new(1.2, th.p.text_faint),
+        );
+        zones.push((
+            Rect::from_min_size(pos2(origin.x - 4.0, cy - 9.0), vec2(g.size().x + 8.0, 18.0)),
+            ChartZone::IndSettings(sp.idx),
+        ));
         zones.push((x_btn, ChartZone::IndRemove(sp.idx)));
         sub_legend_rows.push((Rect::from_min_size(origin, g.size()), text, col, sp.idx));
     }
@@ -524,7 +741,13 @@ pub fn paint(
             (None, true) => format!("Loading {} {} …", app.symbol, tf.label()),
             (None, false) => format!("No data for {} {}", app.symbol, tf.label()),
         };
-        p.text(plot.center(), Align2::CENTER_CENTER, msg, font(13.5, false), th.p.text_muted);
+        p.text(
+            plot.center(),
+            Align2::CENTER_CENTER,
+            msg,
+            font(13.5, false),
+            th.p.text_muted,
+        );
     }
 
     // ---------------------------------------------------------------- drawings
@@ -539,7 +762,9 @@ pub fn paint(
         // draft preview under construction
         if let Some(dr) = &app.draft {
             let mut pts = dr.points.clone();
-            if let Some(hp) = hover.filter(|q| plot.contains(*q) && dr.kind != DrawingKind::TextNote) {
+            if let Some(hp) =
+                hover.filter(|q| plot.contains(*q) && dr.kind != DrawingKind::TextNote)
+            {
                 if dr.kind == DrawingKind::Brush {
                     if let Some(lastp) = dr.points.last() {
                         let cur = anchor_from_screen(geom, data, tf, false, hp);
@@ -578,10 +803,24 @@ pub fn paint(
             continue;
         }
         let col = th.p.warning;
-        dashed_line(p, pos2(plot.left(), y), pos2(plot.right(), y), Stroke::new(1.2, with_alpha(col, 0.85)), 6.0, 4.0);
-        let txt = format!("Alert  {}  {}", a.condition.label(), geom.axis_label(a.price));
+        dashed_line(
+            p,
+            pos2(plot.left(), y),
+            pos2(plot.right(), y),
+            Stroke::new(1.2, with_alpha(col, 0.85)),
+            6.0,
+            4.0,
+        );
+        let txt = format!(
+            "Alert  {}  {}",
+            a.condition.label(),
+            geom.axis_label(a.price)
+        );
         let g = p.layout_no_wrap(txt, font(10.5, true), Color32::from_rgb(20, 20, 20));
-        let r = Rect::from_min_size(pos2(plot.right() - g.size().x - 16.0, y - g.size().y - 4.0), g.size() + vec2(10.0, 4.0));
+        let r = Rect::from_min_size(
+            pos2(plot.right() - g.size().x - 16.0, y - g.size().y - 4.0),
+            g.size() + vec2(10.0, 4.0),
+        );
         p.rect_filled(r, CornerRadius::same(3), col);
         p.galley(r.min + vec2(5.0, 2.0), g, Color32::from_rgb(20, 20, 20));
     }
@@ -589,30 +828,79 @@ pub fn paint(
     // ---------------------------------------------------------------- paper positions & orders
     let line_tag = |y: f32, text: String, col: Color32, p: &Painter| {
         let g = p.layout_no_wrap(text, font(10.5, true), Color32::WHITE);
-        let r = Rect::from_min_size(pos2(plot.left() + 8.0, y - g.size().y - 4.0), g.size() + vec2(10.0, 4.0));
+        let r = Rect::from_min_size(
+            pos2(plot.left() + 8.0, y - g.size().y - 4.0),
+            g.size() + vec2(10.0, 4.0),
+        );
         p.rect_filled(r, CornerRadius::same(3), col);
         p.galley(r.min + vec2(5.0, 2.0), g, Color32::WHITE);
     };
-    for pos in app.paper.positions.iter().filter(|q| q.symbol == app.symbol) {
+    for pos in app
+        .paper
+        .positions
+        .iter()
+        .filter(|q| q.symbol == app.symbol)
+    {
         let side_long = pos.side == rchart_core::Side::Buy;
         let col = if side_long { th.p.buy } else { th.p.sell };
         let y = geom.y(pos.entry);
         if y > plot.top() && y < plot.bottom() {
-            dashed_line(p, pos2(plot.left(), y), pos2(plot.right(), y), Stroke::new(1.2, col), 5.0, 3.0);
-            line_tag(y, format!("{} {} @ {}", if side_long { "LONG" } else { "SHORT" }, fmt_qty(pos.qty), geom.axis_label(pos.entry)), col, p);
+            dashed_line(
+                p,
+                pos2(plot.left(), y),
+                pos2(plot.right(), y),
+                Stroke::new(1.2, col),
+                5.0,
+                3.0,
+            );
+            line_tag(
+                y,
+                format!(
+                    "{} {} @ {}",
+                    if side_long { "LONG" } else { "SHORT" },
+                    fmt_qty(pos.qty),
+                    geom.axis_label(pos.entry)
+                ),
+                col,
+                p,
+            );
         }
         if let Some(sl) = pos.stop_loss {
             let y = geom.y(sl);
             if y > plot.top() && y < plot.bottom() {
-                dashed_line(p, pos2(plot.left(), y), pos2(plot.right(), y), Stroke::new(1.0, with_alpha(th.p.down, 0.85)), 3.0, 4.0);
-                line_tag(y, format!("SL {}", geom.axis_label(sl)), with_alpha(th.p.down, 0.9), p);
+                dashed_line(
+                    p,
+                    pos2(plot.left(), y),
+                    pos2(plot.right(), y),
+                    Stroke::new(1.0, with_alpha(th.p.down, 0.85)),
+                    3.0,
+                    4.0,
+                );
+                line_tag(
+                    y,
+                    format!("SL {}", geom.axis_label(sl)),
+                    with_alpha(th.p.down, 0.9),
+                    p,
+                );
             }
         }
         if let Some(tp) = pos.take_profit {
             let y = geom.y(tp);
             if y > plot.top() && y < plot.bottom() {
-                dashed_line(p, pos2(plot.left(), y), pos2(plot.right(), y), Stroke::new(1.0, with_alpha(th.p.up, 0.85)), 3.0, 4.0);
-                line_tag(y, format!("TP {}", geom.axis_label(tp)), with_alpha(th.p.up, 0.9), p);
+                dashed_line(
+                    p,
+                    pos2(plot.left(), y),
+                    pos2(plot.right(), y),
+                    Stroke::new(1.0, with_alpha(th.p.up, 0.85)),
+                    3.0,
+                    4.0,
+                );
+                line_tag(
+                    y,
+                    format!("TP {}", geom.axis_label(tp)),
+                    with_alpha(th.p.up, 0.9),
+                    p,
+                );
             }
         }
     }
@@ -620,13 +908,34 @@ pub fn paint(
         let y = geom.y(o.price);
         if y > plot.top() && y < plot.bottom() {
             let col = th.p.text_muted;
-            dashed_line(p, pos2(plot.left(), y), pos2(plot.right(), y), Stroke::new(1.0, col), 2.0, 4.0);
+            dashed_line(
+                p,
+                pos2(plot.left(), y),
+                pos2(plot.right(), y),
+                Stroke::new(1.0, col),
+                2.0,
+                4.0,
+            );
             let kind = match o.order_type {
                 rchart_core::OrderType::Limit => "Limit",
                 rchart_core::OrderType::Stop => "Stop",
                 rchart_core::OrderType::Market => "Market",
             };
-            line_tag(y, format!("{} {} {}", kind, if o.side == rchart_core::Side::Buy { "Buy" } else { "Sell" }, geom.axis_label(o.price)), col, p);
+            line_tag(
+                y,
+                format!(
+                    "{} {} {}",
+                    kind,
+                    if o.side == rchart_core::Side::Buy {
+                        "Buy"
+                    } else {
+                        "Sell"
+                    },
+                    geom.axis_label(o.price)
+                ),
+                col,
+                p,
+            );
         }
     }
 
@@ -637,13 +946,35 @@ pub fn paint(
         if let (Some(lp), Some(lc)) = (last_close, last_candle) {
             let y = geom.y(lp);
             let dir_up = lp >= lc.open;
-            let col = if app.replay.active { th.p.accent } else if dir_up { th.p.up } else { th.p.down };
+            let col = if app.replay.active {
+                th.p.accent
+            } else if dir_up {
+                th.p.up
+            } else {
+                th.p.down
+            };
             if y >= plot.top() && y <= plot.bottom() {
-                dashed_line(p, pos2(plot.left(), y), pos2(plot.right(), y), Stroke::new(1.0, with_alpha(col, 0.75)), 4.0, 4.0);
+                dashed_line(
+                    p,
+                    pos2(plot.left(), y),
+                    pos2(plot.right(), y),
+                    Stroke::new(1.0, with_alpha(col, 0.75)),
+                    4.0,
+                    4.0,
+                );
                 let label = geom.axis_label(lp);
-                let r = Rect::from_min_max(pos2(price_axis.left() + 1.0, y - 10.0), pos2(price_axis.right() - 1.0, y + 10.0));
+                let r = Rect::from_min_max(
+                    pos2(price_axis.left() + 1.0, y - 10.0),
+                    pos2(price_axis.right() - 1.0, y + 10.0),
+                );
                 p.rect_filled(r, CornerRadius::same(3), col);
-                p.text(r.center(), Align2::CENTER_CENTER, label, font(11.0, true), Color32::from_rgb(255, 255, 255));
+                p.text(
+                    r.center(),
+                    Align2::CENTER_CENTER,
+                    label,
+                    font(11.0, true),
+                    Color32::from_rgb(255, 255, 255),
+                );
             }
             // countdown to candle close (only on intraday timeframes and when live)
             let step_ms = tf.as_secs() * 1000;
@@ -655,23 +986,61 @@ pub fn paint(
             };
             if remain > 0 {
                 let secs = remain / 1000;
-                let cd = format!("{:02}:{:02}:{:02}", secs / 3600, (secs % 3600) / 60, secs % 60);
+                let cd = format!(
+                    "{:02}:{:02}:{:02}",
+                    secs / 3600,
+                    (secs % 3600) / 60,
+                    secs % 60
+                );
                 let g = p.layout_no_wrap(cd.clone(), font(10.5, false), th.p.text_muted);
                 // TradingView places the bar countdown in a small box right under the last-price tag.
                 let w = g.size().x + 10.0;
                 let h = 16.0;
-                let top = if y + 11.0 + h <= price_axis.bottom() { y + 11.0 } else { y - 11.0 - h };
-                let cr = Rect::from_min_max(pos2(price_axis.left() + 1.0, top), pos2(price_axis.left() + 1.0 + w, top + h));
+                let top = if y + 11.0 + h <= price_axis.bottom() {
+                    y + 11.0
+                } else {
+                    y - 11.0 - h
+                };
+                let cr = Rect::from_min_max(
+                    pos2(price_axis.left() + 1.0, top),
+                    pos2(price_axis.left() + 1.0 + w, top + h),
+                );
                 p.rect_filled(cr, CornerRadius::same(2), with_alpha(col, 0.22));
-                p.text(cr.center(), Align2::CENTER_CENTER, cd, font(10.5, false), if th.p.is_dark() { th.p.text } else { with_alpha(col, 0.95) });
+                p.text(
+                    cr.center(),
+                    Align2::CENTER_CENTER,
+                    cd,
+                    font(10.5, false),
+                    if th.p.is_dark() {
+                        th.p.text
+                    } else {
+                        with_alpha(col, 0.95)
+                    },
+                );
             }
         }
     }
 
     // ---------------------------------------------------------------- axes frames
-    p.line_segment([pos2(price_axis.left(), area.top()), pos2(price_axis.left(), time_axis.bottom())], Stroke::new(1.0, th.p.border));
-    p.line_segment([pos2(area.left(), time_axis.top()), pos2(area.right(), time_axis.top())], Stroke::new(1.0, th.p.border));
-    p.rect_filled(Rect::from_min_max(pos2(price_axis.left(), time_axis.top()), time_axis.max), CornerRadius::same(0), th.p.panel);
+    p.line_segment(
+        [
+            pos2(price_axis.left(), area.top()),
+            pos2(price_axis.left(), time_axis.bottom()),
+        ],
+        Stroke::new(1.0, th.p.border),
+    );
+    p.line_segment(
+        [
+            pos2(area.left(), time_axis.top()),
+            pos2(area.right(), time_axis.top()),
+        ],
+        Stroke::new(1.0, th.p.border),
+    );
+    p.rect_filled(
+        Rect::from_min_max(pos2(price_axis.left(), time_axis.top()), time_axis.max),
+        CornerRadius::same(0),
+        th.p.panel,
+    );
 
     // time axis labels (skip any label that would collide with the previous one,
     // e.g. weekend gaps where two calendar ticks map onto the same candle)
@@ -687,15 +1056,31 @@ pub fn paint(
             continue;
         }
         last_label_right = x + half;
-        p.line_segment([pos2(x, time_axis.top()), pos2(x, time_axis.top() + 4.0)], Stroke::new(1.0, th.p.border));
-        p.text(pos2(x, time_axis.center().y + 1.5), Align2::CENTER_CENTER, label, font(11.0, false), th.p.axis_text);
+        p.line_segment(
+            [pos2(x, time_axis.top()), pos2(x, time_axis.top() + 4.0)],
+            Stroke::new(1.0, th.p.border),
+        );
+        p.text(
+            pos2(x, time_axis.center().y + 1.5),
+            Align2::CENTER_CENTER,
+            label,
+            font(11.0, false),
+            th.p.axis_text,
+        );
     }
 
     // ---------------------------------------------------------------- replay frontier
     if app.replay.active && n > 0 {
         let x = geom.x((n - 1) as f64) + geom.bar_width * 0.5;
         if x >= plot.left() && x <= plot.right() {
-            dashed_line(p, pos2(x, area.top()), pos2(x, area.bottom()), Stroke::new(1.2, with_alpha(th.p.accent, 0.8)), 5.0, 4.0);
+            dashed_line(
+                p,
+                pos2(x, area.top()),
+                pos2(x, area.bottom()),
+                Stroke::new(1.2, with_alpha(th.p.accent, 0.8)),
+                5.0,
+                4.0,
+            );
         }
     }
 
@@ -707,19 +1092,54 @@ pub fn paint(
         let ch = th.p.crosshair;
         let ch_stroke = Stroke::new(1.0, with_alpha(ch, 0.8));
         if plot.contains(hp) || price_axis.contains(hp) {
-            dashed_line(p, pos2(plot.left(), hp.y), pos2(plot.right(), hp.y), ch_stroke, 3.0, 3.0);
+            dashed_line(
+                p,
+                pos2(plot.left(), hp.y),
+                pos2(plot.right(), hp.y),
+                ch_stroke,
+                3.0,
+                3.0,
+            );
             let label = geom.axis_label(geom.price_at(hp.y));
-            let r = Rect::from_min_max(pos2(price_axis.left() + 1.0, hp.y - 10.0), pos2(price_axis.right() - 1.0, hp.y + 10.0));
+            let r = Rect::from_min_max(
+                pos2(price_axis.left() + 1.0, hp.y - 10.0),
+                pos2(price_axis.right() - 1.0, hp.y + 10.0),
+            );
             p.rect_filled(r, CornerRadius::same(3), th.p.elevated);
-            p.rect_stroke(r, CornerRadius::same(3), Stroke::new(1.0, th.p.border), StrokeKind::Inside);
-            p.text(r.center(), Align2::CENTER_CENTER, label, font(11.0, true), th.p.text);
+            p.rect_stroke(
+                r,
+                CornerRadius::same(3),
+                Stroke::new(1.0, th.p.border),
+                StrokeKind::Inside,
+            );
+            p.text(
+                r.center(),
+                Align2::CENTER_CENTER,
+                label,
+                font(11.0, true),
+                th.p.text,
+            );
         }
         if hp.x >= plot.left() && hp.x <= plot.right() {
             let x = hp.x.clamp(plot.left(), plot.right());
-            dashed_line(p, pos2(x, plot.top()), pos2(x, plot.bottom()), ch_stroke, 3.0, 3.0);
+            dashed_line(
+                p,
+                pos2(x, plot.top()),
+                pos2(x, plot.bottom()),
+                ch_stroke,
+                3.0,
+                3.0,
+            );
             for sp in &geom.subs {
                 if sp.rect.contains(hp) {
-                    dashed_line(p, pos2(x, sp.rect.top()), pos2(x, sp.rect.bottom()), ch_stroke, 3.0, 3.0);
+                    dashed_line(
+                        p,
+                        pos2(x, sp.rect.top()),
+                        pos2(x, sp.rect.bottom()),
+                        ch_stroke,
+                        3.0,
+                        3.0,
+                    );
                 }
             }
             if n > 0 {
@@ -731,8 +1151,20 @@ pub fn paint(
                 let cx = x.clamp(time_axis.left() + w * 0.5, time_axis.right() - w * 0.5);
                 let r = Rect::from_center_size(pos2(cx, time_axis.center().y), vec2(w, 20.0));
                 p.rect_filled(r, CornerRadius::same(3), th.p.elevated);
-                p.rect_stroke(r, CornerRadius::same(3), Stroke::new(1.0, th.p.border), StrokeKind::Inside);
-                p.galley(pos2(r.center().x - g.size().x * 0.5, r.center().y - g.size().y * 0.5), g, th.p.text);
+                p.rect_stroke(
+                    r,
+                    CornerRadius::same(3),
+                    Stroke::new(1.0, th.p.border),
+                    StrokeKind::Inside,
+                );
+                p.galley(
+                    pos2(
+                        r.center().x - g.size().x * 0.5,
+                        r.center().y - g.size().y * 0.5,
+                    ),
+                    g,
+                    th.p.text,
+                );
             }
         }
         for sp in &geom.subs {
@@ -741,12 +1173,33 @@ pub fn paint(
                 let inst = &app.indicators[sp.idx];
                 let (lo, hi) = pane_range(inst, i0, i1);
                 let v = lo + ((rect.bottom() - hp.y) / rect.height().max(1.0)) as f64 * (hi - lo);
-                dashed_line(p, pos2(plot.left(), hp.y), pos2(plot.right(), hp.y), ch_stroke, 3.0, 3.0);
+                dashed_line(
+                    p,
+                    pos2(plot.left(), hp.y),
+                    pos2(plot.right(), hp.y),
+                    ch_stroke,
+                    3.0,
+                    3.0,
+                );
                 let label = fmt_axis_num(v);
-                let r = Rect::from_min_max(pos2(price_axis.left() + 1.0, hp.y - 10.0), pos2(price_axis.right() - 1.0, hp.y + 10.0));
+                let r = Rect::from_min_max(
+                    pos2(price_axis.left() + 1.0, hp.y - 10.0),
+                    pos2(price_axis.right() - 1.0, hp.y + 10.0),
+                );
                 p.rect_filled(r, CornerRadius::same(3), th.p.elevated);
-                p.rect_stroke(r, CornerRadius::same(3), Stroke::new(1.0, th.p.border), StrokeKind::Inside);
-                p.text(r.center(), Align2::CENTER_CENTER, label, font(11.0, true), th.p.text);
+                p.rect_stroke(
+                    r,
+                    CornerRadius::same(3),
+                    Stroke::new(1.0, th.p.border),
+                    StrokeKind::Inside,
+                );
+                p.text(
+                    r.center(),
+                    Align2::CENTER_CENTER,
+                    label,
+                    font(11.0, true),
+                    th.p.text,
+                );
             }
         }
     }
@@ -757,9 +1210,24 @@ pub fn paint(
     }
     if let Some(e) = &app.load_error {
         if !data.is_empty() {
-            p.text(pos2(plot.right() - 10.0, plot.top() + 14.0), Align2::RIGHT_CENTER, e.as_str(), font(10.5, false), th.p.warning);
+            p.text(
+                pos2(plot.right() - 10.0, plot.top() + 14.0),
+                Align2::RIGHT_CENTER,
+                e.as_str(),
+                font(10.5, false),
+                th.p.warning,
+            );
         }
     }
 
-    let _ = (PI, fill_from, parse_color, fmt_volume, screen_pts, Ts::default, Timeframe::M1, DrawingKind::Brush);
+    let _ = (
+        PI,
+        fill_from,
+        parse_color,
+        fmt_volume,
+        screen_pts,
+        Ts::default,
+        Timeframe::M1,
+        DrawingKind::Brush,
+    );
 }

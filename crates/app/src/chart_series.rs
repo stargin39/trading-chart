@@ -32,7 +32,17 @@ pub fn draw_plot<FX: Fn(usize) -> f32, FY: Fn(f64) -> f32>(
             draw_line_segments(painter, plot, &x_of, &y_of, i0, end, color, 1.6, None);
         }
         PlotKind::Area => {
-            draw_line_segments(painter, plot, &x_of, &y_of, i0, end, color, 1.5, Some(bottom_y));
+            draw_line_segments(
+                painter,
+                plot,
+                &x_of,
+                &y_of,
+                i0,
+                end,
+                color,
+                1.5,
+                Some(bottom_y),
+            );
         }
         PlotKind::Dots => {
             let r = (bar_width * 0.20).clamp(1.4, 3.0);
@@ -89,7 +99,11 @@ fn draw_line_segments<FX: Fn(usize) -> f32, FY: Fn(f64) -> f32>(
                 let mut poly = pts.clone();
                 poly.push(pos2(last.x, base));
                 poly.push(pos2(first.x, base));
-                painter.add(Shape::convex_polygon(poly, with_alpha(color, 0.11), Stroke::NONE));
+                painter.add(Shape::convex_polygon(
+                    poly,
+                    with_alpha(color, 0.11),
+                    Stroke::NONE,
+                ));
             }
             painter.add(Shape::line(pts.clone(), stroke));
         } else if pts.len() == 1 {

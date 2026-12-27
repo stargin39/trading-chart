@@ -79,7 +79,10 @@ pub fn paint_icon(painter: &Painter, icon: Icon, rect: Rect, color: Color32, bg:
     let r = rect.width().min(rect.height());
     let c = rect.center();
     let p = |x: f32, y: f32| -> Pos2 {
-        pos2(rect.left() + x * rect.width(), rect.top() + y * rect.height())
+        pos2(
+            rect.left() + x * rect.width(),
+            rect.top() + y * rect.height(),
+        )
     };
     let sw = sw.max(1.0);
     let stroke = Stroke::new(sw, color);
@@ -100,7 +103,11 @@ pub fn paint_icon(painter: &Painter, icon: Icon, rect: Rect, color: Color32, bg:
         let dir = d.normalized();
         let perp = vec2(-dir.y, dir.x);
         let base = tip - dir * size;
-        painter.add(Shape::convex_polygon(vec![tip, base + perp * size * 0.52, base - perp * size * 0.52], color, Stroke::NONE));
+        painter.add(Shape::convex_polygon(
+            vec![tip, base + perp * size * 0.52, base - perp * size * 0.52],
+            color,
+            Stroke::NONE,
+        ));
     };
 
     match icon {
@@ -155,7 +162,11 @@ pub fn paint_icon(painter: &Painter, icon: Icon, rect: Rect, color: Color32, bg:
             let a1 = p(0.60, 0.12);
             let b0 = p(0.40, 0.88);
             let b1 = p(0.92, 0.36);
-            painter.add(Shape::convex_polygon(vec![a0, a1, b1, b0], alpha(color, 0.16), Stroke::NONE));
+            painter.add(Shape::convex_polygon(
+                vec![a0, a1, b1, b0],
+                alpha(color, 0.16),
+                Stroke::NONE,
+            ));
             line(a0, a1);
             line(b0, b1);
             thin_line(p(0.24, 0.76), p(0.76, 0.24));
@@ -178,14 +189,22 @@ pub fn paint_icon(painter: &Painter, icon: Icon, rect: Rect, color: Color32, bg:
         }
         Icon::Ellipse => {
             let pts = arc_points(c, r * 0.38, r * 0.28, 0.0, std::f32::consts::TAU, 40);
-            painter.add(Shape::convex_polygon(pts.clone(), alpha(color, 0.16), Stroke::NONE));
+            painter.add(Shape::convex_polygon(
+                pts.clone(),
+                alpha(color, 0.16),
+                Stroke::NONE,
+            ));
             painter.add(Shape::closed_line(pts, stroke));
         }
         Icon::Triangle => {
             let a = p(0.50, 0.14);
             let b = p(0.88, 0.82);
             let cc = p(0.12, 0.82);
-            painter.add(Shape::convex_polygon(vec![a, b, cc], alpha(color, 0.16), Stroke::NONE));
+            painter.add(Shape::convex_polygon(
+                vec![a, b, cc],
+                alpha(color, 0.16),
+                Stroke::NONE,
+            ));
             painter.add(Shape::closed_line(vec![a, b, cc], stroke));
         }
         Icon::Fib => {
@@ -227,7 +246,13 @@ pub fn paint_icon(painter: &Painter, icon: Icon, rect: Rect, color: Color32, bg:
             }
         }
         Icon::Text => {
-            painter.text(c, Align2::CENTER_CENTER, "T", crate::theme::font(r * 0.98, true), color);
+            painter.text(
+                c,
+                Align2::CENTER_CENTER,
+                "T",
+                crate::theme::font(r * 0.98, true),
+                color,
+            );
         }
         Icon::Arrow => {
             let a = p(0.14, 0.86);
@@ -270,8 +295,14 @@ pub fn paint_icon(painter: &Painter, icon: Icon, rect: Rect, color: Color32, bg:
             for i in 0..=14 {
                 let t = i as f32 / 14.0;
                 let u = 1.0 - t;
-                let x = u * u * u * p0.x + 3.0 * u * u * t * p1.x + 3.0 * u * t * t * p2.x + t * t * t * p3.x;
-                let y = u * u * u * p0.y + 3.0 * u * u * t * p1.y + 3.0 * u * t * t * p2.y + t * t * t * p3.y;
+                let x = u * u * u * p0.x
+                    + 3.0 * u * u * t * p1.x
+                    + 3.0 * u * t * t * p2.x
+                    + t * t * t * p3.x;
+                let y = u * u * u * p0.y
+                    + 3.0 * u * u * t * p1.y
+                    + 3.0 * u * t * t * p2.y
+                    + t * t * t * p3.y;
                 pts.push(pos2(x, y));
             }
             painter.add(Shape::line(pts, Stroke::new(sw * 1.35, color)));
@@ -280,11 +311,25 @@ pub fn paint_icon(painter: &Painter, icon: Icon, rect: Rect, color: Color32, bg:
         Icon::Magnet | Icon::MagnetOff => {
             // Horseshoe magnet opening downward.
             let cc = pos2(c.x, rect.top() + 0.46 * rect.height());
-            let arc = arc_points(cc, r * 0.27, r * 0.26, std::f32::consts::PI, std::f32::consts::TAU, 20);
+            let arc = arc_points(
+                cc,
+                r * 0.27,
+                r * 0.26,
+                std::f32::consts::PI,
+                std::f32::consts::TAU,
+                20,
+            );
             painter.add(Shape::line(arc, Stroke::new(sw * 1.25, color)));
             line(p(0.23, 0.46), p(0.23, 0.80));
             line(p(0.77, 0.46), p(0.77, 0.80));
-            let tip = Stroke::new(sw * 2.4, if icon == Icon::Magnet { color } else { alpha(color, 0.50) });
+            let tip = Stroke::new(
+                sw * 2.4,
+                if icon == Icon::Magnet {
+                    color
+                } else {
+                    alpha(color, 0.50)
+                },
+            );
             painter.line_segment([p(0.23, 0.70), p(0.23, 0.82)], tip);
             painter.line_segment([p(0.77, 0.70), p(0.77, 0.82)], tip);
             if icon == Icon::MagnetOff {
@@ -294,11 +339,33 @@ pub fn paint_icon(painter: &Painter, icon: Icon, rect: Rect, color: Color32, bg:
         Icon::Lock | Icon::Unlock => {
             let body = Rect::from_min_max(p(0.24, 0.46), p(0.76, 0.86));
             painter.rect_filled(body, CornerRadius::same(2), alpha(color, 0.14));
-            painter.rect_stroke(body, CornerRadius::same(2), stroke, egui::StrokeKind::Middle);
+            painter.rect_stroke(
+                body,
+                CornerRadius::same(2),
+                stroke,
+                egui::StrokeKind::Middle,
+            );
             let shackle = if icon == Icon::Lock {
-                arc_points(pos2(c.x, rect.top() + 0.48 * rect.height()), r * 0.17, r * 0.20, std::f32::consts::PI, std::f32::consts::TAU, 16)
+                arc_points(
+                    pos2(c.x, rect.top() + 0.48 * rect.height()),
+                    r * 0.17,
+                    r * 0.20,
+                    std::f32::consts::PI,
+                    std::f32::consts::TAU,
+                    16,
+                )
             } else {
-                let mut pts = arc_points(pos2(rect.left() + 0.34 * rect.width(), rect.top() + 0.48 * rect.height()), r * 0.17, r * 0.20, std::f32::consts::PI, std::f32::consts::TAU, 16);
+                let mut pts = arc_points(
+                    pos2(
+                        rect.left() + 0.34 * rect.width(),
+                        rect.top() + 0.48 * rect.height(),
+                    ),
+                    r * 0.17,
+                    r * 0.20,
+                    std::f32::consts::PI,
+                    std::f32::consts::TAU,
+                    16,
+                );
                 pts.insert(0, p(0.17, 0.48));
                 pts
             };
@@ -306,7 +373,14 @@ pub fn paint_icon(painter: &Painter, icon: Icon, rect: Rect, color: Color32, bg:
             painter.circle_filled(c + vec2(0.0, r * 0.08), r * 0.07, color);
         }
         Icon::Eye | Icon::EyeOff => {
-            let a = arc_points(c, r * 0.44, r * 0.30, std::f32::consts::PI + 0.42, std::f32::consts::TAU - 0.42, 18);
+            let a = arc_points(
+                c,
+                r * 0.44,
+                r * 0.30,
+                std::f32::consts::PI + 0.42,
+                std::f32::consts::TAU - 0.42,
+                18,
+            );
             let b = arc_points(c, r * 0.44, r * 0.30, 0.42, std::f32::consts::PI - 0.42, 18);
             painter.add(Shape::line(a, stroke));
             painter.add(Shape::line(b, stroke));
@@ -335,8 +409,26 @@ pub fn paint_icon(painter: &Painter, icon: Icon, rect: Rect, color: Color32, bg:
         Icon::Undo | Icon::Redo => {
             let mirror = icon == Icon::Redo;
             let mx = |x: f32| if mirror { 1.0 - x } else { x };
-            let pts = arc_points(pos2(rect.left() + 0.52 * rect.width(), rect.top() + 0.56 * rect.height()), r * 0.28, r * 0.26, -std::f32::consts::FRAC_PI_2 * 0.3, std::f32::consts::PI * 0.9, 16);
-            let pts: Vec<Pos2> = pts.into_iter().map(|q| pos2(rect.left() + mx((q.x - rect.left()) / rect.width()) * rect.width(), q.y)).collect();
+            let pts = arc_points(
+                pos2(
+                    rect.left() + 0.52 * rect.width(),
+                    rect.top() + 0.56 * rect.height(),
+                ),
+                r * 0.28,
+                r * 0.26,
+                -std::f32::consts::FRAC_PI_2 * 0.3,
+                std::f32::consts::PI * 0.9,
+                16,
+            );
+            let pts: Vec<Pos2> = pts
+                .into_iter()
+                .map(|q| {
+                    pos2(
+                        rect.left() + mx((q.x - rect.left()) / rect.width()) * rect.width(),
+                        q.y,
+                    )
+                })
+                .collect();
             painter.add(Shape::line(pts, stroke));
             let tip = p(mx(0.24), 0.26);
             line(tip, p(mx(0.24), 0.52));
@@ -344,9 +436,19 @@ pub fn paint_icon(painter: &Painter, icon: Icon, rect: Rect, color: Color32, bg:
         }
         Icon::Camera => {
             let body = Rect::from_min_max(p(0.10, 0.30), p(0.90, 0.80));
-            painter.rect_stroke(body, CornerRadius::same(2), stroke, egui::StrokeKind::Middle);
+            painter.rect_stroke(
+                body,
+                CornerRadius::same(2),
+                stroke,
+                egui::StrokeKind::Middle,
+            );
             let bump = Rect::from_min_max(p(0.34, 0.18), p(0.62, 0.32));
-            painter.rect_stroke(bump, CornerRadius::same(1), stroke, egui::StrokeKind::Middle);
+            painter.rect_stroke(
+                bump,
+                CornerRadius::same(1),
+                stroke,
+                egui::StrokeKind::Middle,
+            );
             circle(c + vec2(0.0, r * 0.05), r * 0.14, stroke);
         }
         Icon::Settings => {
@@ -354,7 +456,10 @@ pub fn paint_icon(painter: &Painter, icon: Icon, rect: Rect, color: Color32, bg:
             for i in 0..8 {
                 let a = i as f32 * std::f32::consts::TAU / 8.0;
                 let d = vec2(a.cos(), a.sin());
-                painter.line_segment([c + d * r * 0.26, c + d * r * 0.40], Stroke::new(sw * 1.5, color));
+                painter.line_segment(
+                    [c + d * r * 0.26, c + d * r * 0.40],
+                    Stroke::new(sw * 1.5, color),
+                );
             }
         }
         Icon::Moon => {
@@ -366,7 +471,7 @@ pub fn paint_icon(painter: &Painter, icon: Icon, rect: Rect, color: Color32, bg:
             for i in 0..8 {
                 let a = i as f32 * std::f32::consts::TAU / 8.0;
                 let d = vec2(a.cos(), a.sin());
-                painter.line_segment([c + d * r * 0.27, c + d * r * 0.42, ], stroke);
+                painter.line_segment([c + d * r * 0.27, c + d * r * 0.42], stroke);
             }
         }
         Icon::Search => {
@@ -398,7 +503,12 @@ pub fn paint_icon(painter: &Painter, icon: Icon, rect: Rect, color: Color32, bg:
         }
         Icon::PanelRight => {
             let body = Rect::from_min_max(p(0.12, 0.18), p(0.88, 0.82));
-            painter.rect_stroke(body, CornerRadius::same(1), stroke, egui::StrokeKind::Middle);
+            painter.rect_stroke(
+                body,
+                CornerRadius::same(1),
+                stroke,
+                egui::StrokeKind::Middle,
+            );
             line(p(0.64, 0.18), p(0.64, 0.82));
             let fill = Rect::from_min_max(p(0.64, 0.18), p(0.88, 0.82));
             painter.rect_filled(fill, CornerRadius::same(1), alpha(color, 0.28));
@@ -411,15 +521,35 @@ pub fn paint_icon(painter: &Painter, icon: Icon, rect: Rect, color: Color32, bg:
             }
         }
         Icon::Play => {
-            painter.add(Shape::convex_polygon(vec![p(0.3, 0.2), p(0.3, 0.8), p(0.8, 0.5)], color, Stroke::NONE));
+            painter.add(Shape::convex_polygon(
+                vec![p(0.3, 0.2), p(0.3, 0.8), p(0.8, 0.5)],
+                color,
+                Stroke::NONE,
+            ));
         }
         Icon::Pause => {
-            painter.rect_filled(Rect::from_min_max(p(0.28, 0.22), p(0.42, 0.78)), CornerRadius::same(1), color);
-            painter.rect_filled(Rect::from_min_max(p(0.58, 0.22), p(0.72, 0.78)), CornerRadius::same(1), color);
+            painter.rect_filled(
+                Rect::from_min_max(p(0.28, 0.22), p(0.42, 0.78)),
+                CornerRadius::same(1),
+                color,
+            );
+            painter.rect_filled(
+                Rect::from_min_max(p(0.58, 0.22), p(0.72, 0.78)),
+                CornerRadius::same(1),
+                color,
+            );
         }
         Icon::StepForward => {
-            painter.add(Shape::convex_polygon(vec![p(0.22, 0.22), p(0.22, 0.78), p(0.66, 0.5)], color, Stroke::NONE));
-            painter.rect_filled(Rect::from_min_max(p(0.70, 0.22), p(0.80, 0.78)), CornerRadius::same(1), color);
+            painter.add(Shape::convex_polygon(
+                vec![p(0.22, 0.22), p(0.22, 0.78), p(0.66, 0.5)],
+                color,
+                Stroke::NONE,
+            ));
+            painter.rect_filled(
+                Rect::from_min_max(p(0.70, 0.22), p(0.80, 0.78)),
+                CornerRadius::same(1),
+                color,
+            );
         }
         Icon::Replay => {
             let pts = arc_points(c, r * 0.30, r * 0.30, -0.4, std::f32::consts::TAU - 0.9, 26);
@@ -445,11 +575,22 @@ pub fn paint_icon(painter: &Painter, icon: Icon, rect: Rect, color: Color32, bg:
         }
         Icon::Help => {
             circle(c, r * 0.36, stroke);
-            painter.text(c, Align2::CENTER_CENTER, "?", crate::theme::font(r * 0.58, true), color);
+            painter.text(
+                c,
+                Align2::CENTER_CENTER,
+                "?",
+                crate::theme::font(r * 0.58, true),
+                color,
+            );
         }
         Icon::Paper => {
             let body = Rect::from_min_max(p(0.10, 0.26), p(0.90, 0.74));
-            painter.rect_stroke(body, CornerRadius::same(2), stroke, egui::StrokeKind::Middle);
+            painter.rect_stroke(
+                body,
+                CornerRadius::same(2),
+                stroke,
+                egui::StrokeKind::Middle,
+            );
             circle(c, r * 0.14, stroke);
             line(p(0.22, 0.40), p(0.34, 0.40));
             line(p(0.22, 0.60), p(0.34, 0.60));
@@ -464,12 +605,27 @@ pub fn paint_icon(painter: &Painter, icon: Icon, rect: Rect, color: Color32, bg:
         }
         Icon::Save => {
             let body = Rect::from_min_max(p(0.16, 0.16), p(0.84, 0.84));
-            painter.rect_stroke(body, CornerRadius::same(2), stroke, egui::StrokeKind::Middle);
+            painter.rect_stroke(
+                body,
+                CornerRadius::same(2),
+                stroke,
+                egui::StrokeKind::Middle,
+            );
             let slot = Rect::from_min_max(p(0.32, 0.16), p(0.68, 0.40));
             painter.rect_filled(slot, CornerRadius::same(1), alpha(color, 0.22));
-            painter.rect_stroke(slot, CornerRadius::same(1), stroke, egui::StrokeKind::Middle);
+            painter.rect_stroke(
+                slot,
+                CornerRadius::same(1),
+                stroke,
+                egui::StrokeKind::Middle,
+            );
             let door = Rect::from_min_max(p(0.30, 0.54), p(0.70, 0.84));
-            painter.rect_stroke(door, CornerRadius::same(1), stroke, egui::StrokeKind::Middle);
+            painter.rect_stroke(
+                door,
+                CornerRadius::same(1),
+                stroke,
+                egui::StrokeKind::Middle,
+            );
         }
     }
 }
@@ -479,7 +635,10 @@ pub fn paint_logo(painter: &Painter, rect: Rect, accent: Color32, up: Color32, d
     painter.rect_filled(rect, CornerRadius::same(7), accent);
     let r = rect.width().min(rect.height());
     let p = |x: f32, y: f32| -> Pos2 {
-        pos2(rect.left() + x * rect.width(), rect.top() + y * rect.height())
+        pos2(
+            rect.left() + x * rect.width(),
+            rect.top() + y * rect.height(),
+        )
     };
     let white = Color32::from_rgb(255, 255, 255);
     let wick = Stroke::new((r * 0.055).max(1.0), white);
