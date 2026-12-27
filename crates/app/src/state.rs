@@ -450,6 +450,10 @@ pub struct Workspace {
 
 #[derive(Clone, Debug)]
 pub struct BacktestUiState {
+    pub strategy_mode: String,
+    pub rsi_period: String,
+    pub rsi_oversold: String,
+    pub rsi_overbought: String,
     pub fast_period: String,
     pub slow_period: String,
     pub qty: String,
@@ -468,6 +472,10 @@ pub struct BacktestUiState {
 impl Default for BacktestUiState {
     fn default() -> Self {
         Self {
+            strategy_mode: "SMA".into(),
+            rsi_period: "14".into(),
+            rsi_oversold: "30".into(),
+            rsi_overbought: "70".into(),
             fast_period: "9".into(),
             slow_period: "21".into(),
             qty: "1".into(),

@@ -352,6 +352,107 @@ pub fn sma_crossover_signals(
     Ok(signals)
 }
 
+/// Shared risk settings for indicator-driven strategies.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub struct StrategyRiskConfig {
+    pub qty: f64,
+    pub stop_loss_pct: Option<f64>,
+    pub take_profit_pct: Option<f64>,
+}
+
+fn risk_levels(side: Side, entry: f64, risk: StrategyRiskConfig) -> (Option<f64>, Option<f64>) {
+    match side {
+        Side::Buy => (
+            risk.stop_loss_pct.map(|p| entry * (1.0 - p)),
+            risk.take_profit_pct.map(|p| entry * (1.0 + p)),
+        ),
+        Side::Sell => (
+            risk.stop_loss_pct.map(|p| entry * (1.0 + p)),
+            risk.take_profit_pct.map(|p| entry * (1.0 - p)),
+        ),
+    }
+}
+
+fn valid_risk(risk: StrategyRiskConfig) -> bool {
+    risk.qty.is_finite() && risk.qty > 0.0
+        && risk.stop_loss_pct.is_none_or(|p| p.is_finite() && p > 0.0 && p < 1.0)
+        && risk.take_profit_pct.is_none_or(|p| p.is_finite() && p > 0.0)
+}
+
+/// EMA crossover strategy. A cross is confirmed at close and entered next bar.
+pub fn ema_crossover_signals(
+    candles: &[Candle], fast_period: usize, slow_period: usize, risk: StrategyRiskConfig,
+) -> Result<Vec<BacktestSignal>, BacktestError> {
+    if fast_period == 0 || slow_period <= fast_period || !valid_risk(risk) || !valid_candles(candles) {
+        return Err(BacktestError::InvalidSignal);
+    }
+    if candles.len() <= slow_period { return Ok(Vec::new()); }
+    let alpha_fast = 2.0 / (fast_period as f64 + 1.0);
+    let alpha_slow = 2.0 / (slow_period as f64 + 1.0);
+    let mut fast = candles[0].close;
+    let mut slow = candles[0].close;
+    let mut previous: Option<f64> = None;
+    let mut signals = Vec::new();
+    for i in 1..candles.len() {
+        fast += alpha_fast * (candles[i].close - fast);
+        slow += alpha_slow * (candles[i].close - slow);
+        let diff = fast - slow;
+        if let Some(prev) = previous {
+            let side = if prev <= 0.0 && diff > 0.0 { Some(Side::Buy) }
+                else if prev >= 0.0 && diff < 0.0 { Some(Side::Sell) } else { None };
+            if let Some(side) = side {
+                if i + 1 < candles.len() {
+                    let entry = candles[i + 1].open;
+                    let (stop_loss, take_profit) = risk_levels(side, entry, risk);
+                    signals.push(BacktestSignal { entry_index: i + 1, side, qty: risk.qty, stop_loss, take_profit });
+                }
+            }
+        }
+        previous = Some(diff);
+    }
+    Ok(signals)
+}
+
+/// RSI threshold-reversal strategy using a simple rolling gain/loss average.
+/// Buy when RSI crosses up out of oversold; sell when it crosses down from overbought.
+pub fn rsi_reversal_signals(
+    candles: &[Candle], period: usize, oversold: f64, overbought: f64, risk: StrategyRiskConfig,
+) -> Result<Vec<BacktestSignal>, BacktestError> {
+    if period < 2 || !oversold.is_finite() || !overbought.is_finite()
+        || oversold <= 0.0 || overbought >= 100.0 || oversold >= overbought
+        || !valid_risk(risk) || !valid_candles(candles) {
+        return Err(BacktestError::InvalidSignal);
+    }
+    if candles.len() <= period + 1 { return Ok(Vec::new()); }
+    let mut values = vec![None; candles.len()];
+    for i in period..candles.len() {
+        let mut gains = 0.0;
+        let mut losses = 0.0;
+        for j in (i - period + 1)..=i {
+            let change = candles[j].close - candles[j - 1].close;
+            if change > 0.0 { gains += change; } else { losses -= change; }
+        }
+        let avg_gain = gains / period as f64;
+        let avg_loss = losses / period as f64;
+        values[i] = Some(if avg_loss == 0.0 { 100.0 }
+            else if avg_gain == 0.0 { 0.0 }
+            else { 100.0 - 100.0 / (1.0 + avg_gain / avg_loss) });
+    }
+    let mut signals = Vec::new();
+    for i in period + 1..candles.len() - 1 {
+        let prev = values[i - 1].unwrap_or(50.0);
+        let current = values[i].unwrap_or(50.0);
+        let side = if prev <= oversold && current > oversold { Some(Side::Buy) }
+            else if prev >= overbought && current < overbought { Some(Side::Sell) } else { None };
+        if let Some(side) = side {
+            let entry = candles[i + 1].open;
+            let (stop_loss, take_profit) = risk_levels(side, entry, risk);
+            signals.push(BacktestSignal { entry_index: i + 1, side, qty: risk.qty, stop_loss, take_profit });
+        }
+    }
+    Ok(signals)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -387,6 +488,26 @@ mod tests {
             stop_loss_pct: None, take_profit_pct: None,
         });
         assert_eq!(result, Err(BacktestError::InvalidSignal));
+    }
+
+    #[test]
+    fn ema_crossover_emits_next_bar_entries() {
+        let candles = vec![
+            c(1, 10.0, 10.0, 10.0, 10.0), c(2, 9.0, 9.0, 9.0, 9.0),
+            c(3, 8.0, 8.0, 8.0, 8.0), c(4, 9.0, 9.0, 9.0, 9.0),
+            c(5, 12.0, 12.0, 12.0, 12.0), c(6, 13.0, 13.0, 13.0, 13.0),
+        ];
+        let risk = StrategyRiskConfig { qty: 1.0, stop_loss_pct: Some(0.01), take_profit_pct: Some(0.02) };
+        let signals = ema_crossover_signals(&candles, 2, 3, risk).unwrap();
+        assert!(!signals.is_empty());
+        assert!(signals.iter().all(|s| s.entry_index > 0 && s.stop_loss.is_some()));
+    }
+
+    #[test]
+    fn rsi_reversal_rejects_invalid_thresholds() {
+        let candles = vec![c(1, 10.0, 10.0, 10.0, 10.0), c(2, 11.0, 11.0, 11.0, 11.0)];
+        let risk = StrategyRiskConfig { qty: 1.0, stop_loss_pct: None, take_profit_pct: None };
+        assert_eq!(rsi_reversal_signals(&candles, 14, 70.0, 30.0, risk), Err(BacktestError::InvalidSignal));
     }
 
     #[test]
