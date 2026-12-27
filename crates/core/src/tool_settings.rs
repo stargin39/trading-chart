@@ -275,8 +275,8 @@ mod tests {
         assert_eq!(calculate_position_size(base, 2.0), Err(PositionSizeError::ZeroStopDistance));
 
         let too_large = PositionSizeInput {
-            stop: 99.0,
-            min_quantity: 0.02,
+            stop: 50.0,
+            min_quantity: 0.21,
             ..base
         };
         assert_eq!(calculate_position_size(too_large, 2.0), Err(PositionSizeError::BelowMinimumQuantity));
