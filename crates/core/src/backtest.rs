@@ -64,7 +64,7 @@ pub struct BacktestReport {
     pub winning_trades: usize,
     pub losing_trades: usize,
     pub win_rate_pct: f64,
-    pub profit_factor: f64,
+    /// None when there are no losing trades (undefined / effectively infinite).\n    pub profit_factor: Option<f64>,
     pub trades: Vec<BacktestTrade>,
 }
 
@@ -182,7 +182,7 @@ pub fn run_backtest(
             }
         }
 
-        let raw_exit = exit_price;
+        last_exit_index = Some(exit_index);\n        let raw_exit = exit_price;
         exit_price = match signal.side {
             Side::Buy => raw_exit * (1.0 - half_cost),
             Side::Sell => raw_exit * (1.0 + half_cost),
@@ -234,9 +234,9 @@ pub fn run_backtest(
         losing_trades: losses,
         win_rate_pct: if count == 0 { 0.0 } else { wins as f64 / count as f64 * 100.0 },
         profit_factor: if gross_losses == 0.0 {
-            if gross_wins > 0.0 { f64::INFINITY } else { 0.0 }
+            None
         } else {
-            gross_wins / gross_losses
+            Some(gross_wins / gross_losses)
         },
         trades,
     })
