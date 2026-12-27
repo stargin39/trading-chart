@@ -1764,16 +1764,18 @@ pub fn drawing_toolbar(
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 1.0;
-                        for hexc in palette {
-                            let sel = d_color.eq_ignore_ascii_case(hexc);
-                            if swatch(ui, parse_color(hexc), sel, &th, 20.0)
-                                .on_hover_text("Line colour")
-                                .clicked()
-                            {
-                                color_change = Some(hexc);
+                        if !matches!(d_kind, DrawingKind::LongPosition | DrawingKind::ShortPosition) {
+                            for hexc in palette {
+                                let sel = d_color.eq_ignore_ascii_case(hexc);
+                                if swatch(ui, parse_color(hexc), sel, &th, 20.0)
+                                    .on_hover_text("Line colour")
+                                    .clicked()
+                                {
+                                    color_change = Some(hexc);
+                                }
                             }
+                            vsep(ui, &th, 26.0);
                         }
-                        vsep(ui, &th, 26.0);
                         if icon_btn(
                             ui,
                             if d_locked { Icon::Lock } else { Icon::Unlock },
