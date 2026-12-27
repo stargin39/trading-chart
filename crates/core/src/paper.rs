@@ -603,7 +603,7 @@ impl PaperAccount {
             .iter()
             .rev()
             .take_while(|fill| fill.kind != "reset")
-            .filter(|fill| matches!(fill.kind.as_str(), "close" | "sl" | "tp"))
+            .filter(|fill| matches!(fill.kind.as_str(), "close" | "sl" | "tp" | "partial_close"))
             .map(|fill| fill.pnl)
             .sum()
     }
@@ -954,6 +954,57 @@ mod tests {
         a.on_price(BTC, 100.0, 100.0, 100.0, 1000);
         // now < quote ts -> age 0
         assert!(!a.quote_is_stale(BTC, 500, 5000));
+    }
+
+    #[test]
+    fn integration_multiple_partial_closes_accumulate_pnl() {
+        let mut a = acct();
+        let id = a
+            .place_market(BTC, Side::Buy, 3.0, 100.0, 1, None, None)
+            .expect("open");
+        assert!(a.close_position_partial(id, 1.0, 110.0, 2));
+        assert!(a.close_position_partial(id, 1.0, 120.0, 3));
+        assert!(a.close_position_partial(id, 1.0, 130.0, 4));
+        assert!(a.positions.is_empty());
+        let expected = 10.0 + 20.0 + 30.0;
+        assert!((a.realized_pnl() - expected).abs() < 1e-9);
+    }
+
+    #[test]
+    fn integration_deposit_does_not_affect_realized_pnl() {
+        let mut a = PaperAccount::new(1_000.0);
+        let id = a
+            .place_market(BTC, Side::Buy, 1.0, 100.0, 1, None, None)
+            .expect("open");
+        assert!(a.close_position(id, 110.0, 2));
+        assert_eq!(a.realized_pnl(), 10.0);
+        assert!(a.adjust_balance(2_000.0, 3));
+        assert_eq!(a.realized_pnl(), 10.0);
+        assert_eq!(a.balance, 2_000.0);
+    }
+
+    #[test]
+    fn integration_reset_clears_open_positions() {
+        let mut a = acct();
+        a.place_market(BTC, Side::Buy, 1.0, 100.0, 1, Some(95.0), Some(110.0))
+            .expect("open");
+        assert_eq!(a.positions.len(), 1);
+        assert!(a.reset(5_000.0, 2));
+        assert!(a.positions.is_empty());
+        assert!(a.orders.is_empty());
+        assert_eq!(a.balance, 5_000.0);
+    }
+
+    #[test]
+    fn integration_sl_and_tp_same_candle_uses_stop_first() {
+        let mut a = acct();
+        a.place_market(BTC, Side::Buy, 1.0, 100.0, 1, Some(95.0), Some(105.0))
+            .expect("open");
+        // candle range covers both SL and TP
+        a.on_price(BTC, 105.0, 95.0, 100.0, 2);
+        assert!(a.positions.is_empty());
+        // realized should reflect stop loss (-5), not take profit (+5)
+        assert!((a.realized_pnl() + 5.0).abs() < 1e-9);
     }
 
     #[test]
