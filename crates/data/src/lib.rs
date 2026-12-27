@@ -261,7 +261,7 @@ pub fn symbol_info(symbol: &str) -> SymbolInfo {
     // Infer Forex only when the suffix is a recognized ISO currency code.
     // Unknown tickers remain OTHER rather than being mislabeled as FX pairs.
     let quote = ["USD", "EUR", "GBP", "JPY", "CHF", "CAD", "AUD", "NZD", "SGD", "HKD", "NOK", "SEK", "MXN", "ZAR", "TRY", "PLN", "HUF", "CZK", "CNH"].iter()
-        .find(|q| up.len() == 6 && up.ends_with(**q)).copied();
+        .find(|q| up.is_ascii() && up.len() == 6 && up.ends_with(*q)).copied();
     let is_forex = quote.is_some();
     let base = if let Some(q) = quote { up[..up.len() - q.len()].to_string() } else { up.clone() };
     let quote = quote.unwrap_or("USD");
