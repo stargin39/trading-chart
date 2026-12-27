@@ -889,6 +889,7 @@ impl App {
     }
 
     pub fn persist(&mut self) {
+        self.capture_active_workspace();
         // Auto-save drawings: keep every symbol's book plus the active one.
         let active_snapshot = self.drawings.snapshot();
         let mut books = self.drawing_books.clone();
@@ -2037,6 +2038,7 @@ impl App {
     }
 
     pub fn create_workspace(&mut self, name: String, kind: WorkspaceKind) {
+        self.capture_active_workspace();
         let ws = Workspace {
             id: self.next_workspace_id,
             name,
@@ -2062,14 +2064,9 @@ impl App {
         self.mark_dirty();
     }
 
-    /// Activate a workspace, restoring its chart context and linked Paper account.
-    /// The outgoing workspace captures the current chart/account before switching.
-    pub fn switch_workspace(&mut self, idx: usize) {
-        if idx >= self.workspaces.len() {
-            return;
-        }
+    fn capture_active_workspace_except(&mut self, excluded: usize) {
         if let Some(active) = self.active_workspace {
-            if active < self.workspaces.len() && active != idx {
+            if active < self.workspaces.len() && active != excluded {
                 let current = &mut self.workspaces[active];
                 current.symbol = self.symbol.clone();
                 current.timeframe = self.timeframe;
@@ -2084,6 +2081,34 @@ impl App {
                 current.drawings = self.drawings.snapshot();
             }
         }
+    }
+
+    fn capture_active_workspace(&mut self) {
+        if let Some(active) = self.active_workspace {
+            self.capture_active_workspace_except(active.saturating_add(1));
+            if let Some(current) = self.workspaces.get_mut(active) {
+                current.symbol = self.symbol.clone();
+                current.timeframe = self.timeframe;
+                current.account_index = Some(self.active_paper);
+                current.chart_type = Some(self.chart_type);
+                current.indicators = self.indicators.iter().map(|i| PersistedIndicator {
+                    id: i.def.id.clone(),
+                    params: i.params.clone(),
+                    colors: i.colors.clone(),
+                    visible: i.visible,
+                }).collect();
+                current.drawings = self.drawings.snapshot();
+            }
+        }
+    }
+
+    /// Activate a workspace, restoring its chart context and linked Paper account.
+    /// The outgoing workspace captures the current chart/account before switching.
+    pub fn switch_workspace(&mut self, idx: usize) {
+        if idx >= self.workspaces.len() {
+            return;
+        }
+        self.capture_active_workspace_except(idx);
 
         let target = self.workspaces[idx].clone();
         self.active_workspace = Some(idx);
