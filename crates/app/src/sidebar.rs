@@ -1492,7 +1492,7 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
         .history
         .iter()
         .skip(session_start)
-        .filter(|f| matches!(f.kind.as_str(), "close" | "sl" | "tp"))
+        .filter(|f| matches!(f.kind.as_str(), "close" | "sl" | "tp" | "tp_partial"))
         .map(|f| f.pnl)
         .collect();
     let wins = closed.iter().filter(|p| **p > 0.0).count();
