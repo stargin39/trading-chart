@@ -989,7 +989,7 @@ pub fn left_toolbar(ctx: &Context, app: &mut App) {
 
 
 
-        .exact_width(48.0)
+        .exact_width(52.0)
 
 
 
@@ -1117,7 +1117,7 @@ pub fn left_toolbar(ctx: &Context, app: &mut App) {
 
 
 
-                            let (resp, corner) = tool_button(ui, &th, shown.icon(), active || is_open, !app.lock_drawings || g == ToolGroup::Cursor, has_more, 38.0);
+                            let (resp, corner) = tool_button(ui, &th, shown.icon(), active || is_open, !app.lock_drawings || g == ToolGroup::Cursor, has_more, 40.0);
 
 
 
