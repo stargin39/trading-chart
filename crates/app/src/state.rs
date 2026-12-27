@@ -45,6 +45,32 @@ pub fn now_ms() -> Ts {
         .unwrap_or(0)
 }
 
+/// Major forex sessions expressed in UTC: Tokyo 00–09, London 07–16,
+/// New York 12–21. This is a market-session indicator, not an exchange calendar.
+fn market_session_label(timestamp_ms: i64) -> String {
+    let day = timestamp_ms.div_euclid(86_400_000);
+    let weekday = (day + 4).rem_euclid(7); // Sunday = 0
+    if weekday == 0 || weekday == 6 {
+        return "Forex weekend".into();
+    }
+    let hour = timestamp_ms.rem_euclid(86_400_000) / 3_600_000;
+    let mut active = Vec::new();
+    if (0..9).contains(&hour) {
+        active.push("Tokyo");
+    }
+    if (7..16).contains(&hour) {
+        active.push("London");
+    }
+    if (12..21).contains(&hour) {
+        active.push("New York");
+    }
+    if active.is_empty() {
+        "Session transition".into()
+    } else {
+        active.join(" + ")
+    }
+}
+
 fn parse_utc_date_ms(input: &str) -> Option<i64> {
     let mut parts = input.trim().split('-');
     let year = parts.next()?.parse::<i32>().ok()?;
@@ -589,6 +615,8 @@ pub struct App {
     pub load_error: Option<String>,
     pub live_connected: bool,
     pub stream_status: String,
+    /// Currently active global FX sessions, evaluated against UTC market hours.
+    pub market_session: String,
     pub tickers: HashMap<String, Ticker>,
     pub last_seen: HashMap<String, f64>,
     pub watchlist: Vec<String>,
@@ -758,6 +786,7 @@ impl App {
             load_error: None,
             live_connected: false,
             stream_status: "connecting".to_string(),
+            market_session: market_session_label(now_ms()),
             tickers: HashMap::new(),
             last_seen: HashMap::new(),
             watchlist: def.watchlist.clone(),
@@ -882,6 +911,11 @@ impl App {
 
     pub fn now(&self) -> f64 {
         self.start.elapsed().as_secs_f64()
+    }
+
+    /// Refresh the active global forex-session label.
+    pub fn refresh_market_session(&mut self) {
+        self.market_session = market_session_label(now_ms());
     }
 
     fn initial_load(&mut self) {
