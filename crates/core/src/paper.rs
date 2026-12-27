@@ -588,6 +588,74 @@ impl PaperAccount {
         self.amend_position(id, Some(pos.entry), pos.take_profit, ts)
     }
 
+    /// Ratchet a position's stop loss behind the current market price.
+    /// The stop only moves in the protective direction and never loosens.
+    pub fn update_trailing_stop(
+        &mut self,
+        id: u64,
+        market_price: f64,
+        distance: f64,
+        ts: Ts,
+    ) -> bool {
+        if !market_price.is_finite()
+            || market_price <= 0.0
+            || !distance.is_finite()
+            || distance <= 0.0
+        {
+            return false;
+        }
+        let Some(idx) = self.positions.iter().position(|p| p.id == id) else {
+            return false;
+        };
+        let pos = self.positions[idx].clone();
+        let candidate = match pos.side {
+            Side::Buy => {
+                if market_price <= pos.entry {
+                    return false;
+                }
+                market_price - distance
+            }
+            Side::Sell => {
+                if market_price >= pos.entry {
+                    return false;
+                }
+                market_price + distance
+            }
+        };
+        if !candidate.is_finite() || candidate <= 0.0 {
+            return false;
+        }
+        let improves = match (pos.side, pos.stop_loss) {
+            (Side::Buy, Some(old)) => candidate > old,
+            (Side::Sell, Some(old)) => candidate < old,
+            (_, None) => true,
+        };
+        if !improves {
+            return false;
+        }
+        let valid_vs_target = match (pos.side, pos.take_profit) {
+            (Side::Buy, Some(tp)) => candidate < tp,
+            (Side::Sell, Some(tp)) => candidate > tp,
+            (_, None) => true,
+        };
+        if !valid_vs_target {
+            return false;
+        }
+        self.positions[idx].stop_loss = Some(candidate);
+        self.history.push(Fill {
+            id: self.next_id(),
+            symbol: pos.symbol,
+            side: pos.side,
+            qty: pos.qty,
+            price: candidate,
+            ts,
+            pnl: 0.0,
+            kind: "trailing_stop".to_string(),
+            note: Some(format!("Trailing stop updated to {}", crate::fmt::fmt_price_auto(candidate))),
+        });
+        true
+    }
+
     pub fn close_all(&mut self, symbol: &str, price: f64, ts: Ts) {
         let ids: Vec<u64> = self
             .positions
@@ -790,6 +858,18 @@ mod tests {
         assert!(a.move_stop_to_breakeven(id, 105.0, 3));
         assert_eq!(a.positions[0].stop_loss, Some(100.0));
         assert!(!a.move_stop_to_breakeven(id, 106.0, 4));
+    }
+
+    #[test]
+    fn trailing_stop_only_ratchets_in_the_protective_direction() {
+        let mut a = acct();
+        let id = a.place_market(BTC, Side::Buy, 1.0, 100.0, 1, None, Some(130.0)).unwrap();
+        assert!(a.update_trailing_stop(id, 110.0, 5.0, 2));
+        assert_eq!(a.positions[0].stop_loss, Some(105.0));
+        assert!(!a.update_trailing_stop(id, 108.0, 5.0, 3));
+        assert_eq!(a.positions[0].stop_loss, Some(105.0));
+        assert!(a.update_trailing_stop(id, 120.0, 5.0, 4));
+        assert_eq!(a.positions[0].stop_loss, Some(115.0));
     }
 
     #[test]
