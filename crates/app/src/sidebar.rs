@@ -1247,6 +1247,99 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
                         }
                     });
                 });
+                // Position protection controls.
+                ui.horizontal(|ui| {
+                    if btn_small(ui, "Break-even", false, true, th).clicked() {
+                        if app.paper.move_stop_to_breakeven(pos.id, price, crate::state::now_ms()) {
+                            app.mark_dirty();
+                            app.toast("Stop moved to break-even");
+                        } else {
+                            app.paper_msg = Some(("Break-even requires a profitable position and a less protective stop".into(), false));
+                        }
+                    }
+                    let mut distance = ui.ctx().data(|d| {
+                        d.get_temp::<String>(Id::new(("trailing_distance", pos.id))).unwrap_or_default()
+                    });
+                    text_field(ui, &mut distance, "Trail distance", 88.0, th);
+                    ui.ctx().data_mut(|d| d.insert_temp(Id::new(("trailing_distance", pos.id)), distance.clone()));
+                    if btn_small(ui, "Trail", false, true, th).clicked() {
+                        if let Some(distance) = crate::state::parse_num(&distance) {
+                            if app.paper.update_trailing_stop(pos.id, price, distance, crate::state::now_ms()) {
+                                app.mark_dirty();
+                                app.toast("Trailing stop updated");
+                            } else {
+                                app.paper_msg = Some(("Invalid trailing distance or stop would not improve".into(), false));
+                            }
+                        }
+                    }
+                });
+
+                // Multi-target partial exits.
+                ui.horizontal(|ui| {
+                    label(ui, &format!("TP ladder ({})", pos.take_profits.len()), 10.0, true, th.p.text_muted);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if btn_small(ui, "Edit targets", false, true, th).clicked() {
+                            ui.ctx().data_mut(|d| {
+                                d.insert_temp(Id::new(("tp_ladder_open", pos.id)), true);
+                                d.insert_temp(Id::new(("tp1_price", pos.id)), pos.take_profits.first().map(|t| fmt_price_auto(t.price)).unwrap_or_default());
+                                d.insert_temp(Id::new(("tp1_qty", pos.id)), pos.take_profits.first().map(|t| fmt_qty_input(t.qty)).unwrap_or_default());
+                                d.insert_temp(Id::new(("tp2_price", pos.id)), pos.take_profits.get(1).map(|t| fmt_price_auto(t.price)).unwrap_or_default());
+                                d.insert_temp(Id::new(("tp2_qty", pos.id)), pos.take_profits.get(1).map(|t| fmt_qty_input(t.qty)).unwrap_or_default());
+                            });
+                        }
+                    });
+                });
+                if ui.ctx().data(|d| d.get_temp::<bool>(Id::new(("tp_ladder_open", pos.id))).unwrap_or(false)) {
+                    let mut p1 = ui.ctx().data(|d| d.get_temp::<String>(Id::new(("tp1_price", pos.id))).unwrap_or_default());
+                    let mut q1 = ui.ctx().data(|d| d.get_temp::<String>(Id::new(("tp1_qty", pos.id))).unwrap_or_default());
+                    let mut p2 = ui.ctx().data(|d| d.get_temp::<String>(Id::new(("tp2_price", pos.id))).unwrap_or_default());
+                    let mut q2 = ui.ctx().data(|d| d.get_temp::<String>(Id::new(("tp2_qty", pos.id))).unwrap_or_default());
+                    ui.horizontal(|ui| {
+                        label(ui, "Target 1", 10.0, false, th.p.text_muted);
+                        text_field(ui, &mut p1, "Price", 75.0, th);
+                        text_field(ui, &mut q1, "Qty", 55.0, th);
+                    });
+                    ui.horizontal(|ui| {
+                        label(ui, "Target 2", 10.0, false, th.p.text_muted);
+                        text_field(ui, &mut p2, "Price", 75.0, th);
+                        text_field(ui, &mut q2, "Qty", 55.0, th);
+                    });
+                    ui.ctx().data_mut(|d| {
+                        d.insert_temp(Id::new(("tp1_price", pos.id)), p1.clone());
+                        d.insert_temp(Id::new(("tp1_qty", pos.id)), q1.clone());
+                        d.insert_temp(Id::new(("tp2_price", pos.id)), p2.clone());
+                        d.insert_temp(Id::new(("tp2_qty", pos.id)), q2.clone());
+                    });
+                    ui.horizontal(|ui| {
+                        if btn_small(ui, "Apply ladder", false, true, th).clicked() {
+                            let mut targets = Vec::new();
+                            let first = crate::state::parse_num(&p1).zip(crate::state::parse_num(&q1));
+                            let second = crate::state::parse_num(&p2).zip(crate::state::parse_num(&q2));
+                            if let Some(v) = first { targets.push(v); }
+                            if let Some(v) = second { targets.push(v); }
+                            if targets.len() == 2 || (targets.len() == 1 && p2.trim().is_empty() && q2.trim().is_empty()) {
+                                if app.paper.set_take_profit_ladder(pos.id, targets) {
+                                    app.mark_dirty();
+                                    app.toast("Take-profit ladder saved");
+                                    ui.ctx().data_mut(|d| d.insert_temp(Id::new(("tp_ladder_open", pos.id)), false));
+                                } else {
+                                    app.paper_msg = Some(("Invalid TP ladder: check direction, order and total quantity".into(), false));
+                                }
+                            } else if p1.trim().is_empty() && q1.trim().is_empty() && p2.trim().is_empty() && q2.trim().is_empty() {
+                                if app.paper.set_take_profit_ladder(pos.id, Vec::new()) {
+                                    app.mark_dirty();
+                                    app.toast("Take-profit ladder cleared");
+                                    ui.ctx().data_mut(|d| d.insert_temp(Id::new(("tp_ladder_open", pos.id)), false));
+                                }
+                            } else {
+                                app.paper_msg = Some(("Enter both price and quantity for each target".into(), false));
+                            }
+                        }
+                        if btn_small(ui, "Cancel", false, true, th).clicked() {
+                            ui.ctx().data_mut(|d| d.insert_temp(Id::new(("tp_ladder_open", pos.id)), false));
+                        }
+                    });
+                }
                 if app.paper_editing == Some(pos.id) {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
