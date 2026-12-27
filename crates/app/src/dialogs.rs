@@ -269,8 +269,9 @@ fn backtest_dialog(ctx: &egui::Context, app: &mut App, strategy_lab: bool) {
         app.dialog = Dialog::None;
     }
     if fetch_range_clicked {
-        // backtest_dialog has restored the normal state mapping before actions
-        // are processed; fetch_backtest_range routes by the active dialog.
+        // The Strategy Lab state is still swapped into backtest_ui here,
+        // so fetch_backtest_range reads the visible dialog state and tags the
+        // async response for routing after the swap is restored.
         app.fetch_backtest_range();
     }
     if run_clicked {
