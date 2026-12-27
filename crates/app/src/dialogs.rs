@@ -100,11 +100,16 @@ fn backtest_dialog(ctx: &egui::Context, app: &mut App) {
     let th = app.th.clone();
     let mut close = false;
     let mut run_clicked = false;
-    if app.candles.is_empty() {
+    let mut fetch_range_clicked = false;
+    let range_loaded = !app.backtest_ui.range_candles.is_empty()
+        && app.backtest_ui.range_symbol == app.symbol
+        && app.backtest_ui.range_timeframe == app.timeframe;
+    let candle_count = if range_loaded { app.backtest_ui.range_candles.len() } else { app.candles.len() };
+    if candle_count == 0 {
         app.backtest_ui.start_index = 0;
         app.backtest_ui.end_index = 0;
     } else {
-        let last = app.candles.len() - 1;
+        let last = candle_count - 1;
         app.backtest_ui.start_index = app.backtest_ui.start_index.min(last);
         if app.backtest_ui.end_index == 0 && last > 0 {
             app.backtest_ui.end_index = last;
@@ -126,7 +131,7 @@ fn backtest_dialog(ctx: &egui::Context, app: &mut App) {
                 "{} · {} · {} loaded candles",
                 app.symbol,
                 app.timeframe.label(),
-                app.candles.len()
+                candle_count
             )).color(th.p.text_muted));
             ui.add_space(8.0);
 
@@ -177,22 +182,39 @@ fn backtest_dialog(ctx: &egui::Context, app: &mut App) {
                 ui.text_edit_singleline(&mut app.backtest_ui.commission_bps);
             });
             ui.add_space(10.0);
-            ui.label(RichText::new("HISTORICAL RANGE").strong().color(th.p.text_faint));
-            if app.candles.len() >= 2 {
-                let max = app.candles.len() - 1;
+            ui.label(RichText::new("BINANCE DATE RANGE (UTC)").strong().color(th.p.text_faint));
+            ui.horizontal(|ui| {
+                ui.label("From");
+                ui.add(egui::TextEdit::singleline(&mut app.backtest_ui.range_start_date).desired_width(92.0).hint_text("YYYY-MM-DD"));
+                ui.label("To");
+                ui.add(egui::TextEdit::singleline(&mut app.backtest_ui.range_end_date).desired_width(92.0).hint_text("YYYY-MM-DD"));
+                if btn_small(ui, if app.backtest_ui.range_loading { "Loading…" } else { "Fetch range" }, false, !app.backtest_ui.range_loading, &th).clicked() {
+                    fetch_range_clicked = true;
+                }
+            });
+            if range_loaded {
+                ui.label(RichText::new(format!("Using {} · {} · {} historical candles", app.backtest_ui.range_symbol, app.backtest_ui.range_timeframe.label(), candle_count)).color(th.p.text_muted));
+            } else {
+                ui.label(RichText::new("No fetched date range active; using candles currently loaded on the chart.").color(th.p.text_muted));
+            }
+            if let Some(error) = &app.backtest_ui.range_error {
+                ui.colored_label(th.p.down, error);
+            }
+            if candle_count >= 2 {
+                let max = candle_count - 1;
                 ui.add(egui::Slider::new(&mut app.backtest_ui.start_index, 0..=max).text("From bar"));
                 app.backtest_ui.end_index = app.backtest_ui.end_index.max(app.backtest_ui.start_index);
                 ui.add(egui::Slider::new(&mut app.backtest_ui.end_index, app.backtest_ui.start_index..=max).text("To bar"));
-                let first = &app.candles[app.backtest_ui.start_index];
-                let last = &app.candles[app.backtest_ui.end_index];
-                ui.label(RichText::new(format!("{} → {}", fmt_utc_datetime(first.ts), fmt_utc_datetime(last.ts))).color(th.p.text_muted));
+                let first_ts = if range_loaded { app.backtest_ui.range_candles[app.backtest_ui.start_index].ts } else { app.candles[app.backtest_ui.start_index].ts };
+                let last_ts = if range_loaded { app.backtest_ui.range_candles[app.backtest_ui.end_index].ts } else { app.candles[app.backtest_ui.end_index].ts };
+                ui.label(RichText::new(format!("{} → {}", fmt_utc_datetime(first_ts), fmt_utc_datetime(last_ts))).color(th.p.text_muted));
             } else {
-                ui.label(RichText::new("At least two loaded candles are required.").color(th.p.down));
+                ui.label(RichText::new("At least two candles are required.").color(th.p.down));
             }
 
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                if btn_primary(ui, "Run backtest", th.p.accent, Color32::WHITE, 130.0, 32.0, !app.candles.is_empty()).clicked() {
+                if btn_primary(ui, "Run backtest", th.p.accent, Color32::WHITE, 130.0, 32.0, candle_count >= 2).clicked() {
                     run_clicked = true;
                 }
                 if btn_small(ui, "Clear results", false, true, &th).clicked() {
@@ -240,6 +262,9 @@ fn backtest_dialog(ctx: &egui::Context, app: &mut App) {
     if close {
         app.dialog = Dialog::None;
     }
+    if fetch_range_clicked {
+        app.fetch_backtest_range();
+    }
     if run_clicked {
         let parse_f64 = |s: &str| s.trim().parse::<f64>().ok().filter(|v| v.is_finite());
         let parse_usize = |s: &str| s.trim().parse::<usize>().ok();
@@ -277,12 +302,16 @@ fn backtest_dialog(ctx: &egui::Context, app: &mut App) {
             app.backtest_ui.report = None;
             return;
         };
-        if app.candles.len() < 2 || start_index >= app.candles.len() || end_index >= app.candles.len() || start_index >= end_index {
+        if candle_count < 2 || start_index >= candle_count || end_index >= candle_count || start_index >= end_index {
             app.backtest_ui.error = Some("Select a valid historical range containing at least two candles.".into());
             app.backtest_ui.report = None;
             return;
         }
-        let candles = &app.candles[start_index..=end_index];
+        let candles = if range_loaded {
+            &app.backtest_ui.range_candles[start_index..=end_index]
+        } else {
+            &app.candles[start_index..=end_index]
+        };
         let risk = rchart_core::StrategyRiskConfig {
             qty,
             stop_loss_pct: if sl > 0.0 { Some(sl / 100.0) } else { None },
