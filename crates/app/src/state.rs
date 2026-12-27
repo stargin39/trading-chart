@@ -2048,6 +2048,37 @@ impl App {
         self.mark_dirty();
     }
 
+    /// Activate a workspace, restoring its chart context and linked Paper account.
+    /// The outgoing workspace captures the current chart/account before switching.
+    pub fn switch_workspace(&mut self, idx: usize) {
+        if idx >= self.workspaces.len() {
+            return;
+        }
+        if let Some(active) = self.active_workspace {
+            if active < self.workspaces.len() && active != idx {
+                let current = &mut self.workspaces[active];
+                current.symbol = self.symbol.clone();
+                current.timeframe = self.timeframe;
+                current.account_index = Some(self.active_paper);
+            }
+        }
+
+        let target = self.workspaces[idx].clone();
+        self.active_workspace = Some(idx);
+
+        if let Some(account) = target.account_index {
+            if account < self.paper_accounts.len() && account != self.active_paper {
+                self.switch_paper_account(account);
+            }
+        }
+        if !target.symbol.is_empty()
+            && (target.symbol != self.symbol || target.timeframe != self.timeframe)
+        {
+            self.apply_symbol(target.symbol, target.timeframe);
+        }
+        self.mark_dirty();
+    }
+
     pub fn delete_workspace(&mut self, idx: usize) {
         if idx >= self.workspaces.len() {
             return;
