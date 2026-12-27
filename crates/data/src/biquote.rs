@@ -112,8 +112,9 @@ fn parse_bar(v: &Value) -> Option<Candle> {
     let close = num(v.get("close"))?;
     if [open, high, low, close].iter().any(|p| *p <= 0.0) || high < open.max(close) || low > open.min(close) || high < low { return None; }
     // FX / CFD feeds report 0 traded volume; tick volume is the useful proxy.
-    let vol = num(v.get("volume")).unwrap_or(0.0).max(0.0);
-    let tick_vol = num(v.get("tickVolume")).unwrap_or(0.0).max(0.0);
+    let vol = num(v.get("volume")).unwrap_or(0.0);
+    let tick_vol = num(v.get("tickVolume")).unwrap_or(0.0);
+    if vol < 0.0 || tick_vol < 0.0 { return None; }
     let volume = if vol > 0.0 { vol } else { tick_vol };
     Some(Candle { ts, open, high, low, close, volume })
 }
@@ -447,6 +448,8 @@ mod tests {
         assert!((c.close - 1.075).abs() < 1e-12);
         let invalid: Value = serde_json::from_str(r#"{"openTime":"2026-12-24T21:00:00Z","open":1.07,"high":1.05,"low":1.06,"close":1.075,"volume":0}"#).unwrap();
         assert!(parse_bar(&invalid).is_none());
+        let negative_volume: Value = serde_json::from_str(r#"{"openTime":"2026-12-24T21:00:00Z","open":1.07,"high":1.08,"low":1.06,"close":1.075,"volume":-1}"#).unwrap();
+        assert!(parse_bar(&negative_volume).is_none());
     }
 
     #[test]
