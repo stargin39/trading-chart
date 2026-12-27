@@ -355,17 +355,28 @@ pub fn fetch_klines_cached(
     } else {
         // Biquote currently exposes only a latest-bars endpoint, not start/end
         // pagination. Refresh the tail and preserve the older cached candles.
-        fetch_klines(symbol, tf, 3)?
+        fetch_klines(symbol, tf, limit)?
     };
 
-    cached.extend(fresh);
-    cached.sort_by_key(|c| c.ts);
-    cached.dedup_by_key(|c| c.ts);
-    if cached.len() > limit.max(1) {
-        let keep_from = cached.len() - limit.max(1);
-        cached.drain(0..keep_from);
+    Ok(merge_candles(cached, fresh, limit))
+}
+
+/// Merge refreshed candles into the cache. Refreshed bars replace cached ones
+/// (the cached copy may be half-formed). If the refresh does not reach back to
+/// the cached tail, the cache is dropped rather than leaving a silent gap.
+fn merge_candles(mut cached: Vec<Candle>, mut fresh: Vec<Candle>, limit: usize) -> Vec<Candle> {
+    let cached_end = cached.iter().map(|c| c.ts).max();
+    let fresh_start = fresh.iter().map(|c| c.ts).min();
+    if matches!((cached_end, fresh_start), (Some(end), Some(start)) if start > end) {
+        cached.clear();
     }
-    Ok(cached)
+    // Stable sort + dedup keeps the first of each timestamp, so fresh goes first.
+    fresh.extend(cached);
+    fresh.sort_by_key(|c| c.ts);
+    fresh.dedup_by_key(|c| c.ts);
+    let excess = fresh.len().saturating_sub(limit.max(1));
+    fresh.drain(0..excess);
+    fresh
 }
 
 static CATALOG: OnceLock<Vec<SymbolInfo>> = OnceLock::new();
@@ -814,5 +825,24 @@ mod tests {
         assert!(wl.iter().any(|s| s.class == "stocks"));
         assert!(wl.iter().any(|s| s.class == "indices"));
         assert!(wl.iter().any(|s| s.class == "crypto"));
+    }
+}
+
+#[cfg(test)]
+mod merge_tests {
+    use super::*;
+    fn c(ts: i64, close: f64) -> Candle {
+        Candle { ts, open: close, high: close, low: close, close, volume: 1.0 }
+    }
+    #[test]
+    fn refreshed_bar_replaces_cached_bar() {
+        let out = merge_candles(vec![c(1, 1.0), c(2, 2.0)], vec![c(2, 9.0), c(3, 3.0)], 10);
+        assert_eq!(out.iter().map(|x| x.close).collect::<Vec<_>>(), vec![1.0, 9.0, 3.0]);
+    }
+    #[test]
+    fn gap_drops_stale_cache() {
+        let out = merge_candles(vec![c(1, 1.0)], vec![c(5, 5.0)], 10);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].ts, 5);
     }
 }

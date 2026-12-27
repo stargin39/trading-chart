@@ -43,3 +43,4 @@ pub use tool_settings::{
     LineAlertSettings, MeasureSettings, PositionSettings, PositionSize, PositionSizeError,
     PositionSizeInput, PriceAlertSettings, ToolSettings,
 };
+pub use paper::fresh_range;

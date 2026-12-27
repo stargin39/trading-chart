@@ -10,7 +10,7 @@ use rchart_core::{
     OrderType, PaperAccount, PendingOrder, Plot, Position, Side, Timeframe, ToolSettings, Ts,
 };
 use rchart_data::{
-    config_dir, default_watchlist, fetch_klines_cached, fetch_klines_range, fetch_tickers,
+    config_dir, default_watchlist, fetch_klines, fetch_klines_cached, fetch_klines_range, fetch_tickers,
     load_cached_klines, save_cached_klines, spawn_stream, symbol_info, validate_contract_qty,
     ContractSpec, StreamEvent, StreamHandle, Ticker,
 };
@@ -619,6 +619,7 @@ pub struct App {
     pub market_session: String,
     pub tickers: HashMap<String, Ticker>,
     pub last_seen: HashMap<String, f64>,
+    last_stream_candle: Option<(String, Timeframe, Candle)>,
     pub watchlist: Vec<String>,
     pub watch_filter: String,
     pub watch_candles: HashMap<String, Vec<Candle>>,
@@ -789,6 +790,7 @@ impl App {
             market_session: market_session_label(now_ms()),
             tickers: HashMap::new(),
             last_seen: HashMap::new(),
+            last_stream_candle: None,
             watchlist: def.watchlist.clone(),
             watch_filter: String::new(),
             watch_candles: HashMap::new(),
@@ -1569,8 +1571,13 @@ impl App {
                     t.low = candle.low;
                     t.volume = candle.volume;
                 }
-                let ts = candle.ts;
-                self.on_price_event(&symbol, candle.high, candle.low, candle.close, ts);
+                let prev = match &self.last_stream_candle {
+                    Some((s, tf, c)) if *s == symbol && *tf == self.timeframe => Some(c),
+                    _ => None,
+                };
+                let (high, low) = rchart_core::fresh_range(prev, &candle);
+                self.last_stream_candle = Some((symbol.clone(), self.timeframe, candle.clone()));
+                self.on_price_event(&symbol, high, low, candle.close, now_ms());
             }
             StreamEvent::Ticker(t) => {
                 let real = t.high > 0.0 && t.low > 0.0;
@@ -2244,7 +2251,14 @@ impl App {
     }
 
     pub fn close_paper_position(&mut self, id: u64) {
-        let Some(price) = self.current_price() else {
+        let Some(price) = self
+            .paper
+            .positions
+            .iter()
+            .find(|p| p.id == id)
+            .and_then(|p| self.symbol_price(&p.symbol))
+        else {
+            self.toast("No live price for this position's symbol");
             return;
         };
         let ts = now_ms();

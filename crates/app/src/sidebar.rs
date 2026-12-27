@@ -1554,7 +1554,7 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
                         text_field(ui, &mut app.paper_partial_qty, "Partial qty", 70.0, th);
                         if btn_small(ui, "Partial close", false, true, th).clicked() {
                             if let Some(q) = crate::state::parse_num(&app.paper_partial_qty) {
-                                if let Some(price) = app.current_price() {
+                                if let Some(price) = app.symbol_price(&pos.symbol) {
                                     let ts = crate::state::now_ms();
                                     if app.paper.close_position_partial(pos.id, q, price, ts) {
                                         app.mark_dirty();
