@@ -246,41 +246,31 @@ pub fn symbol_info(symbol: &str) -> SymbolInfo {
         return s.clone();
     }
     if up.ends_with("USDT") || up.ends_with("USDC") {
-        let base = up.strip_suffix("USDT").unwrap_or(&up).to_string();
-        let quote = if up.ends_with("USDT") { "USDT" } else { "USDC" };
+        let (base, quote, quote_name) = if let Some(base) = up.strip_suffix("USDT") {
+            (base.to_string(), "USDT", "TetherUS")
+        } else {
+            (up.strip_suffix("USDC").unwrap_or(&up).to_string(), "USDC", "USDC")
+        };
         return SymbolInfo {
-            symbol: up.clone(),
-            ticker: up,
-            base: base.clone(),
-            quote: quote.to_string(),
-            display: base.clone(),
-            description: format!("{} / TetherUS", base),
-            tick_size: 0.01,
-            step_size: 0.00001,
-            provider: "binance".into(),
-            class: "crypto".into(),
-            exchange: "Binance".into(),
+            symbol: up.clone(), ticker: up, base: base.clone(), quote: quote.to_string(),
+            display: base.clone(), description: format!("{base} / {quote_name}"),
+            tick_size: 0.01, step_size: 0.00001, provider: "binance".into(),
+            class: "crypto".into(), exchange: "Binance".into(),
         };
     }
-    // Unknown non-crypto ticker: route to the broad-market provider.
-    let quote = if up.len() == 6 && up.chars().all(|c| c.is_ascii_alphabetic()) {
-        up[3..].to_string()
-    } else {
-        "USD".to_string()
-    };
-    let base = if up.len() == 6 && quote.len() == 3 { up[..3].to_string() } else { up.clone() };
+    // Infer Forex only when the suffix is a recognized ISO currency code.
+    // Unknown tickers remain OTHER rather than being mislabeled as FX pairs.
+    let quote = ["USD", "EUR", "GBP", "JPY", "CHF", "CAD", "AUD", "NZD", "SGD", "HKD", "NOK", "SEK", "MXN", "ZAR", "TRY", "PLN", "HUF", "CZK", "CNH"].iter()
+        .find(|q| up.len() == 6 && up.ends_with(**q)).copied();
+    let is_forex = quote.is_some();
+    let base = if let Some(q) = quote { up[..up.len() - q.len()].to_string() } else { up.clone() };
+    let quote = quote.unwrap_or("USD");
     SymbolInfo {
-        symbol: up.clone(),
-        ticker: up,
-        base: base.clone(),
-        quote: quote.clone(),
-        display: base.clone(),
-        description: format!("{base} / {quote}"),
-        tick_size: 0.01,
-        step_size: 0.01,
-        provider: "biquote".into(),
-        class: "forex".into(),
-        exchange: "FX".into(),
+        symbol: up.clone(), ticker: up, base: base.clone(), quote: quote.to_string(),
+        display: base.clone(), description: format!("{base} / {quote}"),
+        tick_size: 0.01, step_size: 0.01, provider: "biquote".into(),
+        class: if is_forex { "forex" } else { "other" }.into(),
+        exchange: if is_forex { "FX" } else { "Biquote" }.into(),
     }
 }
 
@@ -521,6 +511,13 @@ mod tests {
         assert_eq!(fx.provider, "biquote");
         assert_eq!(fx.base, "ZZZ");
         assert_eq!(fx.quote, "EUR");
+        let usdc = symbol_info("btcusdc");
+        assert_eq!(usdc.base, "BTC");
+        assert_eq!(usdc.quote, "USDC");
+        assert!(usdc.is_crypto());
+        let unknown = symbol_info("abcdef");
+        assert_eq!(unknown.class, "other");
+        assert_eq!(unknown.base, "ABCDEF");
     }
 
     #[test]
