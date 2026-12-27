@@ -80,8 +80,9 @@ impl DrawingKind {
             | DrawingKind::FibRetracement
             | DrawingKind::Arrow
             | DrawingKind::Measure => 2,
-            DrawingKind::LongPosition
-            | DrawingKind::ShortPosition => 3,
+            // Long/Short Position is a single press-drag-release gesture: entry to stop.
+            // The target is derived from the default 2R reward and can be edited later.
+            DrawingKind::LongPosition | DrawingKind::ShortPosition => 2,
             DrawingKind::Brush => 2,
         }
     }
