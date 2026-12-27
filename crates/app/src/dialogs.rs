@@ -152,7 +152,7 @@ fn tool_settings_dialog(ctx: &egui::Context, app: &mut App) {
                 changed |= ui.checkbox(&mut app.tool_settings.fibonacci.show_prices, "Show price labels").changed();
                 changed |= ui.checkbox(&mut app.tool_settings.fibonacci.extend_right, "Extend levels to the right").changed();
                 ui.label("Levels (comma-separated, between 0 and 1)");
-                let mut levels = app.tool_settings.fibonacci.levels.iter().map(|v| format!("{v:g}")).collect::<Vec<_>>().join(", ");
+                let mut levels = app.tool_settings.fibonacci.levels.iter().map(|v| format!("{v}")).collect::<Vec<_>>().join(", ");
                 if ui.text_edit_singleline(&mut levels).changed() {
                     let parsed = levels.split(',').map(str::trim).filter_map(|v| v.parse::<f64>().ok()).collect::<Vec<_>>();
                     if !parsed.is_empty() && parsed.iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v)) {
