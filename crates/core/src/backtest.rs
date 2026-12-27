@@ -491,6 +491,26 @@ mod tests {
     }
 
     #[test]
+    fn ema_crossover_emits_next_bar_entries() {
+        let candles = vec![
+            c(1, 10.0, 10.0, 10.0, 10.0), c(2, 9.0, 9.0, 9.0, 9.0),
+            c(3, 8.0, 8.0, 8.0, 8.0), c(4, 9.0, 9.0, 9.0, 9.0),
+            c(5, 12.0, 12.0, 12.0, 12.0), c(6, 13.0, 13.0, 13.0, 13.0),
+        ];
+        let risk = StrategyRiskConfig { qty: 1.0, stop_loss_pct: Some(0.01), take_profit_pct: Some(0.02) };
+        let signals = ema_crossover_signals(&candles, 2, 3, risk).unwrap();
+        assert!(!signals.is_empty());
+        assert!(signals.iter().all(|s| s.entry_index > 0 && s.stop_loss.is_some()));
+    }
+
+    #[test]
+    fn rsi_reversal_rejects_invalid_thresholds() {
+        let candles = vec![c(1, 10.0, 10.0, 10.0, 10.0), c(2, 11.0, 11.0, 11.0, 11.0)];
+        let risk = StrategyRiskConfig { qty: 1.0, stop_loss_pct: None, take_profit_pct: None };
+        assert_eq!(rsi_reversal_signals(&candles, 14, 70.0, 30.0, risk), Err(BacktestError::InvalidSignal));
+    }
+
+    #[test]
     fn checks_stop_and_target_on_entry_candle() {
         let candles = vec![
             c(1, 100.0, 112.0, 89.0, 105.0),
