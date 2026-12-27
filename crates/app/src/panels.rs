@@ -201,8 +201,7 @@ fn paint_sliders_glyph(p: &Painter, rect: Rect, color: Color32, _bg: Color32) {
 
 
 fn render_workspace_tabs(ui: &mut egui::Ui, ctx: &Context, app: &mut App, th: &Theme) {
-    ui.add_space(5.0);
-    egui::ScrollArea::horizontal().id_salt("workspace_tabs_scroll").max_width(310.0)
+    egui::ScrollArea::horizontal().id_salt("workspace_tabs_scroll").max_width(f32::INFINITY)
         .auto_shrink([false, true]).show(ui, |ui| {
         ui.horizontal(|ui| {
             let tabs: Vec<(usize, u64, String, crate::state::WorkspaceKind)> = app.workspaces.iter()
