@@ -272,12 +272,121 @@ pub fn run_backtest(
     })
 }
 
+
+/// Parameters for a simple moving-average crossover strategy.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub struct SmaCrossConfig {
+    pub fast_period: usize,
+    pub slow_period: usize,
+    pub qty: f64,
+    /// Stop distance from the next candle's open, as a fraction (0.01 = 1%).
+    pub stop_loss_pct: Option<f64>,
+    /// Target distance from the next candle's open, as a fraction.
+    pub take_profit_pct: Option<f64>,
+}
+
+/// Build non-lookahead SMA crossover signals. A crossover confirmed at candle
+/// close is entered at the following candle's open.
+pub fn sma_crossover_signals(
+    candles: &[Candle],
+    config: SmaCrossConfig,
+) -> Result<Vec<BacktestSignal>, BacktestError> {
+    if config.fast_period == 0
+        || config.slow_period <= config.fast_period
+        || !config.qty.is_finite()
+        || config.qty <= 0.0
+        || config.stop_loss_pct.is_some_and(|v| !v.is_finite() || v <= 0.0 || v >= 1.0)
+        || config.take_profit_pct.is_some_and(|v| !v.is_finite() || v <= 0.0)
+        || !valid_candles(candles)
+    {
+        return Err(BacktestError::InvalidSignal);
+    }
+    if candles.len() <= config.slow_period {
+        return Ok(Vec::new());
+    }
+
+    let sma = |end: usize, period: usize| -> f64 {
+        candles[end + 1 - period..=end]
+            .iter()
+            .map(|c| c.close)
+            .sum::<f64>() / period as f64
+    };
+
+    let mut signals = Vec::new();
+    let mut previous_diff: Option<f64> = None;
+    for index in (config.slow_period - 1)..candles.len() - 1 {
+        let diff = sma(index, config.fast_period) - sma(index, config.slow_period);
+        if let Some(prev) = previous_diff {
+            let side = if prev <= 0.0 && diff > 0.0 {
+                Some(Side::Buy)
+            } else if prev >= 0.0 && diff < 0.0 {
+                Some(Side::Sell)
+            } else {
+                None
+            };
+            if let Some(side) = side {
+                // The signal is known only after this candle closes.
+                let entry_index = index + 1;
+                let entry = candles[entry_index].open;
+                let (stop_loss, take_profit) = match side {
+                    Side::Buy => (
+                        config.stop_loss_pct.map(|p| entry * (1.0 - p)),
+                        config.take_profit_pct.map(|p| entry * (1.0 + p)),
+                    ),
+                    Side::Sell => (
+                        config.stop_loss_pct.map(|p| entry * (1.0 + p)),
+                        config.take_profit_pct.map(|p| entry * (1.0 - p)),
+                    ),
+                };
+                signals.push(BacktestSignal {
+                    entry_index,
+                    side,
+                    qty: config.qty,
+                    stop_loss,
+                    take_profit,
+                });
+            }
+        }
+        previous_diff = Some(diff);
+    }
+    Ok(signals)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn c(ts: i64, open: f64, high: f64, low: f64, close: f64) -> Candle {
         Candle { ts, open, high, low, close, volume: 1.0 }
+    }
+
+    #[test]
+    fn sma_crossover_enters_on_next_candle_without_lookahead() {
+        let candles = vec![
+            c(1, 10.0, 10.0, 10.0, 10.0),
+            c(2, 9.0, 9.0, 9.0, 9.0),
+            c(3, 8.0, 8.0, 8.0, 8.0),
+            c(4, 9.0, 9.0, 9.0, 9.0),
+            c(5, 12.0, 12.0, 12.0, 12.0),
+            c(6, 13.0, 13.0, 13.0, 13.0),
+        ];
+        let signals = sma_crossover_signals(&candles, SmaCrossConfig {
+            fast_period: 2, slow_period: 3, qty: 1.0,
+            stop_loss_pct: Some(0.02), take_profit_pct: Some(0.04),
+        }).unwrap();
+        assert!(!signals.is_empty());
+        assert!(signals.iter().all(|s| s.entry_index > 0));
+        assert!(signals.iter().all(|s| s.stop_loss.is_some() && s.take_profit.is_some()));
+    }
+
+    #[test]
+    fn sma_crossover_rejects_invalid_periods() {
+        let candles = vec![c(1, 10.0, 10.0, 10.0, 10.0), c(2, 11.0, 11.0, 11.0, 11.0)];
+        let result = sma_crossover_signals(&candles, SmaCrossConfig {
+            fast_period: 5, slow_period: 3, qty: 1.0,
+            stop_loss_pct: None, take_profit_pct: None,
+        });
+        assert_eq!(result, Err(BacktestError::InvalidSignal));
     }
 
     #[test]
