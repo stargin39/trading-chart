@@ -53,6 +53,13 @@ pub struct BacktestTrade {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct EquityPoint {
+    pub ts: i64,
+    pub balance: f64,
+    pub drawdown: f64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct BacktestReport {
     pub initial_balance: f64,
     pub final_balance: f64,
@@ -65,6 +72,8 @@ pub struct BacktestReport {
     pub losing_trades: usize,
     pub win_rate_pct: f64,
     /// None when there are no losing trades (undefined / effectively infinite).\n    pub profit_factor: Option<f64>,
+    /// Balance after each completed trade, suitable for an equity curve.
+    pub equity_curve: Vec<EquityPoint>,
     pub trades: Vec<BacktestTrade>,
 }
 
@@ -126,6 +135,11 @@ pub fn run_backtest(
     let mut sorted = signals.to_vec();
     sorted.sort_by_key(|s| s.entry_index);
     let mut trades = Vec::new();
+    let mut equity_curve = vec![EquityPoint {
+        ts: candles[sorted.first().map(|s| s.entry_index).unwrap_or(0)].ts,
+        balance: config.initial_balance,
+        drawdown: 0.0,
+    }];
     let mut balance = config.initial_balance;
     let mut peak = balance;
     let mut max_dd: f64 = 0.0;
@@ -195,6 +209,11 @@ pub fn run_backtest(
         balance += net_pnl;
         peak = peak.max(balance);
         let dd = (peak - balance).max(0.0);
+        equity_curve.push(EquityPoint {
+            ts: candles[exit_index].ts,
+            balance,
+            drawdown: dd,
+        });
         max_dd = max_dd.max(dd);
         if peak > 0.0 {
             max_dd_pct = max_dd_pct.max(dd / peak * 100.0);
@@ -238,6 +257,7 @@ pub fn run_backtest(
         } else {
             Some(gross_wins / gross_losses)
         },
+        equity_curve,
         trades,
     })
 }
@@ -259,6 +279,16 @@ mod tests {
         assert_eq!(report.trades[0].exit_reason, "take_profit");
         assert!((report.net_profit - 10.0).abs() < 1e-9);
         assert_eq!(report.win_rate_pct, 100.0);
+    }
+
+    #[test]
+    fn equity_curve_starts_at_initial_balance_and_tracks_closed_trades() {
+        let candles = vec![c(1, 100.0, 101.0, 99.0, 100.0), c(2, 100.0, 112.0, 99.0, 110.0)];
+        let signals = vec![BacktestSignal { entry_index: 0, side: Side::Buy, qty: 1.0, stop_loss: None, take_profit: Some(110.0) }];
+        let report = run_backtest(&candles, &signals, BacktestConfig::default()).unwrap();
+        assert_eq!(report.equity_curve.len(), 2);
+        assert_eq!(report.equity_curve[0].balance, 10_000.0);
+        assert_eq!(report.equity_curve[1].balance, report.final_balance);
     }
 
     #[test]
