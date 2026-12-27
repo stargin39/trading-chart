@@ -368,6 +368,59 @@ impl PaperAccount {
             take_profit,
         )
     }
+    /// Checked market order variant that preserves the account exposure limit
+    /// while attaching all partial exits before the position becomes visible.
+    pub fn place_market_checked_with_ladder(
+        &mut self,
+        symbol: &str,
+        side: Side,
+        qty: f64,
+        price: f64,
+        ts: Ts,
+        stop_loss: Option<f64>,
+        take_profit: Option<f64>,
+        equity: f64,
+        max_leverage: f64,
+        targets: Vec<(f64, f64)>,
+    ) -> Option<u64> {
+        if !equity.is_finite() || equity <= 0.0 || !max_leverage.is_finite() {
+            return None;
+        }
+        let notional = qty * price;
+        let limit = equity * max_leverage.max(0.0);
+        if !notional.is_finite() || notional < 0.0 || notional > limit + 1e-9 {
+            return None;
+        }
+        self.place_market_with_ladder(symbol, side, qty, price, ts, stop_loss, take_profit, targets)
+    }
+
+    /// Checked pending-order variant; the exposure check and TP validation both
+    /// complete before any pending order is inserted.
+    pub fn place_pending_checked_with_ladder(
+        &mut self,
+        symbol: &str,
+        side: Side,
+        order_type: OrderType,
+        qty: f64,
+        price: f64,
+        ts: Ts,
+        stop_loss: Option<f64>,
+        take_profit: Option<f64>,
+        equity: f64,
+        max_leverage: f64,
+        targets: Vec<(f64, f64)>,
+    ) -> Option<u64> {
+        if !equity.is_finite() || equity <= 0.0 || !max_leverage.is_finite() {
+            return None;
+        }
+        let notional = qty * price;
+        let limit = equity * max_leverage.max(0.0);
+        if !notional.is_finite() || notional < 0.0 || notional > limit + 1e-9 {
+            return None;
+        }
+        self.place_pending_with_ladder(symbol, side, order_type, qty, price, ts, stop_loss, take_profit, targets)
+    }
+
     /// Age of the last quote for a symbol, in milliseconds. Returns None if no
     /// quote has been received.
     pub fn quote_age_ms(&self, symbol: &str, now_ts: Ts) -> Option<i64> {
@@ -1027,6 +1080,26 @@ mod tests {
         ).is_none());
         assert_eq!(a.positions, positions_before);
         assert_eq!(a.history, history_before);
+    }
+
+    #[test]
+    fn checked_ladder_orders_enforce_equity_limit_without_mutation() {
+        let mut a = acct();
+        assert!(a.place_market_checked_with_ladder(
+            BTC, Side::Buy, 2.0, 100.0, 1, None, None, 100.0, 1.0,
+            vec![(110.0, 1.0)],
+        ).is_none());
+        assert!(a.place_pending_checked_with_ladder(
+            BTC, Side::Buy, OrderType::Limit, 2.0, 100.0, 1, None, None, 100.0, 1.0,
+            vec![(110.0, 1.0)],
+        ).is_none());
+        assert!(a.positions.is_empty());
+        assert!(a.orders.is_empty());
+        assert!(a.history.is_empty());
+        assert!(a.place_market_checked_with_ladder(
+            BTC, Side::Buy, 1.0, 100.0, 1, None, None, 100.0, 1.0,
+            vec![(110.0, 1.0)],
+        ).is_some());
     }
 
     #[test]
