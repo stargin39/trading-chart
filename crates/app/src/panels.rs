@@ -53,7 +53,7 @@ fn flat_icon_btn(
         (Color32::TRANSPARENT, th.p.text_muted)
     };
     if bg != Color32::TRANSPARENT {
-        ui.painter().rect_filled(rect, CornerRadius::same(5), bg);
+        ui.painter().rect_filled(rect, CornerRadius::same(6), bg);
     }
     let knock = if bg == Color32::TRANSPARENT {
         th.p.panel
@@ -238,14 +238,47 @@ pub fn top_bar(ctx: &Context, app: &mut App) {
                     app.dialog = Dialog::Shortcuts;
                 }
                 ui.add_space(4.0);
-                if ui.small_button("Workspaces").clicked() {
+                // Browser-like workspace tabs. Tabs are independent saved chart contexts.
+                let workspace_tabs: Vec<(usize, u64, String, crate::state::WorkspaceKind)> = app.workspaces.iter().enumerate()
+                    .map(|(i, ws)| (i, ws.id, ws.name.clone(), ws.kind)).collect();
+                let drag_id = egui::Id::new("workspace_tab_drag_source");
+                let mut drop_target: Option<usize> = None;
+                let drag_source = ctx.data(|d| d.get_temp::<usize>(drag_id));
+                for (i, id, name, kind) in workspace_tabs {
+                    let width = (ui.painter().layout_no_wrap(name.clone(), font(11.5, app.active_workspace == Some(i)), th.p.text).size().x + 38.0).clamp(82.0, 142.0);
+                    let (r, resp) = ui.allocate_exact_size(vec2(width, 29.0), Sense::hover());
+                    let resp = ui.interact(r, ui.id().with(("workspace_tab", id)), Sense::click_and_drag());
+                    let active = app.active_workspace == Some(i);
+                    if active { ui.painter().rect_filled(r.shrink2(vec2(1.0, 1.0)), CornerRadius::same(6), th.p.selected); }
+                    else if resp.hovered() { ui.painter().rect_filled(r.shrink2(vec2(1.0, 1.0)), CornerRadius::same(6), th.p.hover); }
+                    ui.painter().text(pos2(r.left()+9.0, r.center().y), Align2::LEFT_CENTER, &name, font(11.5, active), if active { th.p.sel_text } else { th.p.text_muted });
+                    ui.painter().text(pos2(r.right()-13.0, r.center().y), Align2::CENTER_CENTER, "×", font(13.0, false), th.p.text_faint);
+                    if resp.clicked() && !active { app.switch_workspace(i); }
+                    if resp.middle_clicked() { app.delete_workspace(i); }
+                    if resp.drag_started() { ctx.data_mut(|d| d.insert_temp(drag_id, i)); }
+                    if resp.hovered() && ctx.input(|inp| inp.pointer.any_released()) { drop_target = Some(i); }
+                    resp.on_hover_text(format!("{} · drag to reorder · middle-click to close", kind.label()));
+                }
+                if ctx.input(|inp| inp.pointer.any_released()) {
+                    if let (Some(from), Some(to)) = (ctx.data(|d| d.get_temp::<usize>(drag_id)), drop_target) {
+                        if from != to && from < app.workspaces.len() && to < app.workspaces.len() {
+                            let item = app.workspaces.remove(from);
+                            app.workspaces.insert(to, item);
+                            app.active_workspace = match app.active_workspace {
+                                Some(a) if a == from => Some(to),
+                                Some(a) if from < a && a <= to => Some(a - 1),
+                                Some(a) if to <= a && a < from => Some(a + 1),
+                                other => other,
+                            };
+                            app.mark_dirty();
+                        }
+                    }
+                    ctx.data_mut(|d| d.remove::<usize>(drag_id));
+                }
+                if flat_icon_btn(ui, &th, Icon::Plus, "Create new workspace tab", false, true, 28.0).clicked() {
+                    app.new_workspace_open = true;
+                    app.new_workspace_name = format!("Workspace {}", app.next_workspace_id);
                     app.dialog = Dialog::Workspace;
-                }
-                if ui.small_button("Backtest").clicked() {
-                    app.dialog = Dialog::Backtest;
-                }
-                if ui.small_button("Strategy Lab").clicked() {
-                    app.dialog = Dialog::StrategyLab;
                 }
 
                 // ---- symbol selector (ticker + description + caret)
@@ -511,6 +544,13 @@ pub fn top_bar(ctx: &Context, app: &mut App) {
                 // ---- right-aligned cluster
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
+                    if flat_icon_btn(ui, &th, Icon::Paper, "Trading panel (Paper · Broker · Alerts · History)", app.right_open, true, 32.0).clicked() {
+                        app.right_open = !app.right_open;
+                        app.mark_dirty();
+                    }
+                    if flat_icon_btn(ui, &th, Icon::Target, "Risk & capital calculator", app.dialog == Dialog::RiskCalculator, true, 32.0).clicked() {
+                        app.dialog = if app.dialog == Dialog::RiskCalculator { Dialog::None } else { Dialog::RiskCalculator };
+                    }
                     if flat_icon_btn(
                         ui,
                         &th,
@@ -613,7 +653,7 @@ fn tool_button(
     if bg != Color32::TRANSPARENT {
         ui.painter().rect_filled(rect, CornerRadius::same(5), bg);
     }
-    let icon_rect = Rect::from_center_size(rect.center(), vec2(size * 0.64, size * 0.64));
+    let icon_rect = Rect::from_center_size(rect.center(), vec2(size * 0.70, size * 0.70));
     let knock = if bg == Color32::TRANSPARENT {
         th.p.chart_bg
     } else {
