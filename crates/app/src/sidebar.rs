@@ -349,7 +349,7 @@ fn details_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
 
 // ---------------------------------------------------------------------------- alerts
 
-fn alerts_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
+pub(crate) fn alerts_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
     let w = ui.available_width();
     let pair = symbol_info(&app.symbol).pair_label();
     if btn_primary(
