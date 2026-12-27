@@ -101,18 +101,125 @@ pub fn show(ctx: &egui::Context, app: &mut App) {
             backtest_dialog(ctx, app, true);
             std::mem::swap(&mut app.backtest_ui, &mut app.strategy_lab_ui);
         }
-        Dialog::RiskCalculator => {
-            app.right_tab = crate::state::RightTab::Paper;
-            app.dialog = Dialog::None;
-        }
-        Dialog::Alerts => {
-            app.right_tab = crate::state::RightTab::Alerts;
-            app.dialog = Dialog::None;
-        }
+        Dialog::RiskCalculator => risk_calculator_dialog(ctx, app),
+        Dialog::Alerts => alerts_dialog(ctx, app),
         Dialog::ToolSettings => tool_settings_dialog(ctx, app),
     }
 }
 
+
+
+fn alerts_dialog(ctx: &egui::Context, app: &mut App) {
+    let th = app.th.clone();
+    let mut close = false;
+    egui::Window::new("Alerts")
+        .id(egui::Id::new("alerts_window"))
+        .title_bar(false)
+        .collapsible(false)
+        .resizable(true)
+        .default_size([390.0, 560.0])
+        .min_width(330.0)
+        .frame(window_frame(&th))
+        .show(ctx, |ui| {
+            header(ui, "Alerts & recent triggers", &th, &mut close);
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| crate::sidebar::alerts_tab(ui, app, &th));
+        });
+    if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        app.dialog = Dialog::None;
+    }
+}
+
+fn risk_calculator_dialog(ctx: &egui::Context, app: &mut App) {
+    let th = app.th.clone();
+    let mut close = false;
+    egui::Window::new("Risk calculator")
+        .id(egui::Id::new("risk_calculator_window"))
+        .title_bar(false)
+        .collapsible(false)
+        .resizable(true)
+        .default_size([420.0, 440.0])
+        .min_width(360.0)
+        .frame(window_frame(&th))
+        .show(ctx, |ui| {
+            header(ui, "Risk & position size", &th, &mut close);
+            ui.label(format!("Paper account balance: {} USD", rchart_core::fmt_price(app.paper.balance, 2)));
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                label(ui, "Direction", 12.0, false, th.p.text_muted);
+                if btn_small(ui, "Long", app.paper_side == rchart_core::Side::Buy, true, &th).clicked() {
+                    app.paper_side = rchart_core::Side::Buy;
+                }
+                if btn_small(ui, "Short", app.paper_side == rchart_core::Side::Sell, true, &th).clicked() {
+                    app.paper_side = rchart_core::Side::Sell;
+                }
+            });
+            ui.horizontal(|ui| {
+                label(ui, "Risk %", 12.0, false, th.p.text_muted);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    text_field(ui, &mut app.paper_risk_percent, "1", 110.0, &th);
+                });
+            });
+            ui.horizontal(|ui| {
+                label(ui, "Entry", 12.0, false, th.p.text_muted);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    text_field(ui, &mut app.paper_calc_entry, "Live price", 150.0, &th);
+                });
+            });
+            ui.horizontal(|ui| {
+                label(ui, "Stop loss", 12.0, false, th.p.text_muted);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    text_field(ui, &mut app.paper_calc_stop, "Required", 150.0, &th);
+                });
+            });
+            ui.horizontal(|ui| {
+                label(ui, "Reward / risk", 12.0, false, th.p.text_muted);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    text_field(ui, &mut app.paper_calc_rr, "2", 110.0, &th);
+                });
+            });
+            let entry = crate::state::parse_num(&app.paper_calc_entry)
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .or(app.current_price());
+            let stop = crate::state::parse_num(&app.paper_calc_stop)
+                .filter(|v| v.is_finite() && *v > 0.0);
+            let pct = crate::state::parse_num(&app.paper_risk_percent)
+                .filter(|v| v.is_finite() && *v > 0.0 && *v <= 100.0);
+            let rr = crate::state::parse_num(&app.paper_calc_rr)
+                .filter(|v| v.is_finite() && *v > 0.0);
+            let valid = entry.zip(stop).zip(pct).zip(rr).and_then(|(((entry, stop), pct), rr)| {
+                let correct_side = if app.paper_side == rchart_core::Side::Buy { stop < entry } else { stop > entry };
+                if !correct_side || (entry - stop).abs() <= f64::EPSILON { return None; }
+                let risk_cash = app.paper.balance * pct / 100.0;
+                let qty_base = risk_cash / (entry - stop).abs();
+                let target = if app.paper_side == rchart_core::Side::Buy {
+                    entry + (entry - stop).abs() * rr
+                } else {
+                    entry - (entry - stop).abs() * rr
+                };
+                let contract = crate::state::PaperContract::new(&app.symbol);
+                Some((risk_cash, contract.base_to_qty(qty_base), target, qty_base * entry))
+            });
+            ui.add_space(8.0);
+            ui.separator();
+            if let Some((risk_cash, qty, target, notional)) = valid {
+                label(ui, &format!("Maximum planned loss: {} USD", rchart_core::fmt_price(risk_cash, 2)), 12.0, true, th.p.down);
+                label(ui, &format!("Estimated quantity: {}", rchart_core::fmt_qty(qty)), 12.0, true, th.p.text);
+                label(ui, &format!("Take profit: {}", rchart_core::fmt_price_auto(target)), 12.0, true, th.p.up);
+                label(ui, &format!("Notional value: {} USD", rchart_core::fmt_price(notional, 2)), 11.0, false, th.p.text_muted);
+            } else {
+                label(ui, "Enter a valid entry, stop and risk. Stop must be below entry for Long and above entry for Short.", 11.0, false, th.p.warning);
+            }
+            ui.add_space(8.0);
+            if btn_primary(ui, "Close", th.p.accent, Color32::WHITE, 100.0, 30.0, true).clicked() {
+                close = true;
+            }
+        });
+    if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        app.dialog = Dialog::None;
+    }
+}
 
 fn tool_settings_dialog(ctx: &egui::Context, app: &mut App) {
     let th = app.th.clone();
