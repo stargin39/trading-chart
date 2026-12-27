@@ -544,7 +544,7 @@ fn signed_money(v: f64) -> String {
     )
 }
 
-fn fmt_qty_input(q: f64) -> String {
+fn fmt_qty(q: f64) -> String {
     if !q.is_finite() || q <= 0.0 {
         return String::new();
     }
@@ -858,9 +858,9 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
             ui.add_space(3.0);
             if let Some((risk_cash, base_qty, qty_input, target, notional, min_ok)) = calc {
                 kv_colored(ui, "Maximum planned loss", &format!("{} USD", fmt_price(risk_cash, 2)), th.p.down, th);
-                kv(ui, "Position quantity (base)", &fmt_qty_input(base_qty), th);
+                kv(ui, "Position quantity (base)", &fmt_qty(base_qty), th);
                 if contract.spec.is_some() && contract.contract_size != 1.0 {
-                    kv(ui, "Contracts", &fmt_qty_input(qty_input), th);
+                    kv(ui, "Contracts", &fmt_qty(qty_input), th);
                 }
                 kv(ui, "Estimated notional", &format!("{} USD", fmt_price(notional, 2)), th);
                 kv(ui, "Take-profit price", &fmt_price_auto(target), th);
@@ -869,7 +869,7 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
                     if min_ok {
                         let entry = calc_entry.unwrap_or_default();
                         let stop = calc_stop.unwrap_or_default();
-                        app.paper_qty = fmt_qty_input(qty_input);
+                        app.paper_qty = fmt_qty(qty_input);
                         app.paper_sl = fmt_price_auto(stop);
                         app.paper_tp = fmt_price_auto(target);
                         app.paper_price = fmt_price_auto(entry);
@@ -1084,7 +1084,7 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
                 if let Some(px) = ref_price {
                     let avail_now = app.paper_available();
                     let base_qty = avail_now * frac / px;
-                    let q = fmt_qty_input(contract.base_to_qty(base_qty));
+                    let q = fmt_qty(contract.base_to_qty(base_qty));
                     if !q.is_empty() {
                         app.paper_qty = q;
                         app.paper_msg = None;
@@ -1282,9 +1282,9 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
                             ui.ctx().data_mut(|d| {
                                 d.insert_temp(Id::new(("tp_ladder_open", pos.id)), true);
                                 d.insert_temp(Id::new(("tp1_price", pos.id)), pos.take_profits.first().map(|t| fmt_price_auto(t.price)).unwrap_or_default());
-                                d.insert_temp(Id::new(("tp1_qty", pos.id)), pos.take_profits.first().map(|t| fmt_qty_input(t.qty)).unwrap_or_default());
+                                d.insert_temp(Id::new(("tp1_qty", pos.id)), pos.take_profits.first().map(|t| fmt_qty(t.qty)).unwrap_or_default());
                                 d.insert_temp(Id::new(("tp2_price", pos.id)), pos.take_profits.get(1).map(|t| fmt_price_auto(t.price)).unwrap_or_default());
-                                d.insert_temp(Id::new(("tp2_qty", pos.id)), pos.take_profits.get(1).map(|t| fmt_qty_input(t.qty)).unwrap_or_default());
+                                d.insert_temp(Id::new(("tp2_qty", pos.id)), pos.take_profits.get(1).map(|t| fmt_qty(t.qty)).unwrap_or_default());
                             });
                         }
                     });
