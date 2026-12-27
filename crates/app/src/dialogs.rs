@@ -30,6 +30,7 @@ pub enum Dialog {
     StrategyLab,
     RiskCalculator,
     Alerts,
+    ToolSettings,
 }
 
 fn window_frame(th: &Theme) -> egui::Frame {
@@ -108,6 +109,83 @@ pub fn show(ctx: &egui::Context, app: &mut App) {
             app.right_tab = crate::state::RightTab::Alerts;
             app.dialog = Dialog::None;
         }
+        Dialog::ToolSettings => tool_settings_dialog(ctx, app),
+    }
+}
+
+
+fn tool_settings_dialog(ctx: &egui::Context, app: &mut App) {
+    let th = app.th.clone();
+    let mut close = false;
+    let mut changed = false;
+    egui::Window::new("Tool settings")
+        .id(egui::Id::new("tool_settings_dialog"))
+        .collapsible(false)
+        .resizable(true)
+        .default_size([520.0, 620.0])
+        .min_width(420.0)
+        .frame(window_frame(&th))
+        .show(ctx, |ui| {
+            header(ui, "Drawing tool settings", &th, &mut close);
+            ui.label("Configure alerts, levels and risk defaults used by chart tools.");
+            ui.separator();
+            egui::ScrollArea::vertical().max_height(510.0).show(ui, |ui| {
+                ui.heading("Trend line");
+                changed |= ui.checkbox(&mut app.tool_settings.trend_line.alert_on_touch, "Alert when price touches the line").changed();
+                changed |= ui.checkbox(&mut app.tool_settings.trend_line.alert_on_break, "Alert when price breaks the line").changed();
+                changed |= ui.checkbox(&mut app.tool_settings.trend_line.sound, "Play alert sound").changed();
+
+                ui.separator();
+                ui.heading("Price channel");
+                changed |= ui.checkbox(&mut app.tool_settings.channel.alert_on_upper_touch, "Alert on upper boundary touch").changed();
+                changed |= ui.checkbox(&mut app.tool_settings.channel.alert_on_lower_touch, "Alert on lower boundary touch").changed();
+                changed |= ui.checkbox(&mut app.tool_settings.channel.alert_on_breakout, "Alert on channel breakout").changed();
+                changed |= ui.checkbox(&mut app.tool_settings.channel.sound, "Play alert sound").changed();
+
+                ui.separator();
+                ui.heading("Horizontal line");
+                changed |= ui.checkbox(&mut app.tool_settings.horizontal_line.alert_on_touch, "Alert when price touches the level").changed();
+                changed |= ui.checkbox(&mut app.tool_settings.horizontal_line.sound, "Play alert sound").changed();
+
+                ui.separator();
+                ui.heading("Fibonacci");
+                changed |= ui.checkbox(&mut app.tool_settings.fibonacci.show_prices, "Show price labels").changed();
+                changed |= ui.checkbox(&mut app.tool_settings.fibonacci.extend_right, "Extend levels to the right").changed();
+                ui.label("Levels (comma-separated, between 0 and 1)");
+                let mut levels = app.tool_settings.fibonacci.levels.iter().map(|v| format!("{v:g}")).collect::<Vec<_>>().join(", ");
+                if ui.text_edit_singleline(&mut levels).changed() {
+                    let parsed = levels.split(',').map(str::trim).filter_map(|v| v.parse::<f64>().ok()).collect::<Vec<_>>();
+                    if !parsed.is_empty() && parsed.iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v)) {
+                        app.tool_settings.fibonacci.levels = parsed;
+                        changed = true;
+                    }
+                }
+
+                ui.separator();
+                ui.heading("Long / Short position");
+                changed |= ui.add(egui::Slider::new(&mut app.tool_settings.position.risk_percent, 0.1..=10.0).suffix("% risk")).changed();
+                changed |= ui.add(egui::Slider::new(&mut app.tool_settings.position.reward_risk, 0.25..=10.0).text("Reward / risk")).changed();
+                changed |= ui.checkbox(&mut app.tool_settings.position.auto_size, "Calculate position size automatically").changed();
+                changed |= ui.checkbox(&mut app.tool_settings.position.show_amounts, "Show estimated risk and reward amounts").changed();
+
+                ui.separator();
+                ui.heading("Measure");
+                changed |= ui.checkbox(&mut app.tool_settings.measure.show_percent, "Show percentage change").changed();
+                changed |= ui.checkbox(&mut app.tool_settings.measure.show_price_delta, "Show price difference").changed();
+                changed |= ui.checkbox(&mut app.tool_settings.measure.show_bar_count, "Show candle count").changed();
+
+                ui.separator();
+                ui.heading("Risk calculator");
+                changed |= ui.add(egui::Slider::new(&mut app.tool_settings.calculator.risk_percent, 0.1..=10.0).suffix("% risk")).changed();
+                changed |= ui.add(egui::Slider::new(&mut app.tool_settings.calculator.default_reward_risk, 0.25..=10.0).text("Default reward / risk")).changed();
+                changed |= ui.checkbox(&mut app.tool_settings.calculator.include_fees, "Include estimated fees in calculations").changed();
+            });
+        });
+    if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        app.dialog = Dialog::None;
+    }
+    if changed {
+        app.mark_dirty();
     }
 }
 
