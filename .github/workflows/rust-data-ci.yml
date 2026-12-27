@@ -1,0 +1,15 @@
+name: Rust data checks
+
+on:
+  push:
+    branches: [main, "fix/**"]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Test core and market data crates
+        run: cargo test --locked -p rchart-core -p rchart-data
