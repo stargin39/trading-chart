@@ -1650,6 +1650,23 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
                         }
                     });
                     ui.horizontal(|ui| {
+                        let mut volume = ui.ctx().data(|d| {
+                            d.get_temp::<String>(Id::new(("position_volume", pos.id)))
+                                .unwrap_or_else(|| fmt_qty(pos.qty))
+                        });
+                        text_field(ui, &mut volume, "New volume", 82.0, th);
+                        ui.ctx().data_mut(|d| {
+                            d.insert_temp(Id::new(("position_volume", pos.id)), volume.clone())
+                        });
+                        if btn_small(ui, "Set volume", false, true, th).clicked() {
+                            if let Some(qty) = crate::state::parse_num(&volume) {
+                                app.resize_paper_position(pos.id, qty);
+                            } else {
+                                app.paper_msg = Some(("Enter a valid positive volume".into(), false));
+                            }
+                        }
+                    });
+                    ui.horizontal(|ui| {
                         text_field(ui, &mut app.paper_partial_qty, "Partial qty", 70.0, th);
                         if btn_small(ui, "Partial close", false, true, th).clicked() {
                             if let Some(q) = crate::state::parse_num(&app.paper_partial_qty) {
