@@ -727,15 +727,14 @@ pub fn asset_classes() -> Vec<(&'static str, &'static str)> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn only_crypto_with_live_klines_skips_a_recent_rest_refresh() {
         assert!(cached_crypto_tail_is_fresh(true, 1_000_000, 970_000, 60_000));
         assert!(!cached_crypto_tail_is_fresh(false, 1_000_000, 970_000, 60_000));
         assert!(!cached_crypto_tail_is_fresh(true, 1_000_000, 900_000, 60_000));
     }
-
-
-    use super::*;
 
     fn candle(ts: i64, close: f64) -> Candle {
         Candle {
