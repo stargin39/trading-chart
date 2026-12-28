@@ -1133,7 +1133,11 @@ impl App {
         );
         self.paper_balance_input = fmt_balance_input(self.paper.initial_balance);
         // v4 introduces the Trade-first dock; migrate existing v3 layouts once.
-        self.right_tab = if l.version < 4 { RightTab::Paper } else { l.right_tab };
+        self.right_tab = if l.version < 4 || l.right_tab == RightTab::Details {
+            RightTab::Paper
+        } else {
+            l.right_tab
+        };
         self.right_open = if l.version < 4 { true } else { l.right_open };
         self.magnet = l.magnet;
         self.show_grid = l.show_grid;
@@ -2878,7 +2882,7 @@ impl App {
         self.new_workspace_name.clear();
         match kind {
             WorkspaceKind::Chart => {
-                self.right_tab = RightTab::Details;
+                self.right_tab = RightTab::Paper;
                 self.dialog = Dialog::None;
             }
             WorkspaceKind::TradingAccount => {
@@ -3008,7 +3012,7 @@ impl App {
         // behaving like a generic chart with a label.
         match target.kind {
             WorkspaceKind::Chart => {
-                self.right_tab = RightTab::Details;
+                self.right_tab = RightTab::Paper;
                 self.dialog = crate::dialogs::Dialog::None;
             }
             WorkspaceKind::TradingAccount => {
