@@ -19,6 +19,10 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+#[path = "backtest_env.rs"]
+mod backtest_env;
+use backtest_env::{BtJob, BtSession, BtWizard};
+
 pub const HISTORY_LIMIT: usize = 1000;
 pub const DEFAULT_BALANCE: f64 = 10_000.0;
 
@@ -533,6 +537,8 @@ pub struct Workspace {
     #[serde(default)]
     pub drawings: Vec<Drawing>,
     pub created_at: i64,
+    #[serde(default)]
+    pub backtest: Option<BtSession>,
 }
 
 #[derive(Clone, Debug)]
@@ -634,6 +640,11 @@ pub struct App {
     pub stream_rx: Receiver<StreamEvent>,
     pub stream: Option<StreamHandle>,
     pub seq: u64,
+    pub bt_wizard: Option<BtWizard>,
+    bt_job: Option<BtJob>,
+    bt_live_rx: Option<Receiver<(String, Vec<Candle>)>>,
+    bt_max: usize,
+    bt_failed: bool,
     // view
     pub bar_width: f32,
     pub right_edge: f64,
@@ -793,6 +804,11 @@ impl App {
             tickers: HashMap::new(),
             last_seen: HashMap::new(),
             last_stream_candle: None,
+            bt_wizard: None,
+            bt_job: None,
+            bt_live_rx: None,
+            bt_max: 0,
+            bt_failed: false,
             watchlist: def.watchlist.clone(),
             watch_filter: String::new(),
             watch_candles: HashMap::new(),
@@ -952,6 +968,7 @@ impl App {
                     .collect(),
                 drawings: self.drawings.snapshot(),
                 created_at: now_ms(),
+                backtest: None,
             });
             self.next_workspace_id += 1;
             self.active_workspace = Some(0);
@@ -1244,6 +1261,10 @@ impl App {
     pub fn apply_symbol(&mut self, symbol: String, tf: Timeframe) {
         let sym = symbol.to_ascii_uppercase();
         let changed = sym != self.symbol || tf != self.timeframe;
+        if changed && self.replay.active && self.in_backtest() {
+            self.toast("Symbol and timeframe are fixed for this backtest");
+            return;
+        }
         let symbol_changed = sym != self.symbol;
         if symbol_changed {
             // Stash the current symbol's drawings and load the target symbol's book.
@@ -1454,7 +1475,11 @@ impl App {
                     tf,
                     result,
                 } => {
-                    if seq != self.seq || symbol != self.symbol || tf != self.timeframe {
+                    if seq != self.seq
+                        || symbol != self.symbol
+                        || tf != self.timeframe
+                        || self.in_backtest()
+                    {
                         continue;
                     }
                     self.loading = false;
@@ -1558,7 +1583,7 @@ impl App {
                 candle,
                 closed: _,
             } => {
-                if symbol != self.symbol {
+                if symbol != self.symbol || self.in_backtest() {
                     return;
                 }
                 let prev_n = self.candles.len();
@@ -1611,7 +1636,7 @@ impl App {
             self.last_price = Some(last);
             self.last_price_at = Some(std::time::Instant::now());
         }
-        if !self.replay.active {
+        if !self.replay.active && !self.account_is_backtest() {
             let (h, l) = if high > 0.0 && low > 0.0 {
                 (high.max(last), low.min(last))
             } else {
@@ -1761,12 +1786,18 @@ impl App {
     }
 
     pub fn current_price(&self) -> Option<f64> {
+        if self.in_backtest() {
+            return self.replay_price();
+        }
         self.last_price
             .or_else(|| self.tickers.get(&self.symbol).map(|t| t.last))
             .or_else(|| self.candles.last().map(|c| c.close))
     }
 
     pub fn price_is_stale(&self, max_age: std::time::Duration) -> bool {
+        if self.in_backtest() {
+            return false;
+        }
         match self.last_price_at {
             Some(t) => t.elapsed() > max_age,
             None => false,
@@ -1774,6 +1805,9 @@ impl App {
     }
 
     pub fn symbol_price(&self, sym: &str) -> Option<f64> {
+        if self.in_backtest() {
+            return self.replay_price().filter(|_| sym == self.symbol);
+        }
         if sym == self.symbol {
             if let Some(p) = self.last_price {
                 return Some(p);
@@ -1957,7 +1991,7 @@ impl App {
         }
         self.next_alert_id += 1;
         let id = self.next_alert_id;
-        let ts = now_ms();
+        let ts = self.clock_ms();
         self.alerts.push(Alert {
             id,
             symbol,
@@ -2010,6 +2044,10 @@ impl App {
     }
 
     pub fn exit_replay(&mut self) {
+        if self.in_backtest() {
+            self.toast("Replay stays on in a backtest workspace");
+            return;
+        }
         self.replay.active = false;
         self.replay.playing = false;
         self.cursor_reset();
@@ -2043,6 +2081,7 @@ impl App {
         } else if old > 0 {
             self.replay.pos = old - 1;
         }
+        self.backtest_reveal();
         self.recompute_indicators();
     }
 
@@ -2073,6 +2112,10 @@ impl App {
     }
 
     pub fn place_paper_order(&mut self) {
+        if self.account_is_backtest() && !self.in_backtest() {
+            self.paper_msg = Some(("Open its backtest workspace to trade this account".into(), false));
+            return;
+        }
         let sym = self.symbol.clone();
         let last = self.current_price();
         let contract = PaperContract::new(&sym);
@@ -2220,7 +2263,7 @@ impl App {
             ));
             return;
         }
-        let ts = now_ms();
+        let ts = self.clock_ms();
         let mut prices = self.paper_prices();
         prices.insert(sym.clone(), price);
         let equity = self.paper.equity(&prices);
@@ -2295,7 +2338,7 @@ impl App {
             self.toast("No live price for this position's symbol");
             return;
         };
-        let ts = now_ms();
+        let ts = self.clock_ms();
         if self.paper.close_position(id, price, ts) {
             self.mark_dirty();
             self.toast("Paper position closed");
@@ -2303,7 +2346,7 @@ impl App {
     }
 
     pub fn amend_paper_position(&mut self, id: u64, sl: Option<f64>, tp: Option<f64>) {
-        let ts = now_ms();
+        let ts = self.clock_ms();
         if self.paper.amend_position(id, sl, tp, ts) {
             self.paper_msg = Some(("Position updated".into(), true));
             self.mark_dirty();
@@ -2316,7 +2359,7 @@ impl App {
     /// Close every open paper position at its latest known price.
     pub fn close_all_paper(&mut self) {
         let positions = self.paper.positions.clone();
-        let ts = now_ms();
+        let ts = self.clock_ms();
         let mut closed = 0usize;
         for p in positions {
             if let Some(price) = self.symbol_price(&p.symbol) {
@@ -2527,6 +2570,7 @@ impl App {
 
     pub fn create_workspace(&mut self, name: String, kind: WorkspaceKind) {
         self.capture_active_workspace();
+        self.leave_backtest();
         let ws = Workspace {
             id: self.next_workspace_id,
             name,
@@ -2547,6 +2591,7 @@ impl App {
                 .collect(),
             drawings: self.drawings.snapshot(),
             created_at: now_ms(),
+            backtest: None,
         };
         self.next_workspace_id += 1;
         self.workspaces.push(ws);
@@ -2625,6 +2670,19 @@ impl App {
     /// Activate a workspace, restoring its chart context and linked Paper account.
     /// The outgoing workspace captures the current chart/account before switching.
     pub fn switch_workspace(&mut self, idx: usize) {
+        if idx >= self.workspaces.len() || self.active_workspace == Some(idx) && self.in_backtest() {
+            return;
+        }
+        self.capture_active_workspace_except(idx);
+        self.leave_backtest();
+        self.bt_failed = false;
+        self.switch_workspace_inner(idx);
+        if self.in_backtest() {
+            self.enter_backtest();
+        }
+    }
+
+    fn switch_workspace_inner(&mut self, idx: usize) {
         if idx >= self.workspaces.len() {
             return;
         }

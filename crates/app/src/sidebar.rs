@@ -135,6 +135,10 @@ fn fmt_or_dash(v: f64, dec: usize, valid: bool) -> String {
 }
 
 fn details_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
+    if app.in_backtest() {
+        empty_note(ui, th, "Live quotes are hidden during a backtest.");
+        return;
+    }
     let info = symbol_info(&app.symbol);
     let dec = info.price_decimals();
     let ticker = app.tickers.get(&app.symbol).cloned();
@@ -765,7 +769,7 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
         } else {
             label(
                 ui,
-                "Market orders use the current live price.",
+                if app.in_backtest() { "Market orders fill at the latest replay bar." } else { "Market orders use the current live price." },
                 10.0,
                 false,
                 th.p.text_faint,
@@ -1436,7 +1440,7 @@ fn book_positions(ui: &mut Ui, app: &mut App, th: &Theme) {
                 // Position protection controls.
                 ui.horizontal(|ui| {
                     if btn_small(ui, "Break-even", false, true, th).clicked() {
-                        if app.paper.move_stop_to_breakeven(pos.id, price, crate::state::now_ms()) {
+                        if app.paper.move_stop_to_breakeven(pos.id, price, app.clock_ms()) {
                             app.mark_dirty();
                             app.toast("Stop moved to break-even");
                         } else {
@@ -1450,7 +1454,7 @@ fn book_positions(ui: &mut Ui, app: &mut App, th: &Theme) {
                     ui.ctx().data_mut(|d| d.insert_temp(Id::new(("trailing_distance", pos.id)), distance.clone()));
                     if btn_small(ui, "Trail", false, true, th).clicked() {
                         if let Some(distance) = crate::state::parse_num(&distance) {
-                            if app.paper.update_trailing_stop(pos.id, price, distance, crate::state::now_ms()) {
+                            if app.paper.update_trailing_stop(pos.id, price, distance, app.clock_ms()) {
                                 app.mark_dirty();
                                 app.toast("Trailing stop updated");
                             } else {
@@ -1542,7 +1546,7 @@ fn book_positions(ui: &mut Ui, app: &mut App, th: &Theme) {
                         if btn_small(ui, "Partial close", false, true, th).clicked() {
                             if let Some(q) = crate::state::parse_num(&app.paper_partial_qty) {
                                 if let Some(price) = app.symbol_price(&pos.symbol) {
-                                    let ts = crate::state::now_ms();
+                                    let ts = app.clock_ms();
                                     if app.paper.close_position_partial(pos.id, q, price, ts) {
                                         app.mark_dirty();
                                         app.toast("Partial close");

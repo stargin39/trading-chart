@@ -27,7 +27,7 @@ fn empty_note(ui: &mut egui::Ui, th: &Theme, text: &str) {
 }
 
 pub fn watchlist(ctx: &Context, app: &mut App) {
-    if app.right_open {
+    if app.right_open || app.in_backtest() {
         return;
     }
     let th = app.th.clone();

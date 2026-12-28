@@ -1498,7 +1498,7 @@ fn workspace_dialog(ctx: &egui::Context, app: &mut crate::state::App) {
                 (
                     crate::state::WorkspaceKind::Backtesting,
                     "Backtesting",
-                    "Historical strategy testing",
+                    "Manual market replay with a practice account",
                 ),
                 (
                     crate::state::WorkspaceKind::StrategyLab,
@@ -1577,10 +1577,12 @@ fn workspace_dialog(ctx: &egui::Context, app: &mut crate::state::App) {
                     )
                     .clicked()
                     {
-                        app.create_workspace(
-                            app.new_workspace_name.trim().to_string(),
-                            app.new_workspace_kind,
-                        );
+                        let name = app.new_workspace_name.trim().to_string();
+                        if app.new_workspace_kind == crate::state::WorkspaceKind::Backtesting {
+                            app.open_bt_wizard(name);
+                        } else {
+                            app.create_workspace(name, app.new_workspace_kind);
+                        }
                         app.dialog = Dialog::None;
                     }
                     if btn_small(ui, "Cancel", false, true, &th).clicked() {

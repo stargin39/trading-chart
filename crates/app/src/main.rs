@@ -98,6 +98,7 @@ impl eframe::App for RustChartApp {
 
         // 1. pull background network results
         app.pump_messages();
+        app.poll_backtest();
 
         app.refresh_market_session();
 
@@ -159,6 +160,7 @@ impl eframe::App for RustChartApp {
 
         // 5. dialogs and overlays
         dialogs::show(ctx, app);
+        app.backtest_wizard_ui(ctx);
         panels::toasts(ctx, app);
 
         // 6. housekeeping
