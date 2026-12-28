@@ -1652,6 +1652,16 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
                     if btn_small(ui, "Set", false, true, th).clicked() {
                         if let Some(qty) = crate::state::parse_num(&volume) {
                             app.resize_paper_position(pos.id, qty);
+                            if let Some(updated) = app.paper.positions.iter().find(|p| p.id == pos.id) {
+                                if (updated.qty - qty).abs() <= 1e-12 {
+                                    ui.ctx().data_mut(|d| {
+                                        d.insert_temp(
+                                            Id::new(("position_volume", pos.id)),
+                                            fmt_qty(updated.qty),
+                                        )
+                                    });
+                                }
+                            }
                         } else {
                             app.paper_msg = Some(("Enter a valid positive volume".into(), false));
                         }
@@ -1664,6 +1674,14 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
                             app.partial_close_paper_position(pos.id, qty);
                             if app.paper_msg.as_ref().is_some_and(|(_, ok)| *ok) {
                                 app.paper_partial_qty.clear();
+                                if let Some(updated) = app.paper.positions.iter().find(|p| p.id == pos.id) {
+                                    ui.ctx().data_mut(|d| {
+                                        d.insert_temp(
+                                            Id::new(("position_volume", pos.id)),
+                                            fmt_qty(updated.qty),
+                                        )
+                                    });
+                                }
                             }
                         } else {
                             app.paper_msg = Some(("Enter a valid partial quantity".into(), false));
