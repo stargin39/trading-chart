@@ -605,8 +605,9 @@ impl PaperAccount {
         self.positions[idx].qty = new_qty;
         self.positions[idx].entry = average_entry;
         reconcile_take_profit_allocations(&mut self.positions[idx]);
+        let fill_id = self.next_id();
         self.history.push(Fill {
-            id: self.next_id(),
+            id: fill_id,
             symbol: pos.symbol,
             side: pos.side,
             qty: added,
