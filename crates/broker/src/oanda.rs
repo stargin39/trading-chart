@@ -327,6 +327,11 @@ fn oanda_receipt(value: Value) -> Result<OrderReceipt, BrokerError> {
 
 impl BrokerExecution for OandaBroker {
     fn capabilities(&self) -> BrokerCapabilities {
+        if !self.practice {
+            // Live connections remain read-only until a separately reviewed
+            // live-execution policy and explicit UI confirmation exist.
+            return BrokerCapabilities::default();
+        }
         BrokerCapabilities {
             market_orders: true,
             limit_orders: true,
@@ -472,5 +477,40 @@ impl BrokerExecution for OandaBroker {
             self.account_id, order_id
         );
         self.put_empty(&path)
+    }
+}
+
+#[cfg(test)]
+mod execution_tests {
+    use super::*;
+
+    #[test]
+    fn decimal_format_is_plain_and_trimmed() {
+        assert_eq!(OandaBroker::decimal(12.34000000), "12.34");
+        assert_eq!(OandaBroker::decimal(-0.125), "-0.125");
+    }
+
+    #[test]
+    fn live_execution_is_rejected_and_practice_requires_connection() {
+        let account = BrokerAccountId {
+            provider: "oanda".into(),
+            account_id: "practice-account".into(),
+        };
+        let practice = OandaBroker::new("token".into(), "practice-account".into(), true);
+        assert!(matches!(
+            practice.ensure_demo_execution(&account, ExecutionEnvironment::Live),
+            Err(BrokerError::Unsupported(_))
+        ));
+        assert!(matches!(
+            practice.ensure_demo_execution(&account, ExecutionEnvironment::Demo),
+            Err(BrokerError::NotConnected)
+        ));
+
+        let live = OandaBroker::new("token".into(), "practice-account".into(), false);
+        assert!(matches!(
+            live.ensure_demo_execution(&account, ExecutionEnvironment::Demo),
+            Err(BrokerError::Unsupported(_))
+        ));
+        assert_eq!(live.capabilities(), BrokerCapabilities::default());
     }
 }
