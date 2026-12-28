@@ -11,6 +11,7 @@ mod dialogs;
 mod icons;
 mod panels;
 mod sidebar;
+mod sounds;
 mod state;
 mod theme;
 mod tools;
@@ -190,10 +191,65 @@ impl eframe::App for RustChartApp {
     }
 }
 
+
+fn build_app_icon() -> image::RgbaImage {
+    fn rounded_inside(x: f32, y: f32) -> bool {
+        let cx = x.clamp(13.0, 51.0);
+        let cy = y.clamp(13.0, 51.0);
+        (x - cx).powi(2) + (y - cy).powi(2) <= 11.0_f32.powi(2)
+    }
+    fn line_distance(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+        let dx = bx - ax;
+        let dy = by - ay;
+        let t = (((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy).max(0.001)).clamp(0.0, 1.0);
+        ((px - (ax + t * dx)).powi(2) + (py - (ay + t * dy)).powi(2)).sqrt()
+    }
+    image::RgbaImage::from_fn(64, 64, |x, y| {
+        let (x, y) = (x as f32 + 0.5, y as f32 + 0.5);
+        if !rounded_inside(x, y) {
+            return image::Rgba([0, 0, 0, 0]);
+        }
+        let edge = x.min(y).min(64.0 - x).min(64.0 - y);
+        let mix = (x / 64.0 * 0.72 + y / 64.0 * 0.28).clamp(0.0, 1.0);
+        let mut c = [5.0, 16.0, 29.0];
+        if edge < 2.7 {
+            c = [0.0, 225.0 * (1.0 - mix) + 255.0 * mix, 205.0 * (1.0 - mix) + 28.0 * mix];
+        }
+        if ((x - 16.0).abs() < 0.45 || (x - 32.0).abs() < 0.45 || (y - 24.0).abs() < 0.45 || (y - 40.0).abs() < 0.45)
+            && edge > 3.0
+        {
+            c = [11.0, 36.0, 50.0];
+        }
+        for (cx, top, bottom, body_top, body_bottom, gold) in [
+            (15.0, 36.0, 53.0, 40.0, 49.0, false),
+            (23.0, 30.0, 49.0, 34.0, 44.0, true),
+            (31.0, 32.0, 52.0, 37.0, 46.0, false),
+            (39.0, 24.0, 45.0, 28.0, 39.0, false),
+            (47.0, 18.0, 39.0, 22.0, 33.0, false),
+        ] {
+            if (x - cx).abs() < 0.8 && y >= top && y <= bottom {
+                c = if gold { [255.0, 166.0, 35.0] } else { [0.0, 225.0, 178.0] };
+            }
+            if x >= cx - 2.0 && x <= cx + 2.0 && y >= body_top && y <= body_bottom {
+                c = if gold { [255.0, 174.0, 47.0] } else { [0.0, 204.0, 158.0] };
+            }
+        }
+        let d1 = line_distance(x, y, 15.0, 17.0, 39.0, 17.0);
+        let d2 = line_distance(x, y, 39.0, 17.0, 45.0, 23.0);
+        let d3 = line_distance(x, y, 45.0, 23.0, 45.0, 30.0);
+        let d4 = line_distance(x, y, 45.0, 30.0, 20.0, 53.0);
+        let d5 = line_distance(x, y, 31.0, 38.0, 49.0, 54.0);
+        if [d1, d2, d3, d4, d5].iter().any(|d| *d < 3.2) {
+            let t = (x / 64.0).clamp(0.0, 1.0);
+            c = [20.0 * (1.0 - t), 245.0 * (1.0 - t) + 126.0 * t, 196.0 * (1.0 - t) + 220.0 * t];
+        }
+        image::Rgba([c[0] as u8, c[1] as u8, c[2] as u8, 255])
+    })
+}
+
 fn main() -> eframe::Result<()> {
-    let icon_image = image::load_from_memory(include_bytes!("../assets/rustchart-icon.png"))
-        .expect("RustChart app icon must be a valid PNG")
-        .into_rgba8();
+    // Build the native icon from the same custom trading mark used by the SVG favicon.
+    let icon_image = build_app_icon();
     let (icon_width, icon_height) = icon_image.dimensions();
     let app_icon = egui::IconData {
         rgba: icon_image.into_raw(),
