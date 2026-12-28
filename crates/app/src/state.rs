@@ -613,6 +613,8 @@ fn apply_backtest_range_msg(
     target.range_loading = false;
     target.report = None;
     target.error = None;
+    target.start_index = 0;
+    target.end_index = 0;
     match result {
         Ok(candles) if candles.len() >= 2 => {
             target.range_candles = candles;
@@ -2993,6 +2995,8 @@ mod tests {
             Err("API down".into()),
         );
         assert!(backtest.report.is_none());
+        assert_eq!(backtest.start_index, 0);
+        assert_eq!(backtest.end_index, 0);
         assert_eq!(backtest.range_error.as_deref(), Some("API down"));
         assert_eq!(strategy_lab.range_candles.len(), 2);
     }
