@@ -37,7 +37,6 @@ struct RustChartApp {
 impl RustChartApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let mut app = state::App::new(cc);
-        app.refetch_tickers();
         Self { app }
     }
 
