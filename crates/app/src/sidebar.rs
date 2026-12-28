@@ -10,6 +10,7 @@ use crate::theme::{font, parse_color, with_alpha, Theme};
 use crate::widgets::*;
 use egui::{
     pos2, vec2, Align, Align2, Color32, Context, CornerRadius, Frame, Id, Layout, Margin, Order,
+    Rect,
     Sense, Stroke, Ui,
 };
 use rchart_core::{
@@ -28,11 +29,12 @@ pub fn right_sidebar(ctx: &Context, app: &mut App) {
         .stroke(Stroke::new(1.0, th.p.border))
         .inner_margin(Margin::symmetric(0, 0));
     egui::SidePanel::right("rchart_sidebar")
-        .default_width(306.0)
-        .width_range(270.0..=420.0)
+        .default_width(326.0)
+        .width_range(290.0..=440.0)
         .resizable(true)
         .frame(frame)
         .show(ctx, |ui| {
+            ui.spacing_mut().item_spacing.y = 6.0;
             // tabs
             let w = ui.available_width();
             let (rect, _) = ui.allocate_exact_size(vec2(w, 38.0), Sense::hover());
@@ -91,14 +93,17 @@ pub fn right_sidebar(ctx: &Context, app: &mut App) {
 fn kv(ui: &mut Ui, k: &str, v: &str, th: &Theme) {
     let w = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(vec2(w, 22.0), Sense::hover());
-    ui.painter().text(
+    let split = rect.left() + w * 0.48;
+    let key_clip = Rect::from_min_max(rect.min, pos2(split - 4.0, rect.bottom()));
+    let value_clip = Rect::from_min_max(pos2(split + 4.0, rect.top()), rect.max);
+    ui.painter().with_clip_rect(key_clip).text(
         pos2(rect.left(), rect.center().y),
         Align2::LEFT_CENTER,
         k,
         font(12.0, false),
         th.p.text_muted,
     );
-    ui.painter().text(
+    ui.painter().with_clip_rect(value_clip).text(
         pos2(rect.right(), rect.center().y),
         Align2::RIGHT_CENTER,
         v,
@@ -1961,7 +1966,8 @@ pub fn drawing_toolbar(
     if !min_x.is_finite() {
         return;
     }
-    let est_w = 330.0;
+    let est_w = (if matches!(d.kind, DrawingKind::TrendLine | DrawingKind::Ray | DrawingKind::ExtendedLine) { 360.0f32 } else { 330.0f32 })
+        .min((area.width() - 16.0).max(200.0));
     let mut x = (min_x + max_x) * 0.5 - est_w * 0.5;
     x = x.clamp(
         area.left() + 8.0,
@@ -1973,7 +1979,7 @@ pub fn drawing_toolbar(
     }
     y = y.clamp(
         area.top() + 6.0,
-        (area.bottom() - 54.0).max(area.top() + 6.0),
+        (area.bottom() - 92.0).max(area.top() + 6.0),
     );
 
     let th = app.th.clone();
@@ -1983,8 +1989,12 @@ pub fn drawing_toolbar(
     let d_color = d.color.clone();
     let d_locked = d.locked;
     let d_kind = d.kind;
+    let d_alert_enabled = d.alert_enabled;
+    let d_points = d.points.clone();
     let mut color_change: Option<&'static str> = None;
     let mut lock_toggle = false;
+    let mut alert_toggle = false;
+    let mut open_position_calculator = false;
     let mut edit = false;
     let mut delete = false;
     let mut dup = false;
@@ -2005,18 +2015,40 @@ pub fn drawing_toolbar(
                     color: Color32::from_black_alpha(90),
                 })
                 .show(ui, |ui| {
-                    ui.horizontal(|ui| {
+                    ui.set_max_width((area.width() - 16.0).max(200.0));
+                    ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = 1.0;
-                        for hexc in palette {
-                            let sel = d_color.eq_ignore_ascii_case(hexc);
-                            if swatch(ui, parse_color(hexc), sel, &th, 20.0)
-                                .on_hover_text("Line colour")
-                                .clicked()
-                            {
-                                color_change = Some(hexc);
+                        let show_color = !matches!(d_kind, DrawingKind::LongPosition | DrawingKind::ShortPosition | DrawingKind::Measure);
+                        if show_color {
+                            for hexc in palette {
+                                let sel = d_color.eq_ignore_ascii_case(hexc);
+                                if swatch(ui, parse_color(hexc), sel, &th, 20.0)
+                                    .on_hover_text("Line colour")
+                                    .clicked()
+                                {
+                                    color_change = Some(hexc);
+                                }
+                            }
+                            vsep(ui, &th, 26.0);
+                        }
+                        if matches!(d_kind, DrawingKind::TrendLine | DrawingKind::Ray | DrawingKind::ExtendedLine | DrawingKind::HorizontalLine | DrawingKind::HorizontalRay | DrawingKind::ParallelChannel) {
+                            if icon_btn(
+                                ui,
+                                Icon::Bell,
+                                if d_alert_enabled { "Disable price-touch alert" } else { "Enable price-touch alert" },
+                                d_alert_enabled,
+                                true,
+                                &th,
+                                26.0,
+                            ).clicked() {
+                                alert_toggle = true;
                             }
                         }
-                        vsep(ui, &th, 26.0);
+                        if matches!(d_kind, DrawingKind::LongPosition | DrawingKind::ShortPosition) {
+                            if icon_btn(ui, Icon::Calculator, "Calculate position size from this entry and stop", false, true, &th, 26.0).clicked() {
+                                open_position_calculator = true;
+                            }
+                        }
                         if icon_btn(
                             ui,
                             if d_locked { Icon::Lock } else { Icon::Unlock },
@@ -2080,6 +2112,36 @@ pub fn drawing_toolbar(
             };
         }
         app.mark_dirty();
+    }
+    if alert_toggle {
+        app.push_undo();
+        let enabled = if let Some(d) = app.drawings.get_mut(id) {
+            d.alert_enabled = !d.alert_enabled;
+            d.alert_enabled
+        } else {
+            false
+        };
+        app.drawing_alert_states.remove(&id);
+        app.mark_dirty();
+        app.toast(if enabled { "Price-touch alert enabled" } else { "Price-touch alert disabled" });
+    }
+    if open_position_calculator {
+        if d_points.len() >= 2 {
+            app.paper_side = if d_kind == DrawingKind::LongPosition {
+                rchart_core::Side::Buy
+            } else {
+                rchart_core::Side::Sell
+            };
+            app.paper_calc_entry = rchart_core::fmt_price_auto(d_points[0].price);
+            app.paper_calc_stop = rchart_core::fmt_price_auto(d_points[1].price);
+            app.paper_risk_percent = format!("{}", app.tool_settings.position.risk_percent);
+            app.paper_calc_rr = format!("{}", app.tool_settings.position.reward_risk);
+            app.paper_calc_contract_size = crate::state::PaperContract::new(&app.symbol)
+                .spec
+                .map(|spec| format!("{}", spec.contract_size))
+                .unwrap_or_default();
+            app.dialog = Dialog::RiskCalculator;
+        }
     }
     if lock_toggle {
         if let Some(d) = app.drawings.get_mut(id) {
@@ -2156,18 +2218,14 @@ fn broker_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
                     }
                 });
             });
-            ui.horizontal(|ui| {
-                label(ui, "Account ID", 11.0, false, th.p.text_muted);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    text_field(ui, &mut app.broker_account_id, "account id", 150.0, th);
-                });
-            });
-            ui.horizontal(|ui| {
-                label(ui, "Token", 11.0, false, th.p.text_muted);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    text_field(ui, &mut app.broker_token_input, "token", 150.0, th);
-                });
-            });
+            ui.add_space(4.0);
+            label(ui, "ACCOUNT ID", 10.0, true, th.p.text_faint);
+            let field_width = ui.available_width();
+            text_field(ui, &mut app.broker_account_id, "Enter broker account ID", field_width, th);
+            ui.add_space(6.0);
+            label(ui, "ACCESS TOKEN", 10.0, true, th.p.text_faint);
+            let field_width = ui.available_width();
+            text_field(ui, &mut app.broker_token_input, "Paste access token", field_width, th);
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 if btn_w(ui, "Connect", w / 2.0 - 4.0, false, true, th).clicked() {

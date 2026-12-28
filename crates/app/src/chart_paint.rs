@@ -854,19 +854,32 @@ pub fn paint(
                     secs % 60
                 );
                 let g = p.layout_no_wrap(cd.clone(), font(10.5, false), th.p.text_muted);
-                // TradingView places the bar countdown in a small box right under the last-price tag.
-                let w = g.size().x + 10.0;
+                // Keep the countdown in its own full-width axis row. This avoids
+                // horizontal collisions with the price tag and tick labels.
                 let h = 16.0;
-                let top = if y + 11.0 + h <= price_axis.bottom() {
-                    y + 11.0
+                let gap = 2.0;
+                let below = y + 10.0 + gap;
+                let above = y - gap - h;
+                let top = if below + h <= price_axis.bottom() {
+                    Some(below)
+                } else if above >= price_axis.top() {
+                    Some(above)
                 } else {
-                    y - 11.0 - h
+                    None
                 };
-                let cr = Rect::from_min_max(
-                    pos2(price_axis.left() + 1.0, top),
-                    pos2(price_axis.left() + 1.0 + w, top + h),
+                let w = (g.size().x + 14.0).min((price_axis.width() - 4.0).max(24.0));
+                let cr = top.map(|top| Rect::from_min_size(
+                    pos2(price_axis.center().x - w * 0.5, top),
+                    vec2(w, h),
+                ));
+                if let Some(cr) = cr {
+                p.rect_filled(cr, CornerRadius::same(2), th.p.elevated);
+                p.rect_stroke(
+                    cr,
+                    CornerRadius::same(2),
+                    Stroke::new(1.0, th.p.border),
+                    StrokeKind::Inside,
                 );
-                p.rect_filled(cr, CornerRadius::same(2), with_alpha(col, 0.22));
                 p.text(
                     cr.center(),
                     Align2::CENTER_CENTER,
@@ -878,8 +891,9 @@ pub fn paint(
                         with_alpha(col, 0.95)
                     },
                 );
-            }
+                }
         }
+    }
     }
 
     // ---------------------------------------------------------------- axes frames

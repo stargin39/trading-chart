@@ -707,6 +707,8 @@ pub struct App {
     pub paper_calc_entry: String,
     pub paper_calc_stop: String,
     pub paper_calc_rr: String,
+    /// Broker-defined units represented by one lot; blank when unknown.
+    pub paper_calc_contract_size: String,
     pub paper_editing: Option<u64>,
     pub paper_edit_sl: String,
     pub paper_edit_tp: String,
@@ -867,6 +869,7 @@ impl App {
             paper_calc_entry: String::new(),
             paper_calc_stop: String::new(),
             paper_calc_rr: "2".to_string(),
+            paper_calc_contract_size: String::new(),
             paper_editing: None,
             paper_edit_sl: String::new(),
             paper_edit_tp: String::new(),
@@ -917,7 +920,11 @@ impl App {
 
     /// Refresh the active global forex-session label.
     pub fn refresh_market_session(&mut self) {
-        self.market_session = market_session_label(now_ms());
+        self.market_session = if symbol_info(&self.symbol).is_crypto() {
+            "24/7 Market".into()
+        } else {
+            market_session_label(now_ms())
+        };
     }
 
     fn initial_load(&mut self) {
@@ -1651,6 +1658,7 @@ impl App {
         let drawings = self.drawings.drawings.clone();
         let settings = self.tool_settings.clone();
         let mut notices = Vec::new();
+        let mut play_sound = false;
         let mut seen = std::collections::HashSet::new();
         for drawing in drawings.iter().filter(|d| d.visible && !d.points.is_empty()) {
             seen.insert(drawing.id);
@@ -1671,8 +1679,14 @@ impl App {
                     let level = p[0].price + (now_ts - p[0].ts) / dt * (p[1].price - p[0].price);
                     if !level.is_finite() { continue; }
                     let touched = low <= level && high >= level;
-                    if touched && settings.trend_line.alert_on_touch && (*state & 1 == 0) {
+                    if touched
+                        && (drawing.alert_enabled || settings.trend_line.alert_on_touch)
+                        && (*state & 1 == 0)
+                    {
                         notices.push(format!("{} · Trend line touched at {}", symbol, fmt_price_auto(level)));
+                        if drawing.alert_enabled && settings.trend_line.sound {
+                            play_sound = true;
+                        }
                     }
                     if touched { *state |= 1; } else { *state &= !1; }
                     let crossed = prev.map(|v| (v < level && last >= level) || (v > level && last <= level)).unwrap_or(false);
@@ -1681,11 +1695,16 @@ impl App {
                     }
                     if crossed { *state |= 2; } else if !touched { *state &= !2; }
                 }
-                DrawingKind::HorizontalLine | DrawingKind::HorizontalRay if settings.horizontal_line.alert_on_touch => {
+                DrawingKind::HorizontalLine | DrawingKind::HorizontalRay
+                    if drawing.alert_enabled || settings.horizontal_line.alert_on_touch =>
+                {
                     let level = p[0].price;
                     let touched = low <= level && high >= level;
                     if touched && *state & 1 == 0 {
                         notices.push(format!("{} · Horizontal level touched at {}", symbol, fmt_price_auto(level)));
+                        if drawing.alert_enabled && settings.horizontal_line.sound {
+                            play_sound = true;
+                        }
                     }
                     if touched { *state |= 1; } else { *state &= !1; }
                 }
@@ -1698,11 +1717,23 @@ impl App {
                     let b = base.max(base + offset);
                     let upper_touch = low <= b && high >= b;
                     let lower_touch = low <= a && high >= a;
-                    if upper_touch && settings.channel.alert_on_upper_touch && *state & 1 == 0 {
+                    if upper_touch
+                        && (drawing.alert_enabled || settings.channel.alert_on_upper_touch)
+                        && *state & 1 == 0
+                    {
                         notices.push(format!("{} · Channel upper boundary touched at {}", symbol, fmt_price_auto(b)));
+                        if drawing.alert_enabled && settings.channel.sound {
+                            play_sound = true;
+                        }
                     }
-                    if lower_touch && settings.channel.alert_on_lower_touch && *state & 2 == 0 {
+                    if lower_touch
+                        && (drawing.alert_enabled || settings.channel.alert_on_lower_touch)
+                        && *state & 2 == 0
+                    {
                         notices.push(format!("{} · Channel lower boundary touched at {}", symbol, fmt_price_auto(a)));
+                        if drawing.alert_enabled && settings.channel.sound {
+                            play_sound = true;
+                        }
                     }
                     if upper_touch { *state |= 1; } else { *state &= !1; }
                     if lower_touch { *state |= 2; } else { *state &= !2; }
@@ -1723,6 +1754,9 @@ impl App {
             self.record_alert_history(symbol.to_string(), notice.clone(), ts);
             self.toast_colored(notice, alert_color);
             self.mark_dirty();
+        }
+        if play_sound {
+            play_alert_sound();
         }
     }
 
@@ -2517,22 +2551,6 @@ impl App {
         self.next_workspace_id += 1;
         self.workspaces.push(ws);
         self.active_workspace = Some(self.workspaces.len() - 1);
-        match kind {
-            WorkspaceKind::TradingAccount => {
-                self.right_open = true;
-                self.right_tab = RightTab::Paper;
-                self.dialog = Dialog::None;
-            }
-            WorkspaceKind::Backtesting => {
-                self.dialog = Dialog::Backtest;
-            }
-            WorkspaceKind::StrategyLab => {
-                self.dialog = Dialog::StrategyLab;
-            }
-            WorkspaceKind::Chart => {
-                self.dialog = Dialog::None;
-            }
-        }
         self.new_workspace_open = false;
         self.new_workspace_name.clear();
         match kind {
@@ -2546,7 +2564,7 @@ impl App {
                 self.dialog = Dialog::None;
             }
             WorkspaceKind::Backtesting => self.dialog = Dialog::Backtest,
-            WorkspaceKind::StrategyLab => self.dialog = Dialog::Backtest,
+            WorkspaceKind::StrategyLab => self.dialog = Dialog::StrategyLab,
         }
         self.mark_dirty();
     }
@@ -2768,6 +2786,42 @@ pub fn parse_num(s: &str) -> Option<f64> {
 
 pub fn optional_num(s: &str) -> Option<f64> {
     parse_num(s).filter(|v| *v > 0.0)
+}
+
+/// Play a short system notification sound without blocking the market-data loop.
+fn play_alert_sound() {
+    #[cfg(target_os = "linux")]
+    {
+        if std::process::Command::new("canberra-gtk-play")
+            .args(["--id", "bell"])
+            .spawn()
+            .is_ok()
+        {
+            return;
+        }
+        for path in [
+            "/usr/share/sounds/freedesktop/stereo/bell.oga",
+            "/usr/share/sounds/freedesktop/stereo/message.oga",
+        ] {
+            if std::path::Path::new(path).exists()
+                && std::process::Command::new("paplay").arg(path).spawn().is_ok()
+            {
+                return;
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("afplay")
+            .arg("/System/Library/Sounds/Ping.aiff")
+            .spawn();
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", "[console]::beep(880,180)"])
+            .spawn();
+    }
 }
 
 /// Register the bold family (DejaVu Sans Bold if present on the system, else egui default).

@@ -139,13 +139,14 @@ fn risk_calculator_dialog(ctx: &egui::Context, app: &mut App) {
         .title_bar(false)
         .collapsible(false)
         .resizable(true)
-        .default_size([420.0, 440.0])
-        .min_width(360.0)
+        .default_size([480.0, 520.0])
+        .min_width(410.0)
         .frame(window_frame(&th))
         .show(ctx, |ui| {
+            ui.spacing_mut().item_spacing.y = 7.0;
             header(ui, "Risk & position size", &th, &mut close);
             ui.label(format!("Paper account balance: {} USD", rchart_core::fmt_price(app.paper.balance, 2)));
-            ui.add_space(8.0);
+            ui.add_space(10.0);
             ui.horizontal(|ui| {
                 label(ui, "Direction", 12.0, false, th.p.text_muted);
                 if btn_small(ui, "Long", app.paper_side == rchart_core::Side::Buy, true, &th).clicked() {
@@ -173,6 +174,16 @@ fn risk_calculator_dialog(ctx: &egui::Context, app: &mut App) {
                     text_field(ui, &mut app.paper_calc_stop, "Required", 150.0, &th);
                 });
             });
+            let contract = crate::state::PaperContract::new(&app.symbol);
+            if contract.spec.is_none() {
+                ui.horizontal(|ui| {
+                    label(ui, "Units per lot", 12.0, false, th.p.text_muted);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        text_field(ui, &mut app.paper_calc_contract_size, "Broker contract size", 150.0, &th);
+                    });
+                });
+                label(ui, "Use the contract size specified by your broker (for example, units per standard lot).", 10.0, false, th.p.text_faint);
+            }
             ui.horizontal(|ui| {
                 label(ui, "Reward / risk", 12.0, false, th.p.text_muted);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -188,9 +199,13 @@ fn risk_calculator_dialog(ctx: &egui::Context, app: &mut App) {
                 .filter(|v| v.is_finite() && *v > 0.0 && *v <= 100.0);
             let rr = crate::state::parse_num(&app.paper_calc_rr)
                 .filter(|v| v.is_finite() && *v > 0.0);
+            let info = symbol_info(&app.symbol);
+            let quote_supported = info.quote == "USD" || info.quote == "USDT";
+            let units_per_lot = crate::state::parse_num(&app.paper_calc_contract_size)
+                .filter(|v| v.is_finite() && *v > 0.0);
             let valid = entry.zip(stop).zip(pct).zip(rr).and_then(|(((entry, stop), pct), rr)| {
                 let correct_side = if app.paper_side == rchart_core::Side::Buy { stop < entry } else { stop > entry };
-                if !correct_side || (entry - stop).abs() <= f64::EPSILON { return None; }
+                if !correct_side || (entry - stop).abs() <= f64::EPSILON || !quote_supported { return None; }
                 let risk_cash = app.paper.balance * pct / 100.0;
                 let qty_base = risk_cash / (entry - stop).abs();
                 let target = if app.paper_side == rchart_core::Side::Buy {
@@ -198,16 +213,33 @@ fn risk_calculator_dialog(ctx: &egui::Context, app: &mut App) {
                 } else {
                     entry - (entry - stop).abs() * rr
                 };
-                let contract = crate::state::PaperContract::new(&app.symbol);
-                Some((risk_cash, contract.base_to_qty(qty_base), target, qty_base * entry))
+                let lots = if info.class == "crypto" {
+                    None
+                } else {
+                    units_per_lot.map(|size| qty_base / size)
+                };
+                Some((risk_cash, qty_base, lots, target, qty_base * entry))
             });
             ui.add_space(8.0);
             ui.separator();
-            if let Some((risk_cash, qty, target, notional)) = valid {
+            if let Some((risk_cash, qty_base, lots, target, notional)) = valid {
                 label(ui, &format!("Maximum planned loss: {} USD", rchart_core::fmt_price(risk_cash, 2)), 12.0, true, th.p.down);
-                label(ui, &format!("Estimated quantity: {}", rchart_core::fmt_qty(qty)), 12.0, true, th.p.text);
+                if info.class == "crypto" {
+                    label(ui, &format!("Estimated quantity: {} {}", rchart_core::fmt_qty(qty_base), info.base), 12.0, true, th.p.text);
+                } else if let Some(lots) = lots {
+                    label(ui, &format!("Estimated lot size: {}", rchart_core::fmt_qty(lots)), 12.0, true, th.p.text);
+                    label(ui, &format!("Calculated exposure: {} {}", rchart_core::fmt_qty(qty_base), info.base), 10.0, false, th.p.text_muted);
+                } else {
+                    label(ui, &format!("Required exposure: {} {}", rchart_core::fmt_qty(qty_base), info.base), 12.0, true, th.p.text);
+                    label(ui, "Lot size unavailable: enter your broker's units per lot above.", 10.0, false, th.p.warning);
+                }
                 label(ui, &format!("Take profit: {}", rchart_core::fmt_price_auto(target)), 12.0, true, th.p.up);
-                label(ui, &format!("Notional value: {} USD", rchart_core::fmt_price(notional, 2)), 11.0, false, th.p.text_muted);
+                label(ui, &format!("Notional value: {} {}", rchart_core::fmt_price(notional, 2), info.quote), 11.0, false, th.p.text_muted);
+                if info.quote == "USDT" {
+                    label(ui, "USDT is treated as approximately USD for this estimate.", 10.0, false, th.p.text_faint);
+                }
+            } else if !quote_supported {
+                label(ui, "Risk sizing currently requires a USD- or USDT-quoted instrument; conversion to account currency is not available.", 11.0, false, th.p.warning);
             } else {
                 label(ui, "Enter a valid entry, stop and risk. Stop must be below entry for Long and above entry for Short.", 11.0, false, th.p.warning);
             }
@@ -849,7 +881,7 @@ fn indicators_dialog(ctx: &egui::Context, app: &mut App) {
             let q = app.ind_query.trim().to_lowercase();
             ui.add_space(8.0);
             let defs = rchart_core::indicator_defs();
-            let filtered: Vec<_> = defs
+            let mut filtered: Vec<_> = defs
                 .into_iter()
                 .filter(|d| {
                     q.is_empty()
@@ -858,6 +890,13 @@ fn indicators_dialog(ctx: &egui::Context, app: &mut App) {
                         || d.id.to_lowercase().contains(&q)
                 })
                 .collect();
+            // Keep each category contiguous so its heading is rendered exactly once.
+            filtered.sort_by_key(|d| match d.category {
+                IndicatorCategory::Trend => 0,
+                IndicatorCategory::Momentum => 1,
+                IndicatorCategory::Volatility => 2,
+                IndicatorCategory::Volume => 3,
+            });
             if filtered.is_empty() {
                 ui.add_space(24.0);
                 ui.vertical_centered(|ui| {
@@ -1412,7 +1451,8 @@ fn workspace_dialog(ctx: &egui::Context, app: &mut crate::state::App) {
         .title_bar(false)
         .collapsible(false)
         .resizable(true)
-        .default_size([560.0, 520.0])
+        .default_size([600.0, 540.0])
+        .min_width(540.0)
         .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
         .frame(window_frame(&th))
         .show(ctx, |ui| {
@@ -1468,7 +1508,7 @@ fn workspace_dialog(ctx: &egui::Context, app: &mut crate::state::App) {
             ];
             egui::Grid::new("workspace_type_cards")
                 .num_columns(2)
-                .spacing([10.0, 10.0])
+                .spacing([12.0, 12.0])
                 .show(ui, |ui| {
                     for (idx, (kind, title, subtitle)) in kinds.iter().enumerate() {
                         let selected = app.new_workspace_kind == *kind;

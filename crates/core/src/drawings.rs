@@ -104,6 +104,9 @@ pub struct Drawing {
     pub text: String,
     pub visible: bool,
     pub locked: bool,
+    /// Per-drawing price-touch alert toggle (used by line-like tools).
+    #[serde(default)]
+    pub alert_enabled: bool,
 }
 
 impl Drawing {
@@ -137,6 +140,7 @@ impl Drawing {
             text: String::new(),
             visible: true,
             locked: false,
+            alert_enabled: false,
         }
     }
 }
