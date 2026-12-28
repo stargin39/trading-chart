@@ -28,7 +28,7 @@ pub fn right_sidebar(ctx: &Context, app: &mut App) {
         .stroke(Stroke::new(1.0, th.p.border))
         .inner_margin(Margin::symmetric(0, 0));
     egui::SidePanel::right("rchart_sidebar")
-        .default_width(326.0)
+        .default_width(296.0)
         .width_range(290.0..=440.0)
         .resizable(true)
         .frame(frame)
