@@ -139,6 +139,7 @@ fn alerts_dialog(ctx: &egui::Context, app: &mut App) {
                 label(ui, "Sound test", 10.5, true, th.p.text_muted);
                 for (title, sound) in [
                     ("Price", crate::sounds::SoundKind::PriceAlert),
+                    ("Drawing", crate::sounds::SoundKind::DrawingAlert),
                     ("Fill", crate::sounds::SoundKind::OrderFilled),
                     ("TP", crate::sounds::SoundKind::TakeProfit),
                     ("SL", crate::sounds::SoundKind::StopLoss),
