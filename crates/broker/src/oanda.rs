@@ -340,8 +340,8 @@ impl BrokerExecution for OandaBroker {
             modify_take_profit: true,
             partial_close: true,
             cancel_orders: true,
-            streaming_prices: true,
-            historical_data: true,
+            streaming_prices: false,
+            historical_data: false,
         }
     }
 
@@ -377,8 +377,10 @@ impl BrokerExecution for OandaBroker {
             "timeInForce": tif,
             "positionFill": "DEFAULT"
         });
-        if let Some(price) = request.limit_price {
-            order["price"] = json!(Self::decimal(price));
+        if request.order_type != BrokerOrderType::Market {
+            if let Some(price) = request.limit_price {
+                order["price"] = json!(Self::decimal(price));
+            }
         }
         if let Some(price) = request.stop_loss {
             order["stopLossOnFill"] = json!({
