@@ -91,14 +91,17 @@ pub fn right_sidebar(ctx: &Context, app: &mut App) {
 fn kv(ui: &mut Ui, k: &str, v: &str, th: &Theme) {
     let w = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(vec2(w, 22.0), Sense::hover());
-    ui.painter().text(
+    let split = rect.left() + w * 0.48;
+    let key_clip = Rect::from_min_max(rect.min, pos2(split - 4.0, rect.bottom()));
+    let value_clip = Rect::from_min_max(pos2(split + 4.0, rect.top()), rect.max);
+    ui.painter().with_clip_rect(key_clip).text(
         pos2(rect.left(), rect.center().y),
         Align2::LEFT_CENTER,
         k,
         font(12.0, false),
         th.p.text_muted,
     );
-    ui.painter().text(
+    ui.painter().with_clip_rect(value_clip).text(
         pos2(rect.right(), rect.center().y),
         Align2::RIGHT_CENTER,
         v,
