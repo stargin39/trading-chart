@@ -849,7 +849,7 @@ fn indicators_dialog(ctx: &egui::Context, app: &mut App) {
             let q = app.ind_query.trim().to_lowercase();
             ui.add_space(8.0);
             let defs = rchart_core::indicator_defs();
-            let filtered: Vec<_> = defs
+            let mut filtered: Vec<_> = defs
                 .into_iter()
                 .filter(|d| {
                     q.is_empty()
@@ -858,6 +858,13 @@ fn indicators_dialog(ctx: &egui::Context, app: &mut App) {
                         || d.id.to_lowercase().contains(&q)
                 })
                 .collect();
+            // Keep each category contiguous so its heading is rendered exactly once.
+            filtered.sort_by_key(|d| match d.category {
+                IndicatorCategory::Trend => 0,
+                IndicatorCategory::Momentum => 1,
+                IndicatorCategory::Volatility => 2,
+                IndicatorCategory::Volume => 3,
+            });
             if filtered.is_empty() {
                 ui.add_space(24.0);
                 ui.vertical_centered(|ui| {
@@ -896,7 +903,11 @@ fn indicators_dialog(ctx: &egui::Context, app: &mut App) {
                             th.p.text,
                         );
                         let tag = if d.overlay { "overlay" } else { "pane" };
-                        ui.painter().text(
+                        let short_clip = Rect::from_min_max(
+                            pos2(rect.left() + 190.0, rect.top()),
+                            pos2((rect.right() - 70.0).max(rect.left() + 190.0), rect.bottom()),
+                        );
+                        ui.painter().with_clip_rect(short_clip).text(
                             pos2(rect.left() + 200.0, rect.center().y),
                             Align2::LEFT_CENTER,
                             d.short_name.as_str(),
