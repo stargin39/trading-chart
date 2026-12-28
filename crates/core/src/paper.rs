@@ -1168,6 +1168,47 @@ mod tests {
     }
 
     #[test]
+    fn resize_position_adds_at_market_and_reduces_with_realized_pnl() {
+        let mut a = acct();
+        let id = a
+            .place_market(BTC, Side::Buy, 2.0, 100.0, 1, Some(90.0), Some(130.0))
+            .expect("open position");
+
+        assert!(a.resize_position(id, 3.0, 110.0, 2));
+        let p = a.positions.iter().find(|p| p.id == id).unwrap();
+        let expected_entry = (2.0 * 100.0 + 1.0 * 110.0) / 3.0;
+        assert!((p.qty - 3.0).abs() < 1e-12);
+        assert!((p.entry - expected_entry).abs() < 1e-12);
+        assert_eq!(p.stop_loss, Some(90.0));
+        assert_eq!(p.take_profit, Some(130.0));
+        assert_eq!(a.history.last().unwrap().kind, "add");
+        assert_eq!(a.history.last().unwrap().qty, 1.0);
+
+        assert!(a.resize_position(id, 1.5, 120.0, 3));
+        let p = a.positions.iter().find(|p| p.id == id).unwrap();
+        assert!((p.qty - 1.5).abs() < 1e-12);
+        assert!((a.balance - (10_000.0 + (120.0 - expected_entry) * 1.5)).abs() < 1e-9);
+        assert_eq!(a.history.last().unwrap().kind, "partial_close");
+    }
+
+    #[test]
+    fn resize_position_rejects_invalid_or_sl_tp_conflicting_changes_without_mutation() {
+        let mut a = acct();
+        let id = a
+            .place_market(BTC, Side::Buy, 1.0, 100.0, 1, Some(95.0), Some(108.0))
+            .expect("open position");
+        let before_positions = a.positions.clone();
+        let before_history = a.history.clone();
+
+        assert!(!a.resize_position(id, 0.0, 110.0, 2));
+        assert!(!a.resize_position(id, f64::NAN, 110.0, 2));
+        // Adding at 120 would move the weighted average beyond the long TP.
+        assert!(!a.resize_position(id, 2.0, 120.0, 2));
+        assert_eq!(a.positions, before_positions);
+        assert_eq!(a.history, before_history);
+    }
+
+    #[test]
     fn market_order_attaches_multi_tp_ladder_atomically() {
         let mut a = acct();
         let id = a
