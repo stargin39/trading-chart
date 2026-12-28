@@ -599,11 +599,25 @@ impl PaperAccount {
         if !valid_sl_tp(pos.side, average_entry, pos.stop_loss, pos.take_profit) {
             return false;
         }
+        // Existing unfilled targets must remain beyond the new weighted entry.
+        let ladder_valid = pos.take_profits.iter().filter(|target| !target.hit).all(|target| {
+            match pos.side {
+                Side::Buy => target.price > average_entry,
+                Side::Sell => target.price < average_entry,
+            }
+        });
+        if !ladder_valid {
+            return false;
+        }
         let Some(idx) = self.positions.iter().position(|p| p.id == id) else {
             return false;
         };
+        let allocation_scale = new_qty / pos.qty;
         self.positions[idx].qty = new_qty;
         self.positions[idx].entry = average_entry;
+        for target in self.positions[idx].take_profits.iter_mut().filter(|target| !target.hit) {
+            target.qty *= allocation_scale;
+        }
         reconcile_take_profit_allocations(&mut self.positions[idx]);
         let fill_id = self.next_id();
         self.history.push(Fill {
@@ -1189,6 +1203,35 @@ mod tests {
         assert!((p.qty - 1.5).abs() < 1e-12);
         assert!((a.balance - (10_000.0 + (120.0 - expected_entry) * 1.5)).abs() < 1e-9);
         assert_eq!(a.history.last().unwrap().kind, "partial_close");
+    }
+
+    #[test]
+    fn resize_position_scales_remaining_tp_allocations_and_preserves_direction() {
+        let mut a = acct();
+        let id = a
+            .place_market_with_ladder(
+                BTC,
+                Side::Buy,
+                2.0,
+                100.0,
+                1,
+                Some(90.0),
+                None,
+                vec![(120.0, 0.5), (130.0, 1.5)],
+            )
+            .expect("open position");
+
+        assert!(a.resize_position(id, 4.0, 110.0, 2));
+        let p = a.positions.iter().find(|p| p.id == id).unwrap();
+        assert!((p.take_profits[0].qty - 1.0).abs() < 1e-12);
+        assert!((p.take_profits[1].qty - 3.0).abs() < 1e-12);
+
+        let before = a.positions.clone();
+        let history_before = a.history.clone();
+        // A very high add price would move the average entry beyond both targets.
+        assert!(!a.resize_position(id, 5.0, 500.0, 3));
+        assert_eq!(a.positions, before);
+        assert_eq!(a.history, history_before);
     }
 
     #[test]
