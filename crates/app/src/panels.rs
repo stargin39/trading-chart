@@ -27,7 +27,7 @@ use egui::{
     Order, Painter, Rect, Response, Sense, Stroke, TopBottomPanel, ViewportCommand,
 };
 
-use rchart_core::{fmt_price, fmt_utc_datetime, AlertCondition, Timeframe};
+use rchart_core::{fmt_utc_datetime, Timeframe};
 
 use rchart_data::symbol_info;
 
