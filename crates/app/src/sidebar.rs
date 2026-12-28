@@ -34,6 +34,9 @@ pub fn right_sidebar(ctx: &Context, app: &mut App) {
         .frame(frame)
         .show(ctx, |ui| {
             ui.spacing_mut().item_spacing.y = 6.0;
+            crate::watchlist_panel::watchlist_compact(ui, app, &th);
+            hsep(ui, &th);
+
             // tabs
             let w = ui.available_width();
             let (rect, _) = ui.allocate_exact_size(vec2(w, 38.0), Sense::hover());
