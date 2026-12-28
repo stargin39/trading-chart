@@ -35,8 +35,17 @@ pub fn finalize(
     // The target starts at a 2R distance and can be adjusted immediately after placement.
     if matches!(kind, DrawingKind::LongPosition | DrawingKind::ShortPosition) && points.len() == 2 {
         let entry = points[0];
-        let risk = (points[0].price - points[1].price).abs();
+        let risk = (entry.price - points[1].price).abs();
         if risk.is_finite() && risk > 0.0 {
+            // The second click defines risk distance, not direction. Normalize
+            // the stop to the protective side so a Long cannot start with SL
+            // above entry and a Short cannot start with SL below entry.
+            let stop_price = if kind == DrawingKind::LongPosition {
+                entry.price - risk
+            } else {
+                entry.price + risk
+            };
+            points[1].price = stop_price;
             let target_price = if kind == DrawingKind::LongPosition {
                 entry.price + risk * 2.0
             } else {
