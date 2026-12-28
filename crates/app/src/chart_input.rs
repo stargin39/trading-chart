@@ -422,13 +422,15 @@ pub fn handle(
                         }
                         let ox = geom.x(ts_to_index(data, o.ts, tf));
                         let oy = geom.y(o.price);
-                        let is_position_target = matches!(
+                        let is_position_handle = matches!(
                             d.kind,
                             DrawingKind::LongPosition | DrawingKind::ShortPosition
-                        ) && hh == Some(2);
-                        // TP is a price-level handle, not a free corner: keep it on
-                        // the right edge of the position tool while dragging vertically.
-                        let nx = if is_position_target {
+                        ) && hh.is_some();
+                        let is_position_target = is_position_handle && hh == Some(2);
+                        // Position-tool handles edit price levels only. Keep every
+                        // selected handle anchored to its original candle so diagonal
+                        // pointer motion cannot skew the box or move its levels sideways.
+                        let nx = if is_position_handle {
                             ox
                         } else {
                             (ox + dx).clamp(plot.left(), plot.right())
@@ -441,7 +443,7 @@ pub fn handle(
                             // cannot separate across the entry price.
                             np = clamp_position_target(d.kind, d.points[0].price, np);
                         }
-                        let nts = if is_position_target {
+                        let nts = if is_position_handle {
                             o.ts
                         } else {
                             index_to_ts(data, geom.idx_at(nx), tf)
