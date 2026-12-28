@@ -915,7 +915,11 @@ impl App {
 
     /// Refresh the active global forex-session label.
     pub fn refresh_market_session(&mut self) {
-        self.market_session = market_session_label(now_ms());
+        self.market_session = if symbol_info(&self.symbol).is_crypto() {
+            "24/7 Market".into()
+        } else {
+            market_session_label(now_ms())
+        };
     }
 
     fn initial_load(&mut self) {
@@ -2503,22 +2507,6 @@ impl App {
         self.next_workspace_id += 1;
         self.workspaces.push(ws);
         self.active_workspace = Some(self.workspaces.len() - 1);
-        match kind {
-            WorkspaceKind::TradingAccount => {
-                self.right_open = true;
-                self.right_tab = RightTab::Paper;
-                self.dialog = Dialog::None;
-            }
-            WorkspaceKind::Backtesting => {
-                self.dialog = Dialog::Backtest;
-            }
-            WorkspaceKind::StrategyLab => {
-                self.dialog = Dialog::StrategyLab;
-            }
-            WorkspaceKind::Chart => {
-                self.dialog = Dialog::None;
-            }
-        }
         self.new_workspace_open = false;
         self.new_workspace_name.clear();
         match kind {
@@ -2532,7 +2520,7 @@ impl App {
                 self.dialog = Dialog::None;
             }
             WorkspaceKind::Backtesting => self.dialog = Dialog::Backtest,
-            WorkspaceKind::StrategyLab => self.dialog = Dialog::Backtest,
+            WorkspaceKind::StrategyLab => self.dialog = Dialog::StrategyLab,
         }
         self.mark_dirty();
     }
