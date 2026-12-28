@@ -2688,17 +2688,15 @@ impl App {
         // Keep one encrypted token per OANDA environment. Account IDs are
         // discovered from the provider and selected independently below.
         if !self.broker_token_input.is_empty() {
-            if let Err(e) = CredentialStore::save_token("__default__", &self.broker_token_input) {
+            if let Err(e) = CredentialStore::save_default_token(&self.broker_token_input, self.broker_practice) {
                 self.broker_status = format!("Keyring error: {}", e);
                 return;
             }
         }
-        let token_key = if self.broker_account_id.trim().is_empty() {
-            "__default__"
-        } else {
-            self.broker_account_id.as_str()
-        };
-        let token = match CredentialStore::load_token(token_key) {
+        let token = match CredentialStore::load_token_for_environment(
+            &self.broker_account_id,
+            self.broker_practice,
+        ) {
             Ok(Some(t)) => t,
             Ok(None) => {
                 self.broker_status = "No OANDA token stored".into();
