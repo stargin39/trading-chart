@@ -5,7 +5,7 @@
 use crate::{symbol_info, Ticker};
 use rchart_core::{Candle, Timeframe};
 use serde_json::Value;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
 use std::time::Duration;
@@ -29,7 +29,25 @@ fn agent() -> ureq::Agent {
         .build()
 }
 
+// A 429/418 response applies to the API client, not just one endpoint.
+ // Share the cooldown across every worker so concurrent requests do not keep
+ // hammering alternate Binance hosts after the account has been rate limited.
+static RATE_LIMIT_UNTIL_MS: AtomicI64 = AtomicI64::new(0);
+
+fn unix_now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis().min(i64::MAX as u128) as i64)
+        .unwrap_or(0)
+}
+
 fn get_json(path_and_query: &str) -> Result<Value, String> {
+    let now = unix_now_ms();
+    let blocked_until = RATE_LIMIT_UNTIL_MS.load(Ordering::SeqCst);
+    if blocked_until > now {
+        let wait_secs = (blocked_until - now + 999) / 1000;
+        return Err(format!("Binance REST is cooling down after rate limiting; retry in about {wait_secs}s"));
+    }
     let a = agent();
     let mut last_err = String::from("no host tried");
     for host in REST_HOSTS {
@@ -39,14 +57,26 @@ fn get_json(path_and_query: &str) -> Result<Value, String> {
                 Ok(v) => return Ok(v),
                 Err(e) => last_err = format!("{host}: invalid response: {e}"),
             },
-            Err(e) => {
-                last_err = format!("{host}: {e}");
-                // A rate-limit response applies to the client, not just this host.
-                // Do not fan the same request out across every fallback endpoint.
-                if last_err.contains("429") || last_err.contains("418") {
-                    return Err(format!("Binance rate limited this request; retry after a short pause ({last_err})"));
+            Err(ureq::Error::Status(code, response)) => {
+                last_err = format!("{host}: HTTP {code}");
+                if code == 429 || code == 418 {
+                    // Binance supplies Retry-After in seconds on rate-limit responses.
+                    // Use conservative defaults if the header is absent or malformed.
+                    let default_wait_ms = if code == 418 { 10 * 60 * 1000 } else { 60 * 1000 };
+                    let wait_ms = response
+                        .header("Retry-After")
+                        .and_then(|value| value.trim().parse::<i64>().ok())
+                        .filter(|seconds| *seconds > 0)
+                        .map(|seconds| seconds.saturating_mul(1000))
+                        .unwrap_or(default_wait_ms);
+                    RATE_LIMIT_UNTIL_MS.fetch_max(
+                        unix_now_ms().saturating_add(wait_ms),
+                        Ordering::SeqCst,
+                    );
+                    return Err(format!("Binance HTTP {code}: REST requests paused for about {}s", (wait_ms + 999) / 1000));
                 }
             },
+            Err(e) => last_err = format!("{host}: {e}"),
         }
     }
     Err(last_err)
