@@ -878,8 +878,8 @@ pub fn top_bar(ctx: &Context, app: &mut App) {
                     if flat_icon_btn(
                         ui,
                         &th,
-                        Icon::Bell,
-                        "Alerts",
+                        Icon::Paper,
+                        "Manage alerts",
                         app.dialog == Dialog::Alerts,
                         true,
                         30.0,
