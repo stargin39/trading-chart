@@ -11,9 +11,8 @@ use rchart_core::{
 };
 use rchart_data::{
     config_dir, default_watchlist, fetch_klines, fetch_klines_cached, fetch_klines_range,
-    fetch_tickers,
-    load_cached_klines, save_cached_klines, spawn_stream, symbol_info, validate_contract_qty,
-    ContractSpec, StreamEvent, StreamHandle, Ticker,
+    fetch_tickers, load_cached_klines, save_cached_klines, spawn_stream, symbol_info,
+    validate_contract_qty, ContractSpec, StreamEvent, StreamHandle, Ticker,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -158,7 +157,12 @@ pub enum RightTab {
 }
 
 impl RightTab {
-    pub const ALL: [RightTab; 4] = [RightTab::Details, RightTab::Paper, RightTab::History, RightTab::Broker];
+    pub const ALL: [RightTab; 4] = [
+        RightTab::Details,
+        RightTab::Paper,
+        RightTab::History,
+        RightTab::Broker,
+    ];
     pub fn label(self) -> &'static str {
         match self {
             RightTab::Details => "Details",
@@ -1242,7 +1246,11 @@ impl App {
     // ------------------------------------------------------------------ toasts
 
     pub fn record_alert_history(&mut self, symbol: String, message: String, timestamp: Ts) {
-        self.alert_history.push(AlertHistoryEntry { timestamp, symbol, message });
+        self.alert_history.push(AlertHistoryEntry {
+            timestamp,
+            symbol,
+            message,
+        });
         if self.alert_history.len() > 100 {
             let excess = self.alert_history.len() - 100;
             self.alert_history.drain(0..excess);
@@ -1675,8 +1683,15 @@ impl App {
         }
     }
 
-
-    fn evaluate_drawing_alerts(&mut self, symbol: &str, high: f64, low: f64, last: f64, prev: Option<f64>, ts: Ts) {
+    fn evaluate_drawing_alerts(
+        &mut self,
+        symbol: &str,
+        high: f64,
+        low: f64,
+        last: f64,
+        prev: Option<f64>,
+        ts: Ts,
+    ) {
         if symbol != self.symbol || self.replay.active {
             return;
         }
@@ -1685,40 +1700,78 @@ impl App {
         let mut notices = Vec::new();
         let mut play_sound = false;
         let mut seen = std::collections::HashSet::new();
-        for drawing in drawings.iter().filter(|d| d.visible && !d.points.is_empty()) {
+        for drawing in drawings
+            .iter()
+            .filter(|d| d.visible && !d.points.is_empty())
+        {
             seen.insert(drawing.id);
             let state = self.drawing_alert_states.entry(drawing.id).or_insert(0);
             let p = &drawing.points;
             match drawing.kind {
-                DrawingKind::TrendLine | DrawingKind::Ray | DrawingKind::ExtendedLine if p.len() >= 2 => {
+                DrawingKind::TrendLine | DrawingKind::Ray | DrawingKind::ExtendedLine
+                    if p.len() >= 2 =>
+                {
                     let dt = p[1].ts - p[0].ts;
-                    if dt.abs() <= f64::EPSILON { continue; }
+                    if dt.abs() <= f64::EPSILON {
+                        continue;
+                    }
                     let now_ts = ts as f64;
                     let in_range = match drawing.kind {
-                        DrawingKind::TrendLine => now_ts >= p[0].ts.min(p[1].ts) && now_ts <= p[0].ts.max(p[1].ts),
-                        DrawingKind::Ray => if dt > 0.0 { now_ts >= p[0].ts } else { now_ts <= p[0].ts },
+                        DrawingKind::TrendLine => {
+                            now_ts >= p[0].ts.min(p[1].ts) && now_ts <= p[0].ts.max(p[1].ts)
+                        }
+                        DrawingKind::Ray => {
+                            if dt > 0.0 {
+                                now_ts >= p[0].ts
+                            } else {
+                                now_ts <= p[0].ts
+                            }
+                        }
                         DrawingKind::ExtendedLine => true,
                         _ => false,
                     };
-                    if !in_range { *state = 0; continue; }
+                    if !in_range {
+                        *state = 0;
+                        continue;
+                    }
                     let level = p[0].price + (now_ts - p[0].ts) / dt * (p[1].price - p[0].price);
-                    if !level.is_finite() { continue; }
+                    if !level.is_finite() {
+                        continue;
+                    }
                     let touched = low <= level && high >= level;
                     if touched
                         && (drawing.alert_enabled || settings.trend_line.alert_on_touch)
                         && (*state & 1 == 0)
                     {
-                        notices.push(format!("{} · Trend line touched at {}", symbol, fmt_price_auto(level)));
+                        notices.push(format!(
+                            "{} · Trend line touched at {}",
+                            symbol,
+                            fmt_price_auto(level)
+                        ));
                         if drawing.alert_enabled && settings.trend_line.sound {
                             play_sound = true;
                         }
                     }
-                    if touched { *state |= 1; } else { *state &= !1; }
-                    let crossed = prev.map(|v| (v < level && last >= level) || (v > level && last <= level)).unwrap_or(false);
-                    if crossed && settings.trend_line.alert_on_break && (*state & 2 == 0) {
-                        notices.push(format!("{} · Trend line broken at {}", symbol, fmt_price_auto(last)));
+                    if touched {
+                        *state |= 1;
+                    } else {
+                        *state &= !1;
                     }
-                    if crossed { *state |= 2; } else if !touched { *state &= !2; }
+                    let crossed = prev
+                        .map(|v| (v < level && last >= level) || (v > level && last <= level))
+                        .unwrap_or(false);
+                    if crossed && settings.trend_line.alert_on_break && (*state & 2 == 0) {
+                        notices.push(format!(
+                            "{} · Trend line broken at {}",
+                            symbol,
+                            fmt_price_auto(last)
+                        ));
+                    }
+                    if crossed {
+                        *state |= 2;
+                    } else if !touched {
+                        *state &= !2;
+                    }
                 }
                 DrawingKind::HorizontalLine | DrawingKind::HorizontalRay
                     if drawing.alert_enabled || settings.horizontal_line.alert_on_touch =>
@@ -1726,16 +1779,26 @@ impl App {
                     let level = p[0].price;
                     let touched = low <= level && high >= level;
                     if touched && *state & 1 == 0 {
-                        notices.push(format!("{} · Horizontal level touched at {}", symbol, fmt_price_auto(level)));
+                        notices.push(format!(
+                            "{} · Horizontal level touched at {}",
+                            symbol,
+                            fmt_price_auto(level)
+                        ));
                         if drawing.alert_enabled && settings.horizontal_line.sound {
                             play_sound = true;
                         }
                     }
-                    if touched { *state |= 1; } else { *state &= !1; }
+                    if touched {
+                        *state |= 1;
+                    } else {
+                        *state &= !1;
+                    }
                 }
                 DrawingKind::ParallelChannel if p.len() >= 3 => {
                     let dt = p[1].ts - p[0].ts;
-                    if dt.abs() <= f64::EPSILON { continue; }
+                    if dt.abs() <= f64::EPSILON {
+                        continue;
+                    }
                     let base = p[0].price + (ts as f64 - p[0].ts) / dt * (p[1].price - p[0].price);
                     let offset = p[2].price - p[0].price;
                     let a = base.min(base + offset);
@@ -1746,7 +1809,11 @@ impl App {
                         && (drawing.alert_enabled || settings.channel.alert_on_upper_touch)
                         && *state & 1 == 0
                     {
-                        notices.push(format!("{} · Channel upper boundary touched at {}", symbol, fmt_price_auto(b)));
+                        notices.push(format!(
+                            "{} · Channel upper boundary touched at {}",
+                            symbol,
+                            fmt_price_auto(b)
+                        ));
                         if drawing.alert_enabled && settings.channel.sound {
                             play_sound = true;
                         }
@@ -1755,19 +1822,34 @@ impl App {
                         && (drawing.alert_enabled || settings.channel.alert_on_lower_touch)
                         && *state & 2 == 0
                     {
-                        notices.push(format!("{} · Channel lower boundary touched at {}", symbol, fmt_price_auto(a)));
+                        notices.push(format!(
+                            "{} · Channel lower boundary touched at {}",
+                            symbol,
+                            fmt_price_auto(a)
+                        ));
                         if drawing.alert_enabled && settings.channel.sound {
                             play_sound = true;
                         }
                     }
-                    if upper_touch { *state |= 1; } else { *state &= !1; }
-                    if lower_touch { *state |= 2; } else { *state &= !2; }
-                    let was_inside = prev.map(|v| v >= a && v <= b).unwrap_or(true);
-                    let is_above = last > b;
-                    let is_below = last < a;
-                    if settings.channel.alert_on_breakout && was_inside && (is_above || is_below) {
-                        let label = if is_above { "upside" } else { "downside" };
-                        notices.push(format!("{} · Channel {} breakout at {}", symbol, label, fmt_price_auto(last)));
+                    if upper_touch {
+                        *state |= 1;
+                    } else {
+                        *state &= !1;
+                    }
+                    if lower_touch {
+                        *state |= 2;
+                    } else {
+                        *state &= !2;
+                    }
+                    if settings.channel.alert_on_breakout {
+                        if let Some(direction) = channel_breakout(state, prev, last, a, b) {
+                            notices.push(format!(
+                                "{} · Channel {} breakout at {}",
+                                symbol,
+                                direction,
+                                fmt_price_auto(last)
+                            ));
+                        }
                     }
                 }
                 _ => {}
@@ -1784,7 +1866,62 @@ impl App {
             play_alert_sound();
         }
     }
+}
 
+/// Decide whether a parallel-channel breakout notice should be emitted.
+///
+/// `state` bit 4 latches the current excursion with hysteresis: once a
+/// breakout has fired, the price must move back inside the channel by a
+/// quarter of its width before another breakout can fire, so a price
+/// wobbling on the boundary cannot repeat the alert on every tick. There is
+/// no alarm on the very first update (no previous close to compare against)
+/// and none while the price simply stays outside a latched excursion.
+/// Returns the direction label ("upside"/"downside") or None when quiet.
+fn channel_breakout(
+    state: &mut u8,
+    prev: Option<f64>,
+    last: f64,
+    lower: f64,
+    upper: f64,
+) -> Option<&'static str> {
+    let inside = last >= lower && last <= upper;
+    let margin = (upper - lower).abs() * 0.25;
+    let deep_inside = last >= lower + margin && last <= upper - margin;
+    let latched = *state & 4 != 0;
+    let fired = match (prev, latched) {
+        (None, _) => None,
+        (Some(_), true) => None,
+        (Some(p), false) => {
+            let was_inside = p >= lower && p <= upper;
+            if was_inside && !inside {
+                if last > upper {
+                    Some("upside")
+                } else if last < lower {
+                    Some("downside")
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        }
+    };
+    if fired.is_some() {
+        *state |= 4;
+    } else if deep_inside {
+        *state &= !4;
+    }
+    fired
+}
+
+/// Whether the sum of a pre-submission TP ladder fits within the order's
+/// base-unit quantity (within a float tolerance).
+fn tp_ladder_within_order(order_qty: f64, targets: &[(f64, f64)]) -> bool {
+    let total: f64 = targets.iter().map(|(_, qty)| qty).sum();
+    total.is_finite() && total <= order_qty + 1e-9
+}
+
+impl App {
     pub fn current_price(&self) -> Option<f64> {
         self.last_price
             .or_else(|| self.tickers.get(&self.symbol).map(|t| t.last))
@@ -2179,6 +2316,13 @@ impl App {
                 return;
             }
             tp_targets.push((target_price, target_qty));
+        }
+        if !tp_ladder_within_order(qty, &tp_targets) {
+            self.paper_msg = Some((
+                "The TP ladder quantities must not exceed the order quantity".into(),
+                false,
+            ));
+            return;
         }
         let long = self.paper_side == Side::Buy;
         if let Some(sl) = sl {
@@ -2715,7 +2859,7 @@ impl App {
                 self.dialog = crate::dialogs::Dialog::Backtest;
             }
             WorkspaceKind::StrategyLab => {
-                self.dialog = crate::dialogs::Dialog::Backtest;
+                self.dialog = crate::dialogs::Dialog::StrategyLab;
             }
         }
         self.drawings.next_id = self
@@ -2822,7 +2966,10 @@ fn play_alert_sound() {
             "/usr/share/sounds/freedesktop/stereo/message.oga",
         ] {
             if std::path::Path::new(path).exists()
-                && std::process::Command::new("paplay").arg(path).spawn().is_ok()
+                && std::process::Command::new("paplay")
+                    .arg(path)
+                    .spawn()
+                    .is_ok()
             {
                 return;
             }
@@ -2932,75 +3079,172 @@ mod tests {
         assert_eq!(forex.base_to_qty(123.456), 123.456);
         assert!(validate_contract_qty(forex.spec.as_ref(), 1.0).is_ok());
     }
-}
 
-    fn range_candle(ts: i64) -> Candle {
-        Candle { ts, open: 1.0, high: 2.0, low: 0.5, close: 1.5, volume: 10.0 }
+    #[test]
+    fn channel_breakout_has_no_false_alarm_on_the_first_update() {
+        let mut state = 0u8;
+        // Price starts outside the channel: no baseline, so no alarm.
+        assert_eq!(channel_breakout(&mut state, None, 110.0, 90.0, 100.0), None);
+        assert_eq!(state & 4, 0);
+        // Still outside with a baseline: it never was inside, so no alarm.
+        assert_eq!(
+            channel_breakout(&mut state, Some(110.0), 111.0, 90.0, 100.0),
+            None
+        );
     }
 
     #[test]
-    fn historical_range_responses_are_isolated_and_stale_results_are_ignored() {
-        let mut backtest = BacktestUiState::default();
-        let mut strategy_lab = BacktestUiState::default();
-        backtest.range_request_id = 1;
-        backtest.range_loading = true;
-        strategy_lab.range_request_id = 1;
-        strategy_lab.range_loading = true;
-
-        apply_backtest_range_msg(
-            &mut strategy_lab,
-            1,
-            "BTCUSDT".into(),
-            Timeframe::H1,
-            Ok(vec![range_candle(1), range_candle(2)]),
+    fn channel_breakout_fires_once_per_excursion_and_survives_boundary_wobble() {
+        let mut state = 0u8;
+        // Inside -> above the upper boundary: one upside alarm.
+        assert_eq!(
+            channel_breakout(&mut state, Some(99.0), 101.0, 90.0, 100.0),
+            Some("upside")
         );
-        assert_eq!(strategy_lab.range_candles.len(), 2);
-        assert_eq!(strategy_lab.range_symbol, "BTCUSDT");
-        assert!(!strategy_lab.range_loading);
-        assert!(backtest.range_loading);
-        assert!(backtest.range_candles.is_empty());
-
-        strategy_lab.range_request_id = 2;
-        strategy_lab.range_loading = true;
-        apply_backtest_range_msg(
-            &mut strategy_lab,
-            1,
-            "BTCUSDT".into(),
-            Timeframe::H1,
-            Err("stale failure".into()),
+        // Staying outside must not repeat the alert.
+        assert_eq!(
+            channel_breakout(&mut state, Some(101.0), 103.0, 90.0, 100.0),
+            None
         );
-        assert_eq!(strategy_lab.range_candles.len(), 2);
-        assert!(strategy_lab.range_loading);
-        assert!(strategy_lab.range_error.is_none());
-
-        backtest.report = Some(rchart_core::BacktestReport {
-            initial_balance: 100.0,
-            final_balance: 100.0,
-            net_profit: 0.0,
-            return_pct: 0.0,
-            max_drawdown: 0.0,
-            max_drawdown_pct: 0.0,
-            total_trades: 0,
-            winning_trades: 0,
-            losing_trades: 0,
-            win_rate_pct: 0.0,
-            profit_factor: None,
-            equity_curve: Vec::new(),
-            trades: Vec::new(),
-        });
-        apply_backtest_range_msg(
-            &mut backtest,
-            1,
-            "BTCUSDT".into(),
-            Timeframe::H1,
-            Err("API down".into()),
+        // Wobbling just across the boundary stays within the hysteresis band,
+        // so it must not re-arm the alert either.
+        assert_eq!(
+            channel_breakout(&mut state, Some(103.0), 99.5, 90.0, 100.0),
+            None
         );
-        assert!(backtest.report.is_none());
-        assert_eq!(backtest.start_index, 0);
-        assert_eq!(backtest.end_index, 0);
-        assert_eq!(backtest.range_error.as_deref(), Some("API down"));
-        assert_eq!(strategy_lab.range_candles.len(), 2);
+        assert_eq!(
+            channel_breakout(&mut state, Some(99.5), 100.5, 90.0, 100.0),
+            None
+        );
+        assert_eq!(
+            channel_breakout(&mut state, Some(100.5), 99.5, 90.0, 100.0),
+            None
+        );
+        assert_eq!(state & 4, 4);
+        // Only a move deep inside the channel re-arms the alert.
+        assert_eq!(
+            channel_breakout(&mut state, Some(99.5), 95.0, 90.0, 100.0),
+            None
+        );
+        assert_eq!(state & 4, 0);
+        assert_eq!(
+            channel_breakout(&mut state, Some(95.0), 101.0, 90.0, 100.0),
+            Some("upside")
+        );
     }
+
+    #[test]
+    fn channel_breakout_reports_downside_and_zero_width_channels() {
+        let mut state = 0u8;
+        assert_eq!(
+            channel_breakout(&mut state, Some(91.0), 89.0, 90.0, 100.0),
+            Some("downside")
+        );
+        assert_eq!(
+            channel_breakout(&mut state, Some(89.0), 88.0, 90.0, 100.0),
+            None
+        );
+        // Zero-width channel: leaving the line is still a breakout, and any
+        // return to the line re-arms it.
+        let mut state = 0u8;
+        assert_eq!(
+            channel_breakout(&mut state, Some(100.0), 100.5, 100.0, 100.0),
+            Some("upside")
+        );
+        assert_eq!(
+            channel_breakout(&mut state, Some(100.5), 100.0, 100.0, 100.0),
+            None
+        );
+        assert_eq!(
+            channel_breakout(&mut state, Some(100.0), 100.5, 100.0, 100.0),
+            Some("upside")
+        );
+    }
+
+    #[test]
+    fn tp_ladder_quantities_must_fit_the_order_quantity() {
+        assert!(tp_ladder_within_order(1.0, &[]));
+        assert!(tp_ladder_within_order(1.0, &[(110.0, 0.5), (120.0, 0.5)]));
+        assert!(tp_ladder_within_order(1.0, &[(110.0, 0.999_999_9)]));
+        assert!(!tp_ladder_within_order(1.0, &[(110.0, 0.7), (120.0, 0.5)]));
+        assert!(!tp_ladder_within_order(1.0, &[(110.0, f64::NAN)]));
+    }
+}
+
+fn range_candle(ts: i64) -> Candle {
+    Candle {
+        ts,
+        open: 1.0,
+        high: 2.0,
+        low: 0.5,
+        close: 1.5,
+        volume: 10.0,
+    }
+}
+
+#[test]
+fn historical_range_responses_are_isolated_and_stale_results_are_ignored() {
+    let mut backtest = BacktestUiState::default();
+    let mut strategy_lab = BacktestUiState::default();
+    backtest.range_request_id = 1;
+    backtest.range_loading = true;
+    strategy_lab.range_request_id = 1;
+    strategy_lab.range_loading = true;
+
+    apply_backtest_range_msg(
+        &mut strategy_lab,
+        1,
+        "BTCUSDT".into(),
+        Timeframe::H1,
+        Ok(vec![range_candle(1), range_candle(2)]),
+    );
+    assert_eq!(strategy_lab.range_candles.len(), 2);
+    assert_eq!(strategy_lab.range_symbol, "BTCUSDT");
+    assert!(!strategy_lab.range_loading);
+    assert!(backtest.range_loading);
+    assert!(backtest.range_candles.is_empty());
+
+    strategy_lab.range_request_id = 2;
+    strategy_lab.range_loading = true;
+    apply_backtest_range_msg(
+        &mut strategy_lab,
+        1,
+        "BTCUSDT".into(),
+        Timeframe::H1,
+        Err("stale failure".into()),
+    );
+    assert_eq!(strategy_lab.range_candles.len(), 2);
+    assert!(strategy_lab.range_loading);
+    assert!(strategy_lab.range_error.is_none());
+
+    backtest.report = Some(rchart_core::BacktestReport {
+        initial_balance: 100.0,
+        final_balance: 100.0,
+        net_profit: 0.0,
+        return_pct: 0.0,
+        max_drawdown: 0.0,
+        max_drawdown_pct: 0.0,
+        total_trades: 0,
+        winning_trades: 0,
+        losing_trades: 0,
+        win_rate_pct: 0.0,
+        profit_factor: None,
+        equity_curve: Vec::new(),
+        trades: Vec::new(),
+    });
+    apply_backtest_range_msg(
+        &mut backtest,
+        1,
+        "BTCUSDT".into(),
+        Timeframe::H1,
+        Err("API down".into()),
+    );
+    assert!(backtest.report.is_none());
+    assert_eq!(backtest.start_index, 0);
+    assert_eq!(backtest.end_index, 0);
+    assert_eq!(backtest.range_error.as_deref(), Some("API down"));
+    assert_eq!(strategy_lab.range_candles.len(), 2);
+}
 
 // Re-export some core types for convenience in sibling modules.
 pub type _Fill = Fill;
