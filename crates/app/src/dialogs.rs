@@ -500,8 +500,8 @@ fn backtest_dialog(ctx: &egui::Context, app: &mut App, strategy_lab: bool) {
                         }
                         ui.end_row();
                         for trade in report.trades.iter().rev().take(100) {
-                            ui.label(trade.entry_ts.to_string());
-                            ui.label(trade.exit_ts.to_string());
+                            ui.label(fmt_utc_datetime(trade.entry_ts));
+                            ui.label(fmt_utc_datetime(trade.exit_ts));
                             ui.label(format!("{:?}", trade.side));
                             ui.label(format!("{:.5}", trade.entry_price));
                             ui.label(format!("{:.5}", trade.exit_price));
@@ -622,7 +622,18 @@ fn backtest_dialog(ctx: &egui::Context, app: &mut App, strategy_lab: bool) {
             }
             Err(error) => {
                 app.backtest_ui.report = None;
-                app.backtest_ui.error = Some(format!("Backtest could not run: {:?}", error));
+                let reason = match error {
+                    rchart_core::BacktestError::InvalidConfig => {
+                        "initial balance must be greater than 0 and spread, slippage and commission cannot be negative"
+                    }
+                    rchart_core::BacktestError::InvalidCandles => {
+                        "the candles in the selected range are not valid"
+                    }
+                    rchart_core::BacktestError::InvalidSignal => {
+                        "check the strategy settings: fast period must be below slow period, RSI period must be at least 2, oversold must be below overbought (both between 0 and 100), quantity must be positive, and stop loss / take profit must be greater than 0% and less than 100%"
+                    }
+                };
+                app.backtest_ui.error = Some(format!("Backtest could not run: {reason}."));
             }
         }
     }
