@@ -1955,7 +1955,7 @@ pub fn drawing_toolbar(
                             }
                             vsep(ui, &th, 26.0);
                         }
-                        if matches!(d_kind, DrawingKind::TrendLine | DrawingKind::Ray | DrawingKind::ExtendedLine) {
+                        if matches!(d_kind, DrawingKind::TrendLine | DrawingKind::Ray | DrawingKind::ExtendedLine | DrawingKind::HorizontalLine | DrawingKind::HorizontalRay | DrawingKind::ParallelChannel) {
                             if icon_btn(
                                 ui,
                                 Icon::Bell,
