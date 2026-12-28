@@ -779,7 +779,7 @@ fn risk_settings_panel(ui: &mut Ui, app: &mut App, th: &Theme) {
         });
 }
 
-fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
+pub fn paper_order_ticket(ui: &mut Ui, app: &mut App, th: &Theme) {
     let w = ui.available_width();
     let prices = app.paper_prices();
     let unreal = app.paper.unrealized_all(&prices);
@@ -1454,7 +1454,21 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
     }
     ui.add_space(10.0);
 
-    // ---------------- positions
+    }
+
+fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
+    // The Trade dock is intentionally positions-only. Order entry lives in
+    // its own ticket so the open-position manager stays compact and focused.
+    let pnl_col = |v: f64| {
+        if v > 0.0 {
+            th.p.up
+        } else if v < 0.0 {
+            th.p.down
+        } else {
+            th.p.text
+        }
+    };
+// ---------------- positions
     ui.horizontal(|ui| {
         label(
             ui,
@@ -1463,13 +1477,16 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
             true,
             th.p.text_faint,
         );
-        if !app.paper.positions.is_empty() {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if btn_small(ui, "Close all", false, true, th).clicked() {
-                    app.close_all_paper();
-                }
-            });
-        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if btn_small(ui, "New order", true, true, th).clicked() {
+                app.dialog = Dialog::OrderTicket;
+            }
+            if !app.paper.positions.is_empty()
+                && btn_small(ui, "Close all", false, true, th).clicked()
+            {
+                app.close_all_paper();
+            }
+        });
     });
     ui.add_space(4.0);
     let mut close_id: Option<u64> = None;
