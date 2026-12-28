@@ -2475,6 +2475,23 @@ impl App {
         }
     }
 
+    pub fn resize_paper_position(&mut self, id: u64, new_qty: f64) {
+        let Some(pos) = self.paper.positions.iter().find(|p| p.id == id).cloned() else {
+            return;
+        };
+        let Some(price) = self.symbol_price(&pos.symbol) else {
+            self.paper_msg = Some(("No current quote is available for this position".into(), false));
+            return;
+        };
+        if self.paper.resize_position(id, new_qty, price, now_ms()) {
+            self.paper_msg = Some(("Position volume updated".into(), true));
+            self.mark_dirty();
+            self.toast("Position volume updated");
+        } else {
+            self.paper_msg = Some(("Invalid volume or the new average entry conflicts with SL/TP".into(), false));
+        }
+    }
+
     /// Close every open paper position at its latest known price.
     pub fn close_all_paper(&mut self) {
         let positions = self.paper.positions.clone();
