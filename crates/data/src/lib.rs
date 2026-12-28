@@ -349,8 +349,12 @@ pub fn fetch_klines_cached(
             .unwrap_or(last_ts);
         if now > last_ts {
             let bar_ms = tf.as_secs() * 1000;
-            let start = refresh_start_ms(last_ts, now, bar_ms, 100_000);
-            binance::fetch_klines_range(symbol, tf, start, now, 100_000)?
+            let refresh_limit = limit.clamp(1, 5_000);
+            let start = refresh_start_ms(last_ts, now, bar_ms, refresh_limit);
+            match binance::fetch_klines_range(symbol, tf, start, now, refresh_limit) {
+                Ok(candles) => candles,
+                Err(_) => return Ok(cached.into_iter().rev().take(limit).collect::<Vec<_>>().into_iter().rev().collect()),
+            }
         } else {
             Vec::new()
         }
