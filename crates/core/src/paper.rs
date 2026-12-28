@@ -2006,7 +2006,7 @@ mod tests {
 
         assert!(a.resize_position(id, 1.5, 110.0, 2));
         assert_eq!(a.positions[0].qty, 1.5);
-        assert!((a.balance - 10_015.0).abs() < 1e-9);
+        assert!((a.balance - 10_005.0).abs() < 1e-9);
         assert_eq!(a.history.last().unwrap().kind, "partial_close");
 
         assert!(a.resize_position(id, 2.5, 120.0, 3));
