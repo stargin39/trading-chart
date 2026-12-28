@@ -120,6 +120,21 @@ fn alerts_dialog(ctx: &egui::Context, app: &mut App) {
         .frame(window_frame(&th))
         .show(ctx, |ui| {
             header(ui, "Alerts & recent triggers", &th, &mut close);
+            let (mut sound_enabled, mut sound_volume) = crate::sounds::get_preferences();
+            let mut sound_settings_changed = false;
+            ui.horizontal(|ui| {
+                sound_settings_changed |= ui.checkbox(&mut sound_enabled, "Alert sounds").changed();
+                ui.label(RichText::new("Enable / disable").size(10.0).color(th.p.text_muted));
+            });
+            ui.horizontal(|ui| {
+                label(ui, "Volume", 10.5, true, th.p.text_muted);
+                sound_settings_changed |= ui.add(egui::Slider::new(&mut sound_volume, 0.0..=1.0)
+                    .show_value(true).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)))
+                    .changed();
+            });
+            if sound_settings_changed {
+                crate::sounds::set_preferences(sound_enabled, sound_volume);
+            }
             ui.horizontal_wrapped(|ui| {
                 label(ui, "Sound test", 10.5, true, th.p.text_muted);
                 for (title, sound) in [
