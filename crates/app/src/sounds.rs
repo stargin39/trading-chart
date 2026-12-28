@@ -1,7 +1,6 @@
 //! Original synthesized notification tones for RustChart. No external audio files or codecs required.
 
 use std::f32::consts::TAU;
-use std::io::Write;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -85,14 +84,12 @@ pub fn play(kind: SoundKind) {
         let players: &[(&str, &[&str])] = &[("afplay", &[])];
         #[cfg(target_os = "windows")]
         let players: &[(&str, &[&str])] = &[];
-        let mut played = false;
         #[cfg(not(target_os = "windows"))]
         for (program, args) in players {
             let mut command = Command::new(program);
             command.args(*args).arg(&path).stdout(Stdio::null()).stderr(Stdio::null());
             if let Ok(mut child) = command.spawn() {
                 let _ = child.wait();
-                played = true;
                 break;
             }
         }
@@ -100,11 +97,10 @@ pub fn play(kind: SoundKind) {
         {
             let escaped = path.to_string_lossy().replace('\'', "''");
             let script = format!("(New-Object Media.SoundPlayer '{}').PlaySync()", escaped);
-            played = Command::new("powershell")
+            let _ = Command::new("powershell")
                 .args(["-NoProfile", "-Command", &script])
                 .stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok();
         }
         let _ = std::fs::remove_file(path);
-        let _ = played;
     });
 }
