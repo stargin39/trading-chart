@@ -76,14 +76,13 @@ pub fn play(kind: SoundKind) {
         }
         #[cfg(target_os = "linux")]
         let players: &[(&str, &[&str])] = &[
+            ("pw-play", &[]),
             ("paplay", &[]),
             ("aplay", &[]),
             ("ffplay", &["-nodisp", "-autoexit", "-loglevel", "quiet"]),
         ];
         #[cfg(target_os = "macos")]
         let players: &[(&str, &[&str])] = &[("afplay", &[])];
-        #[cfg(target_os = "windows")]
-        let players: &[(&str, &[&str])] = &[];
         #[cfg(not(target_os = "windows"))]
         for (program, args) in players {
             let mut command = Command::new(program);
