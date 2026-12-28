@@ -2455,6 +2455,9 @@ impl App {
         match res {
             Some(msg) => {
                 self.paper_msg = Some((msg.clone(), true));
+                if matches!(self.paper_type, OrderType::Market) {
+                    crate::sounds::play(crate::sounds::SoundKind::OrderFilled);
+                }
                 self.toast(msg);
                 self.mark_dirty();
                 // Make sure price updates reach this symbol even if it is not
