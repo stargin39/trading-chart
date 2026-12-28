@@ -594,9 +594,15 @@ impl PaperAccount {
         if new_qty < pos.qty {
             return self.close_position_partial(id, pos.qty - new_qty, price, ts);
         }
+        if !pos.qty.is_finite() || pos.qty <= 0.0 || !pos.entry.is_finite() || pos.entry <= 0.0 {
+            return false;
+        }
         let added = new_qty - pos.qty;
         let average_entry = (pos.entry * pos.qty + price * added) / new_qty;
-        if !valid_sl_tp(pos.side, average_entry, pos.stop_loss, pos.take_profit) {
+        if !average_entry.is_finite()
+            || average_entry <= 0.0
+            || !valid_sl_tp(pos.side, average_entry, pos.stop_loss, pos.take_profit)
+        {
             return false;
         }
         // Existing unfilled targets must remain beyond the new weighted entry.
@@ -613,6 +619,13 @@ impl PaperAccount {
             return false;
         };
         let allocation_scale = new_qty / pos.qty;
+        if !allocation_scale.is_finite()
+            || pos.take_profits.iter().any(|target| {
+                !target.hit && !(target.qty * allocation_scale).is_finite()
+            })
+        {
+            return false;
+        }
         self.positions[idx].qty = new_qty;
         self.positions[idx].entry = average_entry;
         for target in self.positions[idx].take_profits.iter_mut().filter(|target| !target.hit) {
