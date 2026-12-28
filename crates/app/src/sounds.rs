@@ -62,7 +62,7 @@ pub fn set_preferences(enabled: bool, volume: f32) {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let _ = std::fs::write(path, format!("{enabled}\\n{volume:.3}\\n"));
+    let _ = std::fs::write(path, format!("{enabled}\n{volume:.3}\n"));
 }
 
 fn notes(kind: SoundKind) -> &'static [(f32, u32)] {
@@ -117,6 +117,8 @@ fn wav_bytes(kind: SoundKind, volume: f32) -> Vec<u8> {
 /// Play a short, distinct event tone without blocking the UI or market-data thread.
 /// Linux uses paplay/aplay/ffplay; macOS uses afplay; Windows uses PowerShell SoundPlayer.
 pub fn play(kind: SoundKind) {
+    let (enabled, volume) = get_preferences();
+    if !enabled || volume <= 0.0 { return; }
     std::thread::spawn(move || {
         let id = NEXT_FILE.fetch_add(1, Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!("rustchart-notice-{id}.wav"));
