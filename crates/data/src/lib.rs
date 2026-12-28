@@ -347,14 +347,15 @@ pub fn fetch_klines_cached(
         .map(|d| d.as_millis().min(i64::MAX as u128) as i64)
         .unwrap_or(last_ts);
     let bar_ms = tf.as_secs().saturating_mul(1000).max(1);
-    // The live stream supplies updates between historical refreshes. Avoid a
-    // REST request every time a user revisits a symbol while its cached tail
-    // is still recent (the current bar is already cached).
-    if now.saturating_sub(last_ts) <= bar_ms.saturating_add(30_000) {
+    let is_crypto = symbol_info(symbol).is_crypto();
+    // Binance kline streams keep crypto candles current between REST refreshes.
+    // Biquote only streams tickers, not candles, so its cached OHLC bars must
+    // still be refreshed even when the latest candle belongs to the current TF.
+    if is_crypto && now.saturating_sub(last_ts) <= bar_ms.saturating_add(30_000) {
         return Ok(merge_candle_cache(Vec::new(), cached, limit));
     }
 
-    let fresh = if symbol_info(symbol).is_crypto() {
+    let fresh = if is_crypto {
         let start = refresh_start_ms(last_ts, now, bar_ms, 100_000);
         match binance::fetch_klines_range(symbol, tf, start, now, 100_000) {
             Ok(candles) => candles,
