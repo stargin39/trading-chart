@@ -2558,9 +2558,17 @@ impl App {
         let positions = self.paper.positions.clone();
         let ts = now_ms();
         let mut closed = 0usize;
-        for p in positions {
-            if let Some(price) = self.symbol_price(&p.symbol) {
-                if self.paper.close_position(p.id, price, ts) {
+        let mut skipped_stale = 0usize;
+        for pos in positions {
+            if self.paper.quote_is_stale(&pos.symbol, ts, self.stale_threshold_ms.max(1)) {
+                skipped_stale += 1;
+                continue;
+            }
+            if let Some(price) = self
+                .symbol_price(&pos.symbol)
+                .filter(|p| p.is_finite() && *p > 0.0)
+            {
+                if self.paper.close_position(pos.id, price, ts) {
                     closed += 1;
                 }
             }
@@ -2568,11 +2576,22 @@ impl App {
         if closed > 0 {
             self.mark_dirty();
             self.toast(format!(
-                "Closed {closed} paper position{}",
-                if closed == 1 { "" } else { "s" }
+                "Closed {closed} paper position{}{}",
+                if closed == 1 { "" } else { "s" },
+                if skipped_stale > 0 {
+                    format!(" · skipped {skipped_stale} with stale quotes")
+                } else {
+                    String::new()
+                }
             ));
+        } else if skipped_stale > 0 {
+            self.paper_msg = Some((
+                format!("No positions closed: {skipped_stale} quote(s) are stale"),
+                false,
+            ));
+            self.toast("Waiting for fresh prices before closing positions");
         } else {
-            self.toast("No live prices to close positions");
+            self.toast("No fresh live prices available to close positions");
         }
     }
 
