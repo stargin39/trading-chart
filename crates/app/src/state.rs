@@ -597,6 +597,44 @@ impl Default for BacktestUiState {
     }
 }
 
+/// Apply an async historical-range response to one section's state.
+/// Responses for stale request IDs are ignored, so a slow download cannot
+/// overwrite a newer range or leak between Historical Backtest and Strategy Lab.
+fn apply_backtest_range_msg(
+    target: &mut BacktestUiState,
+    request_id: u64,
+    symbol: String,
+    tf: Timeframe,
+    result: Result<Vec<Candle>, String>,
+) {
+    if request_id != target.range_request_id {
+        return;
+    }
+    target.range_loading = false;
+    target.report = None;
+    target.error = None;
+    match result {
+        Ok(candles) if candles.len() >= 2 => {
+            target.range_candles = candles;
+            target.range_symbol = symbol;
+            target.range_timeframe = tf;
+            target.start_index = 0;
+            target.end_index = target.range_candles.len() - 1;
+            target.range_error = None;
+        }
+        Ok(_) => {
+            target.range_candles.clear();
+            target.range_symbol.clear();
+            target.range_error = Some("The selected range returned fewer than two candles.".into());
+        }
+        Err(error) => {
+            target.range_candles.clear();
+            target.range_symbol.clear();
+            target.range_error = Some(error);
+        }
+    }
+}
+
 pub struct App {
     // theme & chrome
     pub th: Theme,
@@ -1310,6 +1348,19 @@ impl App {
                 });
             });
         if changed {
+            // Historical ranges and reports belong to the previous symbol/timeframe.
+            // Invalidate in-flight requests so late responses cannot repopulate stale data.
+            for ui in [&mut self.backtest_ui, &mut self.strategy_lab_ui] {
+                ui.range_candles.clear();
+                ui.range_symbol.clear();
+                ui.range_loading = false;
+                ui.range_error = None;
+                ui.range_request_id = ui.range_request_id.wrapping_add(1);
+                ui.report = None;
+                ui.error = None;
+                ui.start_index = 0;
+                ui.end_index = 0;
+            }
             self.mark_dirty();
         }
         if !self.watchlist.contains(&sym) {
@@ -1497,29 +1548,7 @@ impl App {
                     } else {
                         &mut self.backtest_ui
                     };
-                    if request_id != target.range_request_id {
-                        continue;
-                    }
-                    target.range_loading = false;
-                    match result {
-                        Ok(candles) if candles.len() >= 2 => {
-                            target.range_candles = candles;
-                            target.range_symbol = symbol;
-                            target.range_timeframe = tf;
-                            target.start_index = 0;
-                            target.end_index = target.range_candles.len() - 1;
-                            target.range_error = None;
-                            target.report = None;
-                        }
-                        Ok(_) => {
-                            target.range_candles.clear();
-                            target.range_error =
-                                Some("The selected range returned fewer than two candles.".into());
-                        }
-                        Err(error) => {
-                            target.range_error = Some(error);
-                        }
-                    }
+                    apply_backtest_range_msg(target, request_id, symbol, tf, result);
                 }
                 FetchMsg::Tickers { result } => {
                     if let Ok(list) = result {
@@ -2902,6 +2931,71 @@ mod tests {
         assert!(validate_contract_qty(forex.spec.as_ref(), 1.0).is_ok());
     }
 }
+
+    fn range_candle(ts: i64) -> Candle {
+        Candle { ts, open: 1.0, high: 2.0, low: 0.5, close: 1.5, volume: 10.0 }
+    }
+
+    #[test]
+    fn historical_range_responses_are_isolated_and_stale_results_are_ignored() {
+        let mut backtest = BacktestUiState::default();
+        let mut strategy_lab = BacktestUiState::default();
+        backtest.range_request_id = 1;
+        backtest.range_loading = true;
+        strategy_lab.range_request_id = 1;
+        strategy_lab.range_loading = true;
+
+        apply_backtest_range_msg(
+            &mut strategy_lab,
+            1,
+            "BTCUSDT".into(),
+            Timeframe::H1,
+            Ok(vec![range_candle(1), range_candle(2)]),
+        );
+        assert_eq!(strategy_lab.range_candles.len(), 2);
+        assert_eq!(strategy_lab.range_symbol, "BTCUSDT");
+        assert!(!strategy_lab.range_loading);
+        assert!(backtest.range_loading);
+        assert!(backtest.range_candles.is_empty());
+
+        strategy_lab.range_request_id = 2;
+        strategy_lab.range_loading = true;
+        apply_backtest_range_msg(
+            &mut strategy_lab,
+            1,
+            "BTCUSDT".into(),
+            Err("stale failure".into()),
+        );
+        assert_eq!(strategy_lab.range_candles.len(), 2);
+        assert!(strategy_lab.range_loading);
+        assert!(strategy_lab.range_error.is_none());
+
+        backtest.report = Some(rchart_core::BacktestReport {
+            initial_balance: 100.0,
+            final_balance: 100.0,
+            net_profit: 0.0,
+            return_pct: 0.0,
+            max_drawdown: 0.0,
+            max_drawdown_pct: 0.0,
+            total_trades: 0,
+            winning_trades: 0,
+            losing_trades: 0,
+            win_rate_pct: 0.0,
+            profit_factor: None,
+            equity_curve: Vec::new(),
+            trades: Vec::new(),
+        });
+        apply_backtest_range_msg(
+            &mut backtest,
+            1,
+            "BTCUSDT".into(),
+            Timeframe::H1,
+            Err("API down".into()),
+        );
+        assert!(backtest.report.is_none());
+        assert_eq!(backtest.range_error.as_deref(), Some("API down"));
+        assert_eq!(strategy_lab.range_candles.len(), 2);
+    }
 
 // Re-export some core types for convenience in sibling modules.
 pub type _Fill = Fill;
