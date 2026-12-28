@@ -1,9 +1,9 @@
-//! Read-only broker integration traits.
+//! Broker integration contracts.
 //!
-//! This crate defines the adapter surface used to connect to a broker for
-//! market data, account information and history. It intentionally contains
-//! NO order execution, modification or cancellation APIs. Real trading must
-//! be implemented in a separate, security-reviewed crate.
+//! BrokerAdapter exposes market data, account information and history.
+//! BrokerExecution is a separate capability contract for normalized order
+//! routing. Providers must enforce their own account/environment restrictions;
+//! the current OANDA execution implementation is Practice-only.
 
 use rchart_core::PaperAccount;
 use rchart_data::SymbolInfo;
@@ -39,8 +39,8 @@ pub struct AccountSnapshot {
     pub currency: String,
 }
 
-/// A broker adapter. Implementations provide market data and account
-/// information only. Order execution is deliberately out of scope.
+/// A broker data adapter. This interface is intentionally read-only; order
+/// routing is exposed separately through BrokerExecution.
 pub trait BrokerAdapter: Send + Sync {
     fn name(&self) -> &str;
     fn connect(&mut self) -> Result<(), BrokerError>;
