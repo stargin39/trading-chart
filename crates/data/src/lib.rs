@@ -351,7 +351,7 @@ pub fn fetch_klines_cached(
     // Binance kline streams keep crypto candles current between REST refreshes.
     // Biquote only streams tickers, not candles, so its cached OHLC bars must
     // still be refreshed even when the latest candle belongs to the current TF.
-    if is_crypto && now.saturating_sub(last_ts) <= bar_ms.saturating_add(30_000) {
+    if cached_crypto_tail_is_fresh(is_crypto, now, last_ts, bar_ms) {
         return Ok(merge_candle_cache(Vec::new(), cached, limit));
     }
 
@@ -377,6 +377,13 @@ pub fn fetch_klines_cached(
     };
 
     Ok(merge_candle_cache(fresh, cached, limit))
+}
+
+
+/// Whether a recent cached candle tail can be reused without a REST refresh.
+/// Only crypto has a live kline stream; other providers stream ticks only.
+fn cached_crypto_tail_is_fresh(is_crypto: bool, now: i64, last_ts: i64, bar_ms: i64) -> bool {
+    is_crypto && now.saturating_sub(last_ts) <= bar_ms.saturating_add(30_000)
 }
 
 /// Start timestamp for a cache-refresh backfill.
@@ -720,6 +727,14 @@ pub fn asset_classes() -> Vec<(&'static str, &'static str)> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_crypto_with_live_klines_skips_a_recent_rest_refresh() {
+        assert!(cached_crypto_tail_is_fresh(true, 1_000_000, 970_000, 60_000));
+        assert!(!cached_crypto_tail_is_fresh(false, 1_000_000, 970_000, 60_000));
+        assert!(!cached_crypto_tail_is_fresh(true, 1_000_000, 900_000, 60_000));
+    }
+
+
     use super::*;
 
     fn candle(ts: i64, close: f64) -> Candle {
