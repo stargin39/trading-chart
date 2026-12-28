@@ -10,7 +10,8 @@ use rchart_core::{
     OrderType, PaperAccount, PendingOrder, Plot, Position, Side, Timeframe, ToolSettings, Ts,
 };
 use rchart_data::{
-    config_dir, default_watchlist, fetch_klines_cached, fetch_klines_range, fetch_tickers,
+    config_dir, default_watchlist, fetch_klines, fetch_klines_cached, fetch_klines_range,
+    fetch_tickers,
     load_cached_klines, save_cached_klines, spawn_stream, symbol_info, validate_contract_qty,
     ContractSpec, StreamEvent, StreamHandle, Ticker,
 };
