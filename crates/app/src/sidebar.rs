@@ -591,11 +591,12 @@ fn closed_session_pnls(history: &[Fill]) -> Vec<f64> {
 
 fn paper_history_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
     ui.horizontal(|ui| {
-        if btn_small(ui, "← Back to Trade", false, true, th).clicked() {
-            app.right_tab = RightTab::Paper;
-            app.mark_dirty();
-        }
+        label(ui, "PAPER ACCOUNT HISTORY", 10.0, true, th.p.text_faint);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if btn_small(ui, "← Trade", false, true, th).clicked() {
+                app.right_tab = RightTab::Paper;
+                app.mark_dirty();
+            }
             label(
                 ui,
                 &format!("{} records", app.paper.history.len()),
@@ -2138,7 +2139,7 @@ fn broker_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
             ui.set_width(ui.available_width());
             label(
                 ui,
-                "BROKER CONNECTION (READ-ONLY)",
+                "BROKER CONNECTION · OANDA V20",
                 10.0,
                 true,
                 th.p.text_faint,
@@ -2203,7 +2204,11 @@ fn broker_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
             if app.broker_connected {
                 label(
                     ui,
-                    "REAL READ-ONLY (no order execution)",
+                    if app.broker_practice {
+                        "OANDA PRACTICE · ACCOUNT DATA CONNECTED"
+                    } else {
+                        "OANDA LIVE · DATA ONLY (EXECUTION DISABLED)"
+                    },
                     10.0,
                     true,
                     th.p.warning,
@@ -2224,6 +2229,22 @@ fn broker_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
                     label(ui, p, 10.0, false, th.p.text);
                 }
             }
+            ui.add_space(8.0);
+            label(
+                ui,
+                "Order Ticket is still Paper-only; broker order routing is not yet connected to the UI.",
+                10.0,
+                false,
+                th.p.warning,
+            );
+            ui.add_space(4.0);
+            label(
+                ui,
+                "Available provider in this build: OANDA v20. cTrader, MetaTrader 5 and FIX adapters are not implemented yet.",
+                10.0,
+                false,
+                th.p.text_muted,
+            );
         });
 }
 
