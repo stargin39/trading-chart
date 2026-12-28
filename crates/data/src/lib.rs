@@ -350,14 +350,14 @@ pub fn fetch_klines_cached(
         if now > last_ts {
             let bar_ms = tf.as_secs() * 1000;
             let start = refresh_start_ms(last_ts, now, bar_ms, 100_000);
-            binance::fetch_klines_range(symbol, tf, start, now, 100_000)?
+            binance::fetch_klines_range(symbol, tf, start, now, 100_000).unwrap_or_default()
         } else {
             Vec::new()
         }
     } else {
         // Biquote currently exposes only a latest-bars endpoint, not start/end
         // pagination. Refresh the tail and preserve the older cached candles.
-        fetch_klines(symbol, tf, 3)?
+        fetch_klines(symbol, tf, 3).unwrap_or_default()
     };
 
     Ok(merge_candle_cache(fresh, cached, limit))
