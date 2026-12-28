@@ -157,10 +157,12 @@ pub enum RightTab {
 }
 
 impl RightTab {
+    /// The right dock is an execution workspace, not a symbol-details panel.
+    /// Keep the user-facing order stable: open trades, closed trades, alerts, account.
     pub const ALL: [RightTab; 4] = [
-        RightTab::Details,
         RightTab::Paper,
         RightTab::History,
+        RightTab::Alerts,
         RightTab::Broker,
     ];
     pub fn label(self) -> &'static str {
@@ -169,7 +171,7 @@ impl RightTab {
             RightTab::Alerts => "Alerts",
             RightTab::Paper => "Trade",
             RightTab::History => "History",
-            RightTab::Broker => "Broker",
+            RightTab::Broker => "Account",
         }
     }
 }
