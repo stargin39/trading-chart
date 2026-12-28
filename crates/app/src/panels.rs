@@ -351,8 +351,7 @@ fn window_titlebar(ctx: &Context, app: &mut App, th: &Theme) {
                 // grouped on the far right and can no longer pull the tabs beside them.
                 render_workspace_tabs(ui, ctx, app, th);
 
-                let (r, drag) =
-                    ui.allocate_exact_size(vec2(118.0, 30.0), Sense::click_and_drag());
+                let (r, drag) = ui.allocate_exact_size(vec2(118.0, 30.0), Sense::click_and_drag());
                 ui.painter().text(
                     r.left_center() + vec2(5.0, 0.0),
                     Align2::LEFT_CENTER,
@@ -887,8 +886,9 @@ pub fn top_bar(ctx: &Context, app: &mut App) {
                     )
                     .clicked()
                     {
-                        app.right_tab = crate::state::RightTab::Alerts;
-                        app.dialog = Dialog::None;
+                        // Open the standalone alerts window, like the risk
+                        // calculator button; the highlight tracks the dialog.
+                        app.dialog = Dialog::Alerts;
                     }
                 });
             });
