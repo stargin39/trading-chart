@@ -2566,6 +2566,9 @@ impl App {
         }
         if self.paper.resize_position(id, new_qty, price, ts) {
             self.paper_msg = Some(("Position volume updated".into(), true));
+            if new_qty < pos.qty {
+                crate::sounds::play(crate::sounds::SoundKind::PositionClosed);
+            }
             self.mark_dirty();
             self.toast("Position volume updated");
         } else {
