@@ -56,6 +56,145 @@ pub trait BrokerAdapter: Send + Sync {
     }
 }
 
+/// Stable identity for a broker account. The provider and account ID together
+/// identify the execution destination; display names are never used for routing.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct BrokerAccountId {
+    pub provider: String,
+    pub account_id: String,
+}
+
+/// Environment is explicit so a caller cannot silently route a demo order to live.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExecutionEnvironment {
+    Demo,
+    Live,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BrokerSide {
+    Buy,
+    Sell,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BrokerOrderType {
+    Market,
+    Limit,
+    Stop,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimeInForce {
+    Day,
+    GoodTillCancelled,
+    ImmediateOrCancel,
+    FillOrKill,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BrokerCapabilities {
+    pub market_orders: bool,
+    pub limit_orders: bool,
+    pub stop_orders: bool,
+    pub modify_stop_loss: bool,
+    pub modify_take_profit: bool,
+    pub partial_close: bool,
+    pub cancel_orders: bool,
+    pub streaming_prices: bool,
+    pub historical_data: bool,
+}
+
+/// A normalized order request. Prices are expressed in the broker's native
+/// quote convention; adapters are responsible for symbol/contract conversion.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OrderRequest {
+    pub account: BrokerAccountId,
+    pub environment: ExecutionEnvironment,
+    pub symbol: String,
+    pub side: BrokerSide,
+    pub order_type: BrokerOrderType,
+    pub quantity: f64,
+    pub limit_price: Option<f64>,
+    pub stop_loss: Option<f64>,
+    pub take_profit: Option<f64>,
+    pub time_in_force: TimeInForce,
+    pub client_order_id: Option<String>,
+}
+
+impl OrderRequest {
+    pub fn validate(&self) -> Result<(), BrokerError> {
+        if self.account.provider.trim().is_empty() || self.account.account_id.trim().is_empty() {
+            return Err(BrokerError::Unsupported("a broker account must be selected".into()));
+        }
+        if self.symbol.trim().is_empty() {
+            return Err(BrokerError::Unsupported("symbol is required".into()));
+        }
+        if !self.quantity.is_finite() || self.quantity <= 0.0 {
+            return Err(BrokerError::Unsupported("quantity must be finite and positive".into()));
+        }
+        if self.order_type == BrokerOrderType::Limit
+            && !self.limit_price.is_some_and(|p| p.is_finite() && p > 0.0)
+        {
+            return Err(BrokerError::Unsupported("limit orders require a positive limit price".into()));
+        }
+        if self.order_type == BrokerOrderType::Stop
+            && !self.limit_price.is_some_and(|p| p.is_finite() && p > 0.0)
+        {
+            return Err(BrokerError::Unsupported("stop orders require a positive trigger price".into()));
+        }
+        for (name, price) in [("stop loss", self.stop_loss), ("take profit", self.take_profit)] {
+            if price.is_some_and(|p| !p.is_finite() || p <= 0.0) {
+                return Err(BrokerError::Unsupported(format!("{name} must be positive and finite")));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct OrderReceipt {
+    pub broker_order_id: String,
+    pub status: String,
+    pub filled_quantity: f64,
+    pub average_fill_price: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PositionProtection {
+    pub stop_loss: Option<f64>,
+    pub take_profit: Option<f64>,
+}
+
+/// Execution is deliberately separate from BrokerAdapter. A provider can
+/// expose quotes/account data without being granted order-routing capability.
+pub trait BrokerExecution: Send + Sync {
+    fn capabilities(&self) -> BrokerCapabilities;
+    fn submit_order(&mut self, request: OrderRequest) -> Result<OrderReceipt, BrokerError>;
+    fn modify_position_protection(
+        &mut self,
+        account: &BrokerAccountId,
+        position_id: &str,
+        protection: PositionProtection,
+    ) -> Result<(), BrokerError>;
+    fn reduce_position(
+        &mut self,
+        account: &BrokerAccountId,
+        position_id: &str,
+        quantity: f64,
+    ) -> Result<OrderReceipt, BrokerError>;
+    fn close_position(
+        &mut self,
+        account: &BrokerAccountId,
+        position_id: &str,
+    ) -> Result<OrderReceipt, BrokerError>;
+    fn cancel_order(
+        &mut self,
+        account: &BrokerAccountId,
+        order_id: &str,
+    ) -> Result<(), BrokerError>;
+}
+
 /// A no-op adapter used for tests and offline mode.
 pub struct NullBroker;
 
