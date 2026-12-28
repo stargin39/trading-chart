@@ -2148,10 +2148,12 @@ fn broker_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
             });
             ui.add_space(4.0);
             label(ui, "ACCOUNT ID", 10.0, true, th.p.text_faint);
-            text_field(ui, &mut app.broker_account_id, "Enter broker account ID", ui.available_width(), th);
+            let field_width = ui.available_width();
+            text_field(ui, &mut app.broker_account_id, "Enter broker account ID", field_width, th);
             ui.add_space(6.0);
             label(ui, "ACCESS TOKEN", 10.0, true, th.p.text_faint);
-            text_field(ui, &mut app.broker_token_input, "Paste access token", ui.available_width(), th);
+            let field_width = ui.available_width();
+            text_field(ui, &mut app.broker_token_input, "Paste access token", field_width, th);
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 if btn_w(ui, "Connect", w / 2.0 - 4.0, false, true, th).clicked() {
