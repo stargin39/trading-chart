@@ -685,6 +685,18 @@ pub fn top_bar(ctx: &Context, app: &mut App) {
                     app.ind_query.clear();
                 }
 
+                let alert_resp = glyph_button(
+                    ui,
+                    &th,
+                    "Alert",
+                    app.dialog == Dialog::Alerts,
+                    false,
+                    !compact,
+                    |p, r, fg, bg| {
+                        paint_icon(p, Icon::Bell, r, fg, bg, 1.4);
+                    },
+                );
+
                 if alert_resp.clicked() {
                     // One bell opens the alert center; creation is available inside it.
                     app.dialog = Dialog::Alerts;
