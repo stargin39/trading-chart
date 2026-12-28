@@ -139,8 +139,11 @@ pub fn play(kind: SoundKind) {
             let mut command = Command::new(program);
             command.args(*args).arg(&path).stdout(Stdio::null()).stderr(Stdio::null());
             if let Ok(mut child) = command.spawn() {
-                let _ = child.wait();
-                break;
+                if child.wait().is_ok_and(|status| status.success()) {
+                    break;
+                }
+                // An installed player can still fail (e.g. unavailable audio
+                // backend); try the next supported player before giving up.
             }
         }
         #[cfg(target_os = "windows")]
@@ -153,4 +156,33 @@ pub fn play(kind: SoundKind) {
         }
         let _ = std::fs::remove_file(path);
     });
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generated_audio_has_a_valid_pcm_wav_header() {
+        let wav = wav_bytes(SoundKind::PriceAlert, 0.65);
+        assert_eq!(&wav[0..4], b"RIFF");
+        assert_eq!(&wav[8..16], b"WAVEfmt ");
+        assert_eq!(u16::from_le_bytes([wav[20], wav[21]]), 1); // PCM
+        assert_eq!(u16::from_le_bytes([wav[22], wav[23]]), 1); // mono
+        assert_eq!(u32::from_le_bytes(wav[24..28].try_into().unwrap()), 44_100);
+        assert_eq!(&wav[36..40], b"data");
+        assert_eq!(wav.len(), 44 + u32::from_le_bytes(wav[40..44].try_into().unwrap()) as usize);
+    }
+
+    #[test]
+    fn event_sounds_are_distinct_and_volume_is_applied() {
+        let price = wav_bytes(SoundKind::PriceAlert, 1.0);
+        let stop = wav_bytes(SoundKind::StopLoss, 1.0);
+        let quiet = wav_bytes(SoundKind::PriceAlert, 0.25);
+        let muted = wav_bytes(SoundKind::PriceAlert, 0.0);
+        assert_ne!(price, stop);
+        assert_ne!(price, quiet);
+        assert!(muted[44..].iter().all(|byte| *byte == 0));
+    }
 }
