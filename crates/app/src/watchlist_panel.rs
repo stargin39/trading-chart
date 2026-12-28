@@ -235,6 +235,15 @@ pub fn watchlist(ctx: &Context, app: &mut App) {
                             let price_txt = last
                                 .map(|v| fmt_price(v, info.price_decimals()))
                                 .unwrap_or_else(|| "—".to_string());
+                            // The price column is `LAST_COL` wide and ends 12px
+                            // from the row edge; clamp the text to that budget so
+                            // a long price cannot run over the ticker text.
+                            let price_txt = truncate_to_width(
+                                ui.painter(),
+                                &price_txt,
+                                font(12.0, false),
+                                LAST_COL - 2.0,
+                            );
                             ui.painter().text(
                                 pos2(rect.right() - 12.0, rect.center().y),
                                 Align2::RIGHT_CENTER,
