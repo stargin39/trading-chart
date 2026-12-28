@@ -591,7 +591,7 @@ fn closed_session_pnls(history: &[Fill]) -> Vec<f64> {
 
 fn paper_history_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
     ui.horizontal(|ui| {
-        if btn_small(ui, "← Back to Paper", false, true, th).clicked() {
+        if btn_small(ui, "← Back to Trade", false, true, th).clicked() {
             app.right_tab = RightTab::Paper;
             app.mark_dirty();
         }
@@ -1639,6 +1639,37 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
                         }
                     });
                 }
+                // Volume and partial-close actions are independent of SL/TP edit mode.
+                ui.horizontal(|ui| {
+                    let mut volume = ui.ctx().data(|d| {
+                        d.get_temp::<String>(Id::new(("position_volume", pos.id)))
+                            .unwrap_or_else(|| fmt_qty(pos.qty))
+                    });
+                    text_field(ui, &mut volume, "Volume", 82.0, th);
+                    ui.ctx().data_mut(|d| {
+                        d.insert_temp(Id::new(("position_volume", pos.id)), volume.clone())
+                    });
+                    if btn_small(ui, "Set", false, true, th).clicked() {
+                        if let Some(qty) = crate::state::parse_num(&volume) {
+                            app.resize_paper_position(pos.id, qty);
+                        } else {
+                            app.paper_msg = Some(("Enter a valid positive volume".into(), false));
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    text_field(ui, &mut app.paper_partial_qty, "Partial qty", 82.0, th);
+                    if btn_small(ui, "Partial close", false, true, th).clicked() {
+                        if let Some(qty) = crate::state::parse_num(&app.paper_partial_qty) {
+                            app.partial_close_paper_position(pos.id, qty);
+                            if app.paper_msg.as_ref().is_some_and(|(_, ok)| *ok) {
+                                app.paper_partial_qty.clear();
+                            }
+                        } else {
+                            app.paper_msg = Some(("Enter a valid partial quantity".into(), false));
+                        }
+                    }
+                });
                 if app.paper_editing == Some(pos.id) {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
@@ -1652,41 +1683,6 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
                         }
                         if btn_small(ui, "Cancel", false, true, th).clicked() {
                             app.paper_editing = None;
-                        }
-                    });
-                    ui.horizontal(|ui| {
-                        let mut volume = ui.ctx().data(|d| {
-                            d.get_temp::<String>(Id::new(("position_volume", pos.id)))
-                                .unwrap_or_else(|| fmt_qty(pos.qty))
-                        });
-                        text_field(ui, &mut volume, "New volume", 82.0, th);
-                        ui.ctx().data_mut(|d| {
-                            d.insert_temp(Id::new(("position_volume", pos.id)), volume.clone())
-                        });
-                        if btn_small(ui, "Set volume", false, true, th).clicked() {
-                            if let Some(qty) = crate::state::parse_num(&volume) {
-                                app.resize_paper_position(pos.id, qty);
-                            } else {
-                                app.paper_msg = Some(("Enter a valid positive volume".into(), false));
-                            }
-                        }
-                    });
-                    ui.horizontal(|ui| {
-                        text_field(ui, &mut app.paper_partial_qty, "Partial qty", 70.0, th);
-                        if btn_small(ui, "Partial close", false, true, th).clicked() {
-                            if let Some(q) = crate::state::parse_num(&app.paper_partial_qty) {
-                                if let Some(price) = app.current_price() {
-                                    let ts = crate::state::now_ms();
-                                    if app.paper.close_position_partial(pos.id, q, price, ts) {
-                                        app.mark_dirty();
-                                        app.toast("Partial close");
-                                        app.paper_partial_qty.clear();
-                                    } else {
-                                        app.paper_msg =
-                                            Some(("Invalid partial quantity".into(), false));
-                                    }
-                                }
-                            }
                         }
                     });
                 } else {
