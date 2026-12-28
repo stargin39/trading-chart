@@ -578,6 +578,47 @@ impl PaperAccount {
         true
     }
 
+    /// Resize an open paper position at the current market price.
+    /// Reductions are realized as partial closes; increases are added at market
+    /// and the position entry is recalculated as a quantity-weighted average.
+    pub fn resize_position(&mut self, id: u64, new_qty: f64, price: f64, ts: Ts) -> bool {
+        if !new_qty.is_finite() || new_qty <= 0.0 || !price.is_finite() || price <= 0.0 {
+            return false;
+        }
+        let Some(pos) = self.positions.iter().find(|p| p.id == id).cloned() else {
+            return false;
+        };
+        if (new_qty - pos.qty).abs() <= 1e-12 {
+            return true;
+        }
+        if new_qty < pos.qty {
+            return self.close_position_partial(id, pos.qty - new_qty, price, ts);
+        }
+        let added = new_qty - pos.qty;
+        let average_entry = (pos.entry * pos.qty + price * added) / new_qty;
+        if !valid_sl_tp(pos.side, average_entry, pos.stop_loss, pos.take_profit) {
+            return false;
+        }
+        let Some(idx) = self.positions.iter().position(|p| p.id == id) else {
+            return false;
+        };
+        self.positions[idx].qty = new_qty;
+        self.positions[idx].entry = average_entry;
+        reconcile_take_profit_allocations(&mut self.positions[idx]);
+        self.history.push(Fill {
+            id: self.next_id(),
+            symbol: pos.symbol,
+            side: pos.side,
+            qty: added,
+            price,
+            ts,
+            pnl: 0.0,
+            kind: "add".to_string(),
+            note: Some(format!("Position volume increased to {}", crate::fmt::fmt_qty(new_qty))),
+        });
+        true
+    }
+
     /// Process a price update / candle range for `symbol`:
     /// 1. Trigger pending orders touched by the range (fill at order price).
     /// 2. Check SL/TP of open positions using high/low; stop loss is checked
