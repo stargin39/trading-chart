@@ -665,7 +665,7 @@ fn paper_history_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
         });
     });
     ui.add_space(8.0);
-    let history = app.paper.history.clone();
+    let history: Vec<_> = app.paper.history.iter().filter(|f| matches!(f.kind.as_str(), "close" | "sl" | "tp" | "tp_partial" | "partial_close")).cloned().collect();
     let closed = closed_session_pnls(&history);
     let wins = closed.iter().filter(|p| **p > 0.0).count();
     let net: f64 = closed.iter().sum();
