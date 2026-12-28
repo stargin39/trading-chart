@@ -41,7 +41,11 @@ pub struct LineAlertSettings {
 
 impl Default for LineAlertSettings {
     fn default() -> Self {
-        Self { alert_on_touch: false, alert_on_break: true, sound: true }
+        Self {
+            alert_on_touch: false,
+            alert_on_break: true,
+            sound: true,
+        }
     }
 }
 
@@ -74,7 +78,10 @@ pub struct PriceAlertSettings {
 
 impl Default for PriceAlertSettings {
     fn default() -> Self {
-        Self { alert_on_touch: false, sound: true }
+        Self {
+            alert_on_touch: false,
+            sound: true,
+        }
     }
 }
 
@@ -108,7 +115,12 @@ pub struct PositionSettings {
 
 impl Default for PositionSettings {
     fn default() -> Self {
-        Self { risk_percent: 1.0, reward_risk: 2.0, auto_size: true, show_amounts: true }
+        Self {
+            risk_percent: 1.0,
+            reward_risk: 2.0,
+            auto_size: true,
+            show_amounts: true,
+        }
     }
 }
 
@@ -122,7 +134,11 @@ pub struct MeasureSettings {
 
 impl Default for MeasureSettings {
     fn default() -> Self {
-        Self { show_percent: true, show_price_delta: true, show_bar_count: true }
+        Self {
+            show_percent: true,
+            show_price_delta: true,
+            show_bar_count: true,
+        }
     }
 }
 
@@ -136,7 +152,11 @@ pub struct CalculatorSettings {
 
 impl Default for CalculatorSettings {
     fn default() -> Self {
-        Self { risk_percent: 1.0, default_reward_risk: 2.0, include_fees: false }
+        Self {
+            risk_percent: 1.0,
+            default_reward_risk: 2.0,
+            include_fees: false,
+        }
     }
 }
 
@@ -170,7 +190,10 @@ pub enum PositionSizeError {
 
 /// Calculates a risk-capped quantity. Quantity is rounded down to the
 /// instrument step; it is never rounded up past the user's risk budget.
-pub fn calculate_position_size(input: PositionSizeInput, reward_risk: f64) -> Result<PositionSize, PositionSizeError> {
+pub fn calculate_position_size(
+    input: PositionSizeInput,
+    reward_risk: f64,
+) -> Result<PositionSize, PositionSizeError> {
     let values = [
         input.equity,
         input.risk_percent,
@@ -265,7 +288,8 @@ mod tests {
                 quantity_step: 0.01,
             },
             2.0,
-        ).unwrap();
+        )
+        .unwrap();
 
         assert!((result.quantity - 2.0).abs() < 1e-9);
         assert!((result.risk_amount - 10.0).abs() < 1e-9);
@@ -284,13 +308,19 @@ mod tests {
             min_quantity: 0.01,
             quantity_step: 0.01,
         };
-        assert_eq!(calculate_position_size(base, 2.0), Err(PositionSizeError::ZeroStopDistance));
+        assert_eq!(
+            calculate_position_size(base, 2.0),
+            Err(PositionSizeError::ZeroStopDistance)
+        );
 
         let too_large = PositionSizeInput {
             stop: 50.0,
             min_quantity: 0.21,
             ..base
         };
-        assert_eq!(calculate_position_size(too_large, 2.0), Err(PositionSizeError::BelowMinimumQuantity));
+        assert_eq!(
+            calculate_position_size(too_large, 2.0),
+            Err(PositionSizeError::BelowMinimumQuantity)
+        );
     }
 }
