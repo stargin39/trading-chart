@@ -371,7 +371,8 @@ pub fn watchlist_compact(ui: &mut egui::Ui, app: &mut App, th: &Theme) {
                     response
                 });
                 if row.inner.clicked() {
-                    app.apply_symbol(symbol, app.timeframe);
+                    let timeframe = app.timeframe;
+                    app.apply_symbol(symbol, timeframe);
                 }
             }
         });
