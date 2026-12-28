@@ -813,6 +813,45 @@ impl PaperAccount {
         true
     }
 
+    /// Set the total size of an open position. Reductions are executed as a
+    /// market partial close; increases are recorded as an additional fill and
+    /// update the weighted-average entry price.
+    pub fn resize_position(&mut self, id: u64, new_qty: f64, price: f64, ts: Ts) -> bool {
+        if !new_qty.is_finite() || new_qty <= 0.0 || !price.is_finite() || price <= 0.0 {
+            return false;
+        }
+        let Some(pos) = self.positions.iter().find(|p| p.id == id).cloned() else {
+            return false;
+        };
+        if (new_qty - pos.qty).abs() <= 1e-12 {
+            return true;
+        }
+        if new_qty < pos.qty {
+            return self.close_position_partial(id, pos.qty - new_qty, price, ts);
+        }
+
+        let added_qty = new_qty - pos.qty;
+        let new_entry = (pos.entry * pos.qty + price * added_qty) / new_qty;
+        let Some(idx) = self.positions.iter().position(|p| p.id == id) else {
+            return false;
+        };
+        self.positions[idx].qty = new_qty;
+        self.positions[idx].entry = new_entry;
+        let fill_id = self.next_id();
+        self.history.push(Fill {
+            id: fill_id,
+            symbol: pos.symbol,
+            side: pos.side,
+            qty: added_qty,
+            price,
+            ts,
+            pnl: 0.0,
+            kind: "add".to_string(),
+            note: Some("Position size increased".to_string()),
+        });
+        true
+    }
+
     /// Configure an ordered partial take-profit ladder for an open position.
     /// The sum of target quantities must not exceed the current position size.
     pub fn set_take_profit_ladder(&mut self, id: u64, targets: Vec<(f64, f64)>) -> bool {
@@ -1956,6 +1995,25 @@ mod tests {
         assert_eq!(a.realized_pnl(), 60.0);
         a.close_all("NOPE", 1.0, 5);
         assert_eq!(a.positions.len(), 1);
+    }
+
+    #[test]
+    fn resize_position_reduces_or_adds_size_at_market_price() {
+        let mut a = acct();
+        let id = a
+            .place_market(BTC, Side::Buy, 2.0, 100.0, 1, None, None)
+            .expect("open");
+
+        assert!(a.resize_position(id, 1.5, 110.0, 2));
+        assert_eq!(a.positions[0].qty, 1.5);
+        assert!((a.balance - 10_005.0).abs() < 1e-9);
+        assert_eq!(a.history.last().unwrap().kind, "partial_close");
+
+        assert!(a.resize_position(id, 2.5, 120.0, 3));
+        assert_eq!(a.positions[0].qty, 2.5);
+        assert!((a.positions[0].entry - 108.0).abs() < 1e-9);
+        assert_eq!(a.history.last().unwrap().kind, "add");
+        assert!(!a.resize_position(id, 0.0, 120.0, 4));
     }
 
     #[test]

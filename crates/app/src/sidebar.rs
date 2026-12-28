@@ -28,12 +28,14 @@ pub fn right_sidebar(ctx: &Context, app: &mut App) {
         .stroke(Stroke::new(1.0, th.p.border))
         .inner_margin(Margin::symmetric(0, 0));
     egui::SidePanel::right("rchart_sidebar")
-        .default_width(326.0)
-        .width_range(290.0..=440.0)
+        .default_width(292.0)
+        .width_range(260.0..=360.0)
         .resizable(true)
         .frame(frame)
         .show(ctx, |ui| {
             ui.spacing_mut().item_spacing.y = 6.0;
+            compact_watchlist(ui, app, &th);
+            hsep(ui, &th);
             // tabs
             let w = ui.available_width();
             let (rect, _) = ui.allocate_exact_size(vec2(w, 38.0), Sense::hover());
@@ -121,6 +123,66 @@ fn empty_note(ui: &mut Ui, th: &Theme, text: &str) {
         );
     });
     ui.add_space(12.0);
+}
+
+// ---------------------------------------------------------------------------- compact watchlist
+
+fn compact_watchlist(ui: &mut Ui, app: &mut App, th: &Theme) {
+    ui.horizontal(|ui| {
+        label(ui, "WATCHLIST", 10.0, true, th.p.text_faint);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if btn_small(ui, "+", false, true, th).on_hover_text("Add symbol").clicked() {
+                app.dialog = Dialog::Search;
+                app.search_autofocus = true;
+                app.search_query.clear();
+                app.search_class = "all".to_string();
+            }
+        });
+    });
+    let mut selected = None;
+    egui::ScrollArea::vertical()
+        .id_salt("right_dock_watchlist")
+        .max_height(190.0)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            for sym in app.watchlist.clone() {
+                let info = symbol_info(&sym);
+                let price = app.tickers.get(&sym).map(|t| t.last);
+                let active = sym.eq_ignore_ascii_case(&app.symbol);
+                let (rect, resp) = ui.allocate_exact_size(
+                    vec2(ui.available_width(), 25.0),
+                    Sense::click(),
+                );
+                if active || resp.hovered() {
+                    ui.painter().rect_filled(
+                        rect,
+                        CornerRadius::same(4),
+                        if active { th.p.selected } else { th.p.hover },
+                    );
+                }
+                ui.painter().text(
+                    pos2(rect.left() + 7.0, rect.center().y),
+                    Align2::LEFT_CENTER,
+                    info.ticker(),
+                    font(11.0, active),
+                    if active { th.p.sel_text } else { th.p.text },
+                );
+                ui.painter().text(
+                    pos2(rect.right() - 7.0, rect.center().y),
+                    Align2::RIGHT_CENTER,
+                    price.map(|p| fmt_price(p, info.price_decimals())).unwrap_or_else(|| "—".into()),
+                    font(10.5, false),
+                    th.p.text_muted,
+                );
+                if resp.clicked() {
+                    selected = Some(sym);
+                }
+            }
+        });
+    if let Some(sym) = selected {
+        let tf = app.timeframe;
+        app.apply_symbol(sym, tf);
+    }
 }
 
 // ---------------------------------------------------------------------------- details
@@ -603,7 +665,7 @@ fn paper_history_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
         });
     });
     ui.add_space(8.0);
-    let history = app.paper.history.clone();
+    let history: Vec<_> = app.paper.history.iter().filter(|f| matches!(f.kind.as_str(), "close" | "sl" | "tp" | "tp_partial" | "partial_close")).cloned().collect();
     let closed = closed_session_pnls(&history);
     let wins = closed.iter().filter(|p| **p > 0.0).count();
     let net: f64 = closed.iter().sum();
@@ -1647,6 +1709,24 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
                         }
                         if btn_small(ui, "Cancel", false, true, th).clicked() {
                             app.paper_editing = None;
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        let mut size_text = ui.ctx().data(|d| d.get_temp::<String>(Id::new(("position_size", pos.id))).unwrap_or_else(|| fmt_qty(pos.qty)));
+                        text_field(ui, &mut size_text, "New size", 78.0, th);
+                        ui.ctx().data_mut(|d| d.insert_temp(Id::new(("position_size", pos.id)), size_text.clone()));
+                        if btn_small(ui, "Apply size", false, true, th).clicked() {
+                            if let (Some(qty), Some(price)) = (crate::state::parse_num(&size_text), app.symbol_price(&pos.symbol)) {
+                                if app.paper.resize_position(pos.id, qty, price, crate::state::now_ms()) {
+                                    app.mark_dirty();
+                                    app.toast("Position size updated");
+                                    ui.ctx().data_mut(|d| d.insert_temp(Id::new(("position_size", pos.id)), fmt_qty(qty)));
+                                } else {
+                                    app.paper_msg = Some(("Invalid position size".into(), false));
+                                }
+                            } else {
+                                app.paper_msg = Some(("Enter a valid size and wait for a quote".into(), false));
+                            }
                         }
                     });
                     ui.horizontal(|ui| {

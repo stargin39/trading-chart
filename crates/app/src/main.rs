@@ -37,7 +37,6 @@ struct RustChartApp {
 impl RustChartApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let mut app = state::App::new(cc);
-        app.refetch_tickers();
         Self { app }
     }
 
@@ -143,7 +142,6 @@ impl eframe::App for RustChartApp {
         panels::top_bar(ctx, app);
         panels::status_bar(ctx, app);
         panels::left_toolbar(ctx, app);
-        watchlist_panel::watchlist(ctx, app);
         sidebar::right_sidebar(ctx, app);
 
         egui::CentralPanel::default()
