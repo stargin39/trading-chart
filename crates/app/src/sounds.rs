@@ -1,0 +1,110 @@
+//! Original synthesized notification tones for RustChart. No external audio files or codecs required.
+
+use std::f32::consts::TAU;
+use std::io::Write;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+#[derive(Clone, Copy, Debug)]
+pub enum SoundKind {
+    PriceAlert,
+    DrawingAlert,
+    OrderFilled,
+    TakeProfit,
+    StopLoss,
+    PositionClosed,
+}
+
+static NEXT_FILE: AtomicU64 = AtomicU64::new(1);
+
+fn notes(kind: SoundKind) -> &'static [(f32, u32)] {
+    match kind {
+        SoundKind::PriceAlert => &[(880.0, 105), (1174.7, 145)],
+        SoundKind::DrawingAlert => &[(988.0, 135)],
+        SoundKind::OrderFilled => &[(660.0, 85), (880.0, 105)],
+        SoundKind::TakeProfit => &[(784.0, 90), (988.0, 100), (1318.5, 190)],
+        SoundKind::StopLoss => &[(440.0, 130), (330.0, 160), (220.0, 230)],
+        SoundKind::PositionClosed => &[(740.0, 95), (587.3, 135)],
+    }
+}
+
+fn wav_bytes(kind: SoundKind) -> Vec<u8> {
+    const RATE: u32 = 44_100;
+    let mut pcm = Vec::<i16>::new();
+    for (frequency, millis) in notes(kind) {
+        let count = RATE as usize * *millis as usize / 1000;
+        for i in 0..count {
+            let t = i as f32 / RATE as f32;
+            let edge = (i as f32 / (RATE as f32 * 0.008)).min(1.0)
+                * ((count - i) as f32 / (RATE as f32 * 0.025)).min(1.0);
+            let fundamental = (TAU * *frequency * t).sin();
+            let overtone = (TAU * *frequency * 2.01 * t).sin() * 0.18;
+            let sample = ((fundamental + overtone) * edge * 0.28 * i16::MAX as f32)
+                .clamp(i16::MIN as f32, i16::MAX as f32) as i16;
+            pcm.push(sample);
+        }
+        // A short silent gap separates notes clearly.
+        pcm.extend(std::iter::repeat(0).take(RATE as usize / 35));
+    }
+    let data_len = (pcm.len() * 2) as u32;
+    let mut out = Vec::with_capacity(44 + data_len as usize);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + data_len).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&RATE.to_le_bytes());
+    out.extend_from_slice(&(RATE * 2).to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes());
+    out.extend_from_slice(&16u16.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data_len.to_le_bytes());
+    for sample in pcm {
+        out.extend_from_slice(&sample.to_le_bytes());
+    }
+    out
+}
+
+/// Play a short, distinct event tone without blocking the UI or market-data thread.
+/// Linux uses paplay/aplay/ffplay; macOS uses afplay; Windows uses PowerShell SoundPlayer.
+pub fn play(kind: SoundKind) {
+    std::thread::spawn(move || {
+        let id = NEXT_FILE.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("rustchart-notice-{id}.wav"));
+        if std::fs::write(&path, wav_bytes(kind)).is_err() {
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        let players: &[(&str, &[&str])] = &[
+            ("paplay", &[]),
+            ("aplay", &[]),
+            ("ffplay", &["-nodisp", "-autoexit", "-loglevel", "quiet"]),
+        ];
+        #[cfg(target_os = "macos")]
+        let players: &[(&str, &[&str])] = &[("afplay", &[])];
+        #[cfg(target_os = "windows")]
+        let players: &[(&str, &[&str])] = &[];
+        let mut played = false;
+        #[cfg(not(target_os = "windows"))]
+        for (program, args) in players {
+            let mut command = Command::new(program);
+            command.args(*args).arg(&path).stdout(Stdio::null()).stderr(Stdio::null());
+            if let Ok(mut child) = command.spawn() {
+                let _ = child.wait();
+                played = true;
+                break;
+            }
+        }
+        #[cfg(target_os = "windows")]
+        {
+            let escaped = path.to_string_lossy().replace('\'', "''");
+            let script = format!("(New-Object Media.SoundPlayer '{}').PlaySync()", escaped);
+            played = Command::new("powershell")
+                .args(["-NoProfile", "-Command", &script])
+                .stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok();
+        }
+        let _ = std::fs::remove_file(path);
+        let _ = played;
+    });
+}
