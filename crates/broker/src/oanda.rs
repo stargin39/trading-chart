@@ -186,6 +186,38 @@ impl BrokerAdapter for OandaBroker {
 }
 
 impl OandaBroker {
+    /// List account IDs accessible to the supplied token. The token is never
+    /// persisted by this helper; callers store it through CredentialStore.
+    pub fn list_accounts(token: &str, practice: bool) -> Result<Vec<String>, BrokerError> {
+        let base = if practice {
+            "https://api-fxpractice.oanda.com"
+        } else {
+            "https://api-fxtrade.oanda.com"
+        };
+        let response = ureq::get(&format!("{base}/v3/accounts"))
+            .set("Authorization", &format!("Bearer {token}"))
+            .call()
+            .map_err(|e| BrokerError::Network(e.to_string()))?;
+        let value: Value = response
+            .into_json()
+            .map_err(|e| BrokerError::Network(e.to_string()))?;
+        let accounts = value
+            .get("accounts")
+            .and_then(Value::as_array)
+            .ok_or_else(|| BrokerError::AuthFailed)?;
+        let ids = accounts
+            .iter()
+            .filter_map(|account| account.get("id").and_then(Value::as_str))
+            .map(str::to_string)
+            .collect::<Vec<_>>();
+        if ids.is_empty() {
+            return Err(BrokerError::Unsupported(
+                "the OANDA token has no accessible v20 accounts".into(),
+            ));
+        }
+        Ok(ids)
+    }
+
     fn post_json(&self, path: &str, body: &Value) -> Result<Value, BrokerError> {
         let url = format!("{}{}", self.base_url(), path);
         ureq::post(&url)
