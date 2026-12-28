@@ -139,13 +139,14 @@ fn risk_calculator_dialog(ctx: &egui::Context, app: &mut App) {
         .title_bar(false)
         .collapsible(false)
         .resizable(true)
-        .default_size([420.0, 440.0])
-        .min_width(360.0)
+        .default_size([480.0, 520.0])
+        .min_width(410.0)
         .frame(window_frame(&th))
         .show(ctx, |ui| {
+            ui.spacing_mut().item_spacing.y = 7.0;
             header(ui, "Risk & position size", &th, &mut close);
             ui.label(format!("Paper account balance: {} USD", rchart_core::fmt_price(app.paper.balance, 2)));
-            ui.add_space(8.0);
+            ui.add_space(10.0);
             ui.horizontal(|ui| {
                 label(ui, "Direction", 12.0, false, th.p.text_muted);
                 if btn_small(ui, "Long", app.paper_side == rchart_core::Side::Buy, true, &th).clicked() {
@@ -1455,7 +1456,8 @@ fn workspace_dialog(ctx: &egui::Context, app: &mut crate::state::App) {
         .title_bar(false)
         .collapsible(false)
         .resizable(true)
-        .default_size([560.0, 520.0])
+        .default_size([600.0, 540.0])
+        .min_width(540.0)
         .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
         .frame(window_frame(&th))
         .show(ctx, |ui| {
@@ -1511,7 +1513,7 @@ fn workspace_dialog(ctx: &egui::Context, app: &mut crate::state::App) {
             ];
             egui::Grid::new("workspace_type_cards")
                 .num_columns(2)
-                .spacing([10.0, 10.0])
+                .spacing([12.0, 12.0])
                 .show(ui, |ui| {
                     for (idx, (kind, title, subtitle)) in kinds.iter().enumerate() {
                         let selected = app.new_workspace_kind == *kind;
