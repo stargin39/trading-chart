@@ -29,11 +29,12 @@ pub fn right_sidebar(ctx: &Context, app: &mut App) {
         .stroke(Stroke::new(1.0, th.p.border))
         .inner_margin(Margin::symmetric(0, 0));
     egui::SidePanel::right("rchart_sidebar")
-        .default_width(306.0)
-        .width_range(270.0..=420.0)
+        .default_width(326.0)
+        .width_range(290.0..=440.0)
         .resizable(true)
         .frame(frame)
         .show(ctx, |ui| {
+            ui.spacing_mut().item_spacing.y = 6.0;
             // tabs
             let w = ui.available_width();
             let (rect, _) = ui.allocate_exact_size(vec2(w, 38.0), Sense::hover());
@@ -1893,7 +1894,8 @@ pub fn drawing_toolbar(
     if !min_x.is_finite() {
         return;
     }
-    let est_w = if matches!(d.kind, DrawingKind::TrendLine | DrawingKind::Ray | DrawingKind::ExtendedLine) { 360.0 } else { 330.0 };
+    let est_w = (if matches!(d.kind, DrawingKind::TrendLine | DrawingKind::Ray | DrawingKind::ExtendedLine) { 360.0 } else { 330.0 })
+        .min((area.width() - 16.0).max(200.0));
     let mut x = (min_x + max_x) * 0.5 - est_w * 0.5;
     x = x.clamp(
         area.left() + 8.0,
@@ -1905,7 +1907,7 @@ pub fn drawing_toolbar(
     }
     y = y.clamp(
         area.top() + 6.0,
-        (area.bottom() - 54.0).max(area.top() + 6.0),
+        (area.bottom() - 92.0).max(area.top() + 6.0),
     );
 
     let th = app.th.clone();
@@ -1941,7 +1943,8 @@ pub fn drawing_toolbar(
                     color: Color32::from_black_alpha(90),
                 })
                 .show(ui, |ui| {
-                    ui.horizontal(|ui| {
+                    ui.set_max_width((area.width() - 16.0).max(200.0));
+                    ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = 1.0;
                         let show_color = !matches!(d_kind, DrawingKind::LongPosition | DrawingKind::ShortPosition | DrawingKind::Measure);
                         if show_color {
@@ -2143,18 +2146,12 @@ fn broker_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
                     }
                 });
             });
-            ui.horizontal(|ui| {
-                label(ui, "Account ID", 11.0, false, th.p.text_muted);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    text_field(ui, &mut app.broker_account_id, "account id", 150.0, th);
-                });
-            });
-            ui.horizontal(|ui| {
-                label(ui, "Token", 11.0, false, th.p.text_muted);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    text_field(ui, &mut app.broker_token_input, "token", 150.0, th);
-                });
-            });
+            ui.add_space(4.0);
+            label(ui, "ACCOUNT ID", 10.0, true, th.p.text_faint);
+            text_field(ui, &mut app.broker_account_id, "Enter broker account ID", ui.available_width(), th);
+            ui.add_space(6.0);
+            label(ui, "ACCESS TOKEN", 10.0, true, th.p.text_faint);
+            text_field(ui, &mut app.broker_token_input, "Paste access token", ui.available_width(), th);
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 if btn_w(ui, "Connect", w / 2.0 - 4.0, false, true, th).clicked() {
