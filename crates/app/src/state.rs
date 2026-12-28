@@ -1653,7 +1653,21 @@ impl App {
             };
             let had_positions = !self.paper.positions.is_empty();
             let had_orders = !self.paper.orders.is_empty();
+            let history_before = self.paper.history.len();
             self.paper.on_price(symbol, h, l, last, ts);
+            let new_fills = self.paper.history.get(history_before..).unwrap_or(&[]).to_vec();
+            for fill in new_fills {
+                let sound = match fill.kind.as_str() {
+                    "sl" => Some(crate::sounds::SoundKind::StopLoss),
+                    "tp" | "tp_partial" => Some(crate::sounds::SoundKind::TakeProfit),
+                    "order" | "open" => Some(crate::sounds::SoundKind::OrderFilled),
+                    "close" | "partial_close" => Some(crate::sounds::SoundKind::PositionClosed),
+                    _ => None,
+                };
+                if let Some(sound) = sound {
+                    crate::sounds::play(sound);
+                }
+            }
             if had_positions || had_orders {
                 self.mark_dirty();
             }
@@ -1679,6 +1693,7 @@ impl App {
                 let color = self.th.p.warning;
                 self.record_alert_history(sym.clone(), text.clone(), ts);
                 self.toast_colored(text, color);
+                crate::sounds::play(crate::sounds::SoundKind::PriceAlert);
                 self.mark_dirty();
             }
         }
@@ -1864,7 +1879,7 @@ impl App {
             self.mark_dirty();
         }
         if play_sound {
-            play_alert_sound();
+            crate::sounds::play(crate::sounds::SoundKind::DrawingAlert);
         }
     }
 }
@@ -2469,6 +2484,7 @@ impl App {
         }
         if self.paper.close_position(id, price, ts) {
             self.paper_msg = Some(("Paper position closed".into(), true));
+            crate::sounds::play(crate::sounds::SoundKind::PositionClosed);
             self.mark_dirty();
             self.toast("Paper position closed");
         }
@@ -2489,6 +2505,7 @@ impl App {
         }
         if self.paper.close_position_partial(id, qty, price, ts) {
             self.paper_msg = Some(("Partial close completed".into(), true));
+            crate::sounds::play(crate::sounds::SoundKind::PositionClosed);
             self.mark_dirty();
             self.toast("Partial close");
         } else {
@@ -2574,6 +2591,7 @@ impl App {
             }
         }
         if closed > 0 {
+            crate::sounds::play(crate::sounds::SoundKind::PositionClosed);
             self.mark_dirty();
             self.toast(format!(
                 "Closed {closed} paper position{}{}",
@@ -3053,45 +3071,6 @@ pub fn parse_num(s: &str) -> Option<f64> {
 
 pub fn optional_num(s: &str) -> Option<f64> {
     parse_num(s).filter(|v| *v > 0.0)
-}
-
-/// Play a short system notification sound without blocking the market-data loop.
-fn play_alert_sound() {
-    #[cfg(target_os = "linux")]
-    {
-        if std::process::Command::new("canberra-gtk-play")
-            .args(["--id", "bell"])
-            .spawn()
-            .is_ok()
-        {
-            return;
-        }
-        for path in [
-            "/usr/share/sounds/freedesktop/stereo/bell.oga",
-            "/usr/share/sounds/freedesktop/stereo/message.oga",
-        ] {
-            if std::path::Path::new(path).exists()
-                && std::process::Command::new("paplay")
-                    .arg(path)
-                    .spawn()
-                    .is_ok()
-            {
-                return;
-            }
-        }
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let _ = std::process::Command::new("afplay")
-            .arg("/System/Library/Sounds/Ping.aiff")
-            .spawn();
-    }
-    #[cfg(target_os = "windows")]
-    {
-        let _ = std::process::Command::new("powershell")
-            .args(["-NoProfile", "-Command", "[console]::beep(880,180)"])
-            .spawn();
-    }
 }
 
 /// Register the bold family (DejaVu Sans Bold if present on the system, else egui default).
