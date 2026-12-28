@@ -248,5 +248,51 @@ mod tests {
         let b = OandaBroker::new("tok".into(), "acc".into(), true);
         assert_eq!(b.name(), "oanda");
     }
+    #[test]
+    fn order_request_rejects_missing_account_and_invalid_size() {
+        let mut request = OrderRequest {
+            account: BrokerAccountId {
+                provider: "oanda".into(),
+                account_id: "practice-123".into(),
+            },
+            environment: ExecutionEnvironment::Demo,
+            symbol: "XAU_USD".into(),
+            side: BrokerSide::Buy,
+            order_type: BrokerOrderType::Market,
+            quantity: 0.1,
+            limit_price: None,
+            stop_loss: None,
+            take_profit: None,
+            time_in_force: TimeInForce::GoodTillCancelled,
+            client_order_id: None,
+        };
+        assert!(request.validate().is_ok());
+        request.quantity = f64::NAN;
+        assert!(request.validate().is_err());
+        request.quantity = 0.1;
+        request.account.account_id.clear();
+        assert!(request.validate().is_err());
+    }
+
+    #[test]
+    fn pending_order_requires_a_positive_trigger_price() {
+        let request = OrderRequest {
+            account: BrokerAccountId {
+                provider: "oanda".into(),
+                account_id: "practice-123".into(),
+            },
+            environment: ExecutionEnvironment::Demo,
+            symbol: "XAU_USD".into(),
+            side: BrokerSide::Sell,
+            order_type: BrokerOrderType::Stop,
+            quantity: 1.0,
+            limit_price: None,
+            stop_loss: None,
+            take_profit: None,
+            time_in_force: TimeInForce::GoodTillCancelled,
+            client_order_id: None,
+        };
+        assert!(request.validate().is_err());
+    }
 }
 pub use credentials::CredentialStore;
