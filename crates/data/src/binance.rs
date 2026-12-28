@@ -45,7 +45,7 @@ fn get_json(path_and_query: &str) -> Result<Value, String> {
     let now = unix_now_ms();
     let blocked_until = RATE_LIMIT_UNTIL_MS.load(Ordering::SeqCst);
     if blocked_until > now {
-        let wait_secs = (blocked_until - now + 999) / 1000;
+        let wait_secs = blocked_until.saturating_sub(now).saturating_add(999) / 1000;
         return Err(format!("Binance REST is cooling down after rate limiting; retry in about {wait_secs}s"));
     }
     let a = agent();
@@ -73,7 +73,7 @@ fn get_json(path_and_query: &str) -> Result<Value, String> {
                         unix_now_ms().saturating_add(wait_ms),
                         Ordering::SeqCst,
                     );
-                    return Err(format!("Binance HTTP {code}: REST requests paused for about {}s", (wait_ms + 999) / 1000));
+                    return Err(format!("Binance HTTP {code}: REST requests paused for about {}s", wait_ms.saturating_add(999) / 1000));
                 }
             },
             Err(e) => last_err = format!("{host}: {e}"),
