@@ -2685,19 +2685,23 @@ impl App {
     }
 
     pub fn broker_connect(&mut self) {
-        // Save token to keyring if provided
+        // Keep one encrypted token per OANDA environment. Account IDs are
+        // discovered from the provider and selected independently below.
         if !self.broker_token_input.is_empty() {
-            if let Err(e) =
-                CredentialStore::save_token(&self.broker_account_id, &self.broker_token_input)
-            {
+            if let Err(e) = CredentialStore::save_token("__default__", &self.broker_token_input) {
                 self.broker_status = format!("Keyring error: {}", e);
                 return;
             }
         }
-        let token = match CredentialStore::load_token(&self.broker_account_id) {
+        let token_key = if self.broker_account_id.trim().is_empty() {
+            "__default__"
+        } else {
+            self.broker_account_id.as_str()
+        };
+        let token = match CredentialStore::load_token(token_key) {
             Ok(Some(t)) => t,
             Ok(None) => {
-                self.broker_status = "No token stored".into();
+                self.broker_status = "No OANDA token stored".into();
                 return;
             }
             Err(e) => {
@@ -2705,6 +2709,34 @@ impl App {
                 return;
             }
         };
+
+        let accounts = match OandaBroker::list_accounts(&token, self.broker_practice) {
+            Ok(accounts) => accounts,
+            Err(e) => {
+                self.broker_connected = false;
+                self.broker_status = format!("Account discovery failed: {}", e);
+                return;
+            }
+        };
+        self.broker_accounts = accounts;
+        if self.broker_account_id.trim().is_empty() {
+            let Some(first) = self.broker_accounts.first().cloned() else {
+                self.broker_status = "No accessible OANDA accounts".into();
+                return;
+            };
+            self.broker_account_id = first;
+        }
+        let Some(selected) = self
+            .broker_accounts
+            .iter()
+            .position(|id| id == &self.broker_account_id)
+        else {
+            self.broker_connected = false;
+            self.broker_status = "Selected account is not accessible with this token".into();
+            return;
+        };
+        self.broker_selected = selected;
+
         let mut broker =
             OandaBroker::new(token, self.broker_account_id.clone(), self.broker_practice);
         match broker.connect() {
