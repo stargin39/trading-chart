@@ -1688,11 +1688,16 @@ impl App {
                     }
                     if crossed { *state |= 2; } else if !touched { *state &= !2; }
                 }
-                DrawingKind::HorizontalLine | DrawingKind::HorizontalRay if settings.horizontal_line.alert_on_touch => {
+                DrawingKind::HorizontalLine | DrawingKind::HorizontalRay
+                    if drawing.alert_enabled || settings.horizontal_line.alert_on_touch =>
+                {
                     let level = p[0].price;
                     let touched = low <= level && high >= level;
                     if touched && *state & 1 == 0 {
                         notices.push(format!("{} · Horizontal level touched at {}", symbol, fmt_price_auto(level)));
+                        if drawing.alert_enabled && settings.horizontal_line.sound {
+                            play_sound = true;
+                        }
                     }
                     if touched { *state |= 1; } else { *state &= !1; }
                 }
@@ -1705,11 +1710,23 @@ impl App {
                     let b = base.max(base + offset);
                     let upper_touch = low <= b && high >= b;
                     let lower_touch = low <= a && high >= a;
-                    if upper_touch && settings.channel.alert_on_upper_touch && *state & 1 == 0 {
+                    if upper_touch
+                        && (drawing.alert_enabled || settings.channel.alert_on_upper_touch)
+                        && *state & 1 == 0
+                    {
                         notices.push(format!("{} · Channel upper boundary touched at {}", symbol, fmt_price_auto(b)));
+                        if drawing.alert_enabled && settings.channel.sound {
+                            play_sound = true;
+                        }
                     }
-                    if lower_touch && settings.channel.alert_on_lower_touch && *state & 2 == 0 {
+                    if lower_touch
+                        && (drawing.alert_enabled || settings.channel.alert_on_lower_touch)
+                        && *state & 2 == 0
+                    {
                         notices.push(format!("{} · Channel lower boundary touched at {}", symbol, fmt_price_auto(a)));
+                        if drawing.alert_enabled && settings.channel.sound {
+                            play_sound = true;
+                        }
                     }
                     if upper_touch { *state |= 1; } else { *state &= !1; }
                     if lower_touch { *state |= 2; } else { *state &= !2; }
