@@ -2966,6 +2966,7 @@ mod tests {
             &mut strategy_lab,
             1,
             "BTCUSDT".into(),
+            Timeframe::H1,
             Err("stale failure".into()),
         );
         assert_eq!(strategy_lab.range_candles.len(), 2);
