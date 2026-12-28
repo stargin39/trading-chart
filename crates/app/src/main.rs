@@ -143,7 +143,7 @@ impl eframe::App for RustChartApp {
         panels::top_bar(ctx, app);
         panels::status_bar(ctx, app);
         panels::left_toolbar(ctx, app);
-        watchlist_panel::watchlist(ctx, app);
+        // Watchlist is embedded above the Trade panel in the right dock.
         sidebar::right_sidebar(ctx, app);
 
         egui::CentralPanel::default()
