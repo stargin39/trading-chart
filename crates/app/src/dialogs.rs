@@ -146,7 +146,7 @@ fn alerts_dialog(ctx: &egui::Context, app: &mut App) {
                     ("Close", crate::sounds::SoundKind::PositionClosed),
                 ] {
                     if ui.small_button(title).on_hover_text(format!("Preview {title} sound")).clicked() {
-                        crate::sounds::play(sound);
+                        crate::sounds::preview(sound);
                     }
                 }
             });
