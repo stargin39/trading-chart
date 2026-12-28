@@ -5,7 +5,7 @@
 use crate::{symbol_info, Ticker};
 use rchart_core::{Candle, Timeframe};
 use serde_json::Value;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
 use std::time::Duration;
@@ -22,6 +22,16 @@ const WS_HOSTS: [&str; 2] = [
     "wss://stream.binance.com:9443",
 ];
 
+// Respect exchange-wide REST throttling across all Binance endpoints.
+static REST_BACKOFF_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
+
+fn unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
 fn agent() -> ureq::Agent {
     ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(8))
@@ -30,6 +40,15 @@ fn agent() -> ureq::Agent {
 }
 
 fn get_json(path_and_query: &str) -> Result<Value, String> {
+    let now = unix_ms();
+    let blocked_until = REST_BACKOFF_UNTIL_MS.load(Ordering::Relaxed);
+    if now < blocked_until {
+        return Err(format!(
+            "Binance REST is rate-limited; retry in {}s",
+            (blocked_until - now).div_ceil(1000)
+        ));
+    }
+
     let a = agent();
     let mut last_err = String::from("no host tried");
     for host in REST_HOSTS {
@@ -39,15 +58,19 @@ fn get_json(path_and_query: &str) -> Result<Value, String> {
                 Ok(v) => return Ok(v),
                 Err(e) => last_err = format!("{host}: invalid response: {e}"),
             },
-            Err(e) => {
-                let message = e.to_string();
-                // A rate-limit response applies to the API key/IP, not just
-                // this host. Trying every mirror immediately multiplies load.
-                if message.contains("429") || message.contains("418") {
-                    return Err(format!("Binance rate limit reached; retry later: {message}"));
-                }
-                last_err = format!("{host}: {message}");
-            },
+            Err(ureq::Error::Status(code, response)) if code == 418 || code == 429 => {
+                let retry_secs = response
+                    .header("Retry-After")
+                    .and_then(|value| value.parse::<u64>().ok())
+                    .unwrap_or(if code == 418 { 300 } else { 60 })
+                    .clamp(1, 3600);
+                let until = now.saturating_add(retry_secs.saturating_mul(1000));
+                REST_BACKOFF_UNTIL_MS.store(until, Ordering::Relaxed);
+                return Err(format!(
+                    "Binance HTTP {code}: rate limited; retry after {retry_secs}s"
+                ));
+            }
+            Err(e) => last_err = format!("{host}: {e}"),
         }
     }
     Err(last_err)
