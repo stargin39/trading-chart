@@ -1,6 +1,10 @@
-use crate::{AccountSnapshot, BrokerAdapter, BrokerError, ConnectionState};
+use crate::{
+    AccountSnapshot, BrokerAdapter, BrokerCapabilities, BrokerError, BrokerExecution,
+    BrokerAccountId, BrokerOrderType, BrokerSide, ConnectionState, ExecutionEnvironment,
+    OrderReceipt, OrderRequest, PositionProtection, TimeInForce,
+};
 use rchart_data::SymbolInfo;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::sync::Mutex;
 
 pub struct OandaBroker {
@@ -178,5 +182,263 @@ impl BrokerAdapter for OandaBroker {
             })
             .and_then(|x| x.as_str())
             .and_then(|s| s.parse::<f64>().ok())
+    }
+}
+
+impl OandaBroker {
+    fn post_json(&self, path: &str, body: &Value) -> Result<Value, BrokerError> {
+        let url = format!("{}{}", self.base_url(), path);
+        ureq::post(&url)
+            .set("Authorization", &format!("Bearer {}", self.token))
+            .set("Content-Type", "application/json")
+            .send_json(body)
+            .map_err(|e| BrokerError::Network(e.to_string()))?
+            .into_json()
+            .map_err(|e| BrokerError::Network(e.to_string()))
+    }
+
+    fn put_json(&self, path: &str, body: &Value) -> Result<Value, BrokerError> {
+        let url = format!("{}{}", self.base_url(), path);
+        ureq::put(&url)
+            .set("Authorization", &format!("Bearer {}", self.token))
+            .set("Content-Type", "application/json")
+            .send_json(body)
+            .map_err(|e| BrokerError::Network(e.to_string()))?
+            .into_json()
+            .map_err(|e| BrokerError::Network(e.to_string()))
+    }
+
+    fn put_empty(&self, path: &str) -> Result<(), BrokerError> {
+        let url = format!("{}{}", self.base_url(), path);
+        ureq::put(&url)
+            .set("Authorization", &format!("Bearer {}", self.token))
+            .call()
+            .map_err(|e| BrokerError::Network(e.to_string()))?;
+        Ok(())
+    }
+
+    fn ensure_demo_execution(
+        &self,
+        account: &BrokerAccountId,
+        environment: ExecutionEnvironment,
+    ) -> Result<(), BrokerError> {
+        if account.provider != "oanda" || account.account_id != self.account_id {
+            return Err(BrokerError::Unsupported(
+                "the selected account does not match this OANDA connection".into(),
+            ));
+        }
+        if environment != ExecutionEnvironment::Demo || !self.practice {
+            return Err(BrokerError::Unsupported(
+                "OANDA order execution is enabled for Practice accounts only; Live execution is disabled".into(),
+            ));
+        }
+        if self.connection_state() != ConnectionState::Connected {
+            return Err(BrokerError::NotConnected);
+        }
+        Ok(())
+    }
+
+    fn instrument_name(symbol: &str) -> String {
+        if symbol.len() == 6 && symbol.is_ascii() {
+            format!("{}_{}", &symbol[..3], &symbol[3..])
+        } else {
+            symbol.to_string()
+        }
+    }
+
+    fn decimal(value: f64) -> String {
+        let mut s = format!("{value:.8}");
+        while s.contains('.') && s.ends_with('0') {
+            s.pop();
+        }
+        if s.ends_with('.') {
+            s.pop();
+        }
+        s
+    }
+}
+
+fn oanda_receipt(value: Value) -> Result<OrderReceipt, BrokerError> {
+    let fill = value.get("orderFillTransaction");
+    let created = value.get("orderCreateTransaction");
+    let trade_id = fill
+        .and_then(|v| v.get("tradeOpened"))
+        .and_then(|v| v.get("tradeID"))
+        .and_then(Value::as_str);
+    let id = trade_id
+        .or_else(|| fill.and_then(|v| v.get("id")).and_then(Value::as_str))
+        .or_else(|| created.and_then(|v| v.get("id")).and_then(Value::as_str))
+        .ok_or_else(|| {
+            let message = value
+                .get("errorMessage")
+                .and_then(Value::as_str)
+                .unwrap_or("OANDA response did not contain an order or trade ID");
+            BrokerError::Network(message.to_string())
+        })?;
+    let filled_quantity = fill
+        .and_then(|v| v.get("units"))
+        .and_then(Value::as_str)
+        .and_then(|s| s.parse::<f64>().ok())
+        .unwrap_or(0.0)
+        .abs();
+    let average_fill_price = fill
+        .and_then(|v| v.get("price"))
+        .and_then(Value::as_str)
+        .and_then(|s| s.parse::<f64>().ok());
+    Ok(OrderReceipt {
+        broker_order_id: id.to_string(),
+        status: if fill.is_some() { "FILLED" } else { "PENDING" }.into(),
+        filled_quantity,
+        average_fill_price,
+    })
+}
+
+impl BrokerExecution for OandaBroker {
+    fn capabilities(&self) -> BrokerCapabilities {
+        BrokerCapabilities {
+            market_orders: true,
+            limit_orders: true,
+            stop_orders: true,
+            modify_stop_loss: true,
+            modify_take_profit: true,
+            partial_close: true,
+            cancel_orders: true,
+            streaming_prices: true,
+            historical_data: true,
+        }
+    }
+
+    fn submit_order(&mut self, request: OrderRequest) -> Result<OrderReceipt, BrokerError> {
+        request.validate()?;
+        self.ensure_demo_execution(&request.account, request.environment)?;
+
+        let order_type = match request.order_type {
+            BrokerOrderType::Market => "MARKET",
+            BrokerOrderType::Limit => "LIMIT",
+            BrokerOrderType::Stop => "STOP",
+        };
+        let tif = match (request.order_type, request.time_in_force) {
+            (BrokerOrderType::Market, TimeInForce::ImmediateOrCancel) => "IOC",
+            (BrokerOrderType::Market, TimeInForce::FillOrKill) => "FOK",
+            (BrokerOrderType::Limit | BrokerOrderType::Stop, TimeInForce::Day) => "GFD",
+            (BrokerOrderType::Limit | BrokerOrderType::Stop, TimeInForce::GoodTillCancelled) => "GTC",
+            _ => {
+                return Err(BrokerError::Unsupported(
+                    "this order type and time-in-force combination is not supported by OANDA".into(),
+                ))
+            }
+        };
+        let signed_units = if request.side == BrokerSide::Buy {
+            request.quantity
+        } else {
+            -request.quantity
+        };
+        let mut order = json!({
+            "type": order_type,
+            "instrument": Self::instrument_name(&request.symbol),
+            "units": Self::decimal(signed_units),
+            "timeInForce": tif,
+            "positionFill": "DEFAULT"
+        });
+        if let Some(price) = request.limit_price {
+            order["price"] = json!(Self::decimal(price));
+        }
+        if let Some(price) = request.stop_loss {
+            order["stopLossOnFill"] = json!({
+                "timeInForce": "GTC",
+                "price": Self::decimal(price)
+            });
+        }
+        if let Some(price) = request.take_profit {
+            order["takeProfitOnFill"] = json!({
+                "timeInForce": "GTC",
+                "price": Self::decimal(price)
+            });
+        }
+        let path = format!("/v3/accounts/{}/orders", self.account_id);
+        let response = self.post_json(&path, &json!({ "order": order }))?;
+        oanda_receipt(response)
+    }
+
+    fn modify_position_protection(
+        &mut self,
+        account: &BrokerAccountId,
+        position_id: &str,
+        protection: PositionProtection,
+    ) -> Result<(), BrokerError> {
+        self.ensure_demo_execution(account, ExecutionEnvironment::Demo)?;
+        if position_id.trim().is_empty() {
+            return Err(BrokerError::Unsupported("position ID is required".into()));
+        }
+        let stop_loss = protection.stop_loss.map(|price| json!({
+            "timeInForce": "GTC",
+            "price": Self::decimal(price)
+        })).unwrap_or(Value::Null);
+        let take_profit = protection.take_profit.map(|price| json!({
+            "timeInForce": "GTC",
+            "price": Self::decimal(price)
+        })).unwrap_or(Value::Null);
+        let path = format!(
+            "/v3/accounts/{}/trades/{}/orders",
+            self.account_id, position_id
+        );
+        self.put_json(&path, &json!({
+            "stopLoss": stop_loss,
+            "takeProfit": take_profit
+        }))?;
+        Ok(())
+    }
+
+    fn reduce_position(
+        &mut self,
+        account: &BrokerAccountId,
+        position_id: &str,
+        quantity: f64,
+    ) -> Result<OrderReceipt, BrokerError> {
+        self.ensure_demo_execution(account, ExecutionEnvironment::Demo)?;
+        if position_id.trim().is_empty() || !quantity.is_finite() || quantity <= 0.0 {
+            return Err(BrokerError::Unsupported(
+                "position ID and a positive finite reduce quantity are required".into(),
+            ));
+        }
+        let path = format!(
+            "/v3/accounts/{}/trades/{}/close",
+            self.account_id, position_id
+        );
+        let response = self.put_json(&path, &json!({ "units": Self::decimal(quantity) }))?;
+        oanda_receipt(response)
+    }
+
+    fn close_position(
+        &mut self,
+        account: &BrokerAccountId,
+        position_id: &str,
+    ) -> Result<OrderReceipt, BrokerError> {
+        self.ensure_demo_execution(account, ExecutionEnvironment::Demo)?;
+        if position_id.trim().is_empty() {
+            return Err(BrokerError::Unsupported("position ID is required".into()));
+        }
+        let path = format!(
+            "/v3/accounts/{}/trades/{}/close",
+            self.account_id, position_id
+        );
+        let response = self.put_json(&path, &json!({ "units": "ALL" }))?;
+        oanda_receipt(response)
+    }
+
+    fn cancel_order(
+        &mut self,
+        account: &BrokerAccountId,
+        order_id: &str,
+    ) -> Result<(), BrokerError> {
+        self.ensure_demo_execution(account, ExecutionEnvironment::Demo)?;
+        if order_id.trim().is_empty() {
+            return Err(BrokerError::Unsupported("order ID is required".into()));
+        }
+        let path = format!(
+            "/v3/accounts/{}/orders/{}/cancel",
+            self.account_id, order_id
+        );
+        self.put_empty(&path)
     }
 }
