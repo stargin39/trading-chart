@@ -487,7 +487,7 @@ pub fn draw_drawing(
                 p.text(
                     pos2(l + 6.0, stop_y + 4.0),
                     Align2::LEFT_TOP,
-                    format!("Stop {} (-{})", fmt_price(p1.price, dec), fmt_pct(risk_pct)),
+                    format!("Stop {} ({})", fmt_price(p1.price, dec), fmt_pct(-risk_pct)),
                     font(10.5, false),
                     th.p.down,
                 );
