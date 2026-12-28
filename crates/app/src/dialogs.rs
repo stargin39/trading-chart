@@ -120,6 +120,21 @@ fn alerts_dialog(ctx: &egui::Context, app: &mut App) {
         .frame(window_frame(&th))
         .show(ctx, |ui| {
             header(ui, "Alerts & recent triggers", &th, &mut close);
+            ui.horizontal_wrapped(|ui| {
+                label(ui, "Sound test", 10.5, true, th.p.text_muted);
+                for (title, sound) in [
+                    ("Price", crate::sounds::SoundKind::PriceAlert),
+                    ("Fill", crate::sounds::SoundKind::OrderFilled),
+                    ("TP", crate::sounds::SoundKind::TakeProfit),
+                    ("SL", crate::sounds::SoundKind::StopLoss),
+                    ("Close", crate::sounds::SoundKind::PositionClosed),
+                ] {
+                    if ui.small_button(title).on_hover_text(format!("Preview {title} sound")).clicked() {
+                        crate::sounds::play(sound);
+                    }
+                }
+            });
+            ui.add_space(4.0);
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .show(ui, |ui| crate::sidebar::alerts_tab(ui, app, &th));
