@@ -502,6 +502,72 @@ fn tool_settings_dialog(ctx: &egui::Context, app: &mut App) {
     }
 }
 
+fn equity_curve_plot(ui: &mut Ui, report: &rchart_core::BacktestReport, th: &Theme) {
+    ui.label(RichText::new("EQUITY CURVE").strong().color(th.p.text_faint));
+    let width = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 126.0), Sense::hover());
+    ui.painter().rect_filled(rect, CornerRadius::same(6), th.p.panel);
+    if report.equity_curve.len() < 2 {
+        ui.painter().text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            "Complete trades to build the equity curve",
+            font(10.5, false),
+            th.p.text_muted,
+        );
+        return;
+    }
+
+    let min_balance = report
+        .equity_curve
+        .iter()
+        .map(|point| point.balance)
+        .fold(report.initial_balance, f64::min);
+    let max_balance = report
+        .equity_curve
+        .iter()
+        .map(|point| point.balance)
+        .fold(report.initial_balance, f64::max);
+    let span = (max_balance - min_balance).max(1e-9);
+    let top = max_balance + span * 0.08;
+    let bottom = min_balance - span * 0.08;
+    let chart = rect.shrink2(vec2(8.0, 8.0));
+    let y_at = |value: f64| {
+        chart.bottom() - ((value - bottom) / (top - bottom)) as f32 * chart.height()
+    };
+    let baseline_y = y_at(report.initial_balance);
+    ui.painter().line_segment(
+        [pos2(chart.left(), baseline_y), pos2(chart.right(), baseline_y)],
+        Stroke::new(1.0, th.p.text_faint),
+    );
+
+    let count = report.equity_curve.len();
+    let mut previous = None;
+    for (index, point) in report.equity_curve.iter().enumerate() {
+        let x = chart.left() + index as f32 / (count - 1) as f32 * chart.width();
+        let current = pos2(x, y_at(point.balance));
+        if let Some(from) = previous {
+            ui.painter()
+                .line_segment([from, current], Stroke::new(2.0, th.p.accent));
+        }
+        previous = Some(current);
+    }
+    ui.painter().text(
+        pos2(chart.left(), rect.top() + 2.0),
+        Align2::LEFT_TOP,
+        format!("High {:.2}", max_balance),
+        font(9.0, false),
+        th.p.text_muted,
+    );
+    ui.painter().text(
+        pos2(chart.right(), rect.bottom() - 2.0),
+        Align2::RIGHT_BOTTOM,
+        format!("Low {:.2}", min_balance),
+        font(9.0, false),
+        th.p.text_muted,
+    );
+}
+
 fn backtest_dialog(ctx: &egui::Context, app: &mut App, strategy_lab: bool) {
     let th = app.th.clone();
     let mut close = false;
@@ -670,6 +736,8 @@ fn backtest_dialog(ctx: &egui::Context, app: &mut App, strategy_lab: bool) {
                     ui.label("Final balance"); ui.label(format!("{:.2}", report.final_balance));
                     ui.label("Wins / losses"); ui.label(format!("{} / {}", report.winning_trades, report.losing_trades)); ui.end_row();
                 });
+                ui.add_space(8.0);
+                equity_curve_plot(ui, report, &th);
                 ui.add_space(8.0);
                 ui.label(RichText::new("TRADE LOG").strong().color(th.p.text_faint));
                 egui::ScrollArea::vertical().max_height(190.0).show(ui, |ui| {
