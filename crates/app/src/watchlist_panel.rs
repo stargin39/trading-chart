@@ -29,10 +29,10 @@ fn empty_note(ui: &mut egui::Ui, th: &Theme, text: &str) {
 pub fn watchlist(ctx: &Context, app: &mut App) {
     let th = app.th.clone();
     let frame = Frame::new().fill(th.p.panel).inner_margin(Margin::same(0));
-    egui::SidePanel::left("rchart_watchlist")
-        .default_width(220.0)
-        .min_width(185.0)
-        .max_width(320.0)
+    egui::SidePanel::right("rchart_watchlist")
+        .default_width(184.0)
+        .min_width(160.0)
+        .max_width(230.0)
         .resizable(true)
         .frame(frame)
         .show(ctx, |ui| {
