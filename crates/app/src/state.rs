@@ -432,7 +432,7 @@ impl Default for PersistedLayout {
             max_risk_per_trade: 0.02,
             daily_loss_limit: 0.05,
             margin_call_threshold: 100.0,
-            right_tab: RightTab::Details,
+            right_tab: RightTab::Paper,
             right_open: false,
             magnet: false,
             show_grid: true,
@@ -1953,7 +1953,6 @@ impl App {
         } else {
             self.watch_candles.remove(&sym);
             self.watchlist.push(sym);
-            self.refetch_tickers();
             self.restart_stream();
         }
         self.mark_dirty();
