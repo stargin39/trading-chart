@@ -21,6 +21,17 @@ impl CredentialStore {
         account_id: &str,
         practice: bool,
     ) -> Result<Option<String>, String> {
+        // Prefer the environment-specific token so a newly entered Practice
+        // token can never be shadowed by a stale per-account credential.
+        let env_key = if practice { PRACTICE_ENTRY } else { LIVE_ENTRY };
+        let env_entry = Entry::new(SERVICE, env_key).map_err(|e| e.to_string())?;
+        match env_entry.get_password() {
+            Ok(token) => return Ok(Some(token)),
+            Err(keyring::Error::NoEntry) => {}
+            Err(e) => return Err(e.to_string()),
+        }
+
+        // Compatibility fallback for tokens saved by older RustChart builds.
         if !account_id.trim().is_empty() {
             let entry = Entry::new(SERVICE, account_id).map_err(|e| e.to_string())?;
             match entry.get_password() {
@@ -29,18 +40,10 @@ impl CredentialStore {
                 Err(e) => return Err(e.to_string()),
             }
         }
-        let env_key = if practice { PRACTICE_ENTRY } else { LIVE_ENTRY };
-        let env_entry = Entry::new(SERVICE, env_key).map_err(|e| e.to_string())?;
-        match env_entry.get_password() {
+        let legacy = Entry::new(SERVICE, DEFAULT_ENTRY).map_err(|e| e.to_string())?;
+        match legacy.get_password() {
             Ok(token) => Ok(Some(token)),
-            Err(keyring::Error::NoEntry) => {
-                let legacy = Entry::new(SERVICE, DEFAULT_ENTRY).map_err(|e| e.to_string())?;
-                match legacy.get_password() {
-                    Ok(token) => Ok(Some(token)),
-                    Err(keyring::Error::NoEntry) => Ok(None),
-                    Err(e) => Err(e.to_string()),
-                }
-            }
+            Err(keyring::Error::NoEntry) => Ok(None),
             Err(e) => Err(e.to_string()),
         }
     }
