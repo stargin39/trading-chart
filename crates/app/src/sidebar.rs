@@ -2166,12 +2166,38 @@ fn broker_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
                 });
             });
             ui.add_space(4.0);
+            if !app.broker_accounts.is_empty() {
+                label(ui, "AVAILABLE ACCOUNTS", 10.0, true, th.p.text_faint);
+                let mut selected = app.broker_selected.min(app.broker_accounts.len() - 1);
+                let selected_label = app
+                    .broker_accounts
+                    .get(selected)
+                    .cloned()
+                    .unwrap_or_else(|| "Select account".into());
+                let mut account_changed = false;
+                egui::ComboBox::from_id_salt("oanda_account_selector")
+                    .selected_text(selected_label)
+                    .width(ui.available_width())
+                    .show_ui(ui, |ui| {
+                        for (index, account_id) in app.broker_accounts.iter().enumerate() {
+                            account_changed |= ui
+                                .selectable_value(&mut selected, index, account_id)
+                                .changed();
+                        }
+                    });
+                if account_changed {
+                    app.broker_selected = selected;
+                    app.broker_account_id = app.broker_accounts[selected].clone();
+                    app.broker_connect();
+                }
+                ui.add_space(4.0);
+            }
             label(ui, "ACCOUNT ID", 10.0, true, th.p.text_faint);
             let field_width = ui.available_width();
             text_field(
                 ui,
                 &mut app.broker_account_id,
-                "Enter broker account ID",
+                "Select or enter broker account ID",
                 field_width,
                 th,
             );
