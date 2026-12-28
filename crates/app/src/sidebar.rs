@@ -1892,7 +1892,7 @@ pub fn drawing_toolbar(
     if !min_x.is_finite() {
         return;
     }
-    let est_w = 330.0;
+    let est_w = if matches!(d.kind, DrawingKind::TrendLine | DrawingKind::Ray | DrawingKind::ExtendedLine) { 360.0 } else { 330.0 };
     let mut x = (min_x + max_x) * 0.5 - est_w * 0.5;
     x = x.clamp(
         area.left() + 8.0,
@@ -2038,12 +2038,16 @@ pub fn drawing_toolbar(
         app.mark_dirty();
     }
     if alert_toggle {
-        if let Some(d) = app.drawings.get_mut(id) {
+        app.push_undo();
+        let enabled = if let Some(d) = app.drawings.get_mut(id) {
             d.alert_enabled = !d.alert_enabled;
-            app.drawing_alert_states.remove(&id);
-            app.mark_dirty();
-            app.toast(if d.alert_enabled { "Price-touch alert enabled" } else { "Price-touch alert disabled" });
-        }
+            d.alert_enabled
+        } else {
+            false
+        };
+        app.drawing_alert_states.remove(&id);
+        app.mark_dirty();
+        app.toast(if enabled { "Price-touch alert enabled" } else { "Price-touch alert disabled" });
     }
     if open_position_calculator {
         if d_points.len() >= 2 {
