@@ -361,7 +361,10 @@ pub fn fetch_klines_cached(
     } else {
         // Biquote currently exposes only a latest-bars endpoint, not start/end
         // pagination. Refresh the tail and preserve the older cached candles.
-        fetch_klines(symbol, tf, 3)?
+        match fetch_klines(symbol, tf, 3) {
+            Ok(candles) => candles,
+            Err(_) => return Ok(cached.into_iter().rev().take(limit).collect::<Vec<_>>().into_iter().rev().collect()),
+        }
     };
 
     Ok(merge_candle_cache(fresh, cached, limit))
