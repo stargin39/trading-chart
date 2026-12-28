@@ -117,8 +117,17 @@ fn wav_bytes(kind: SoundKind, volume: f32) -> Vec<u8> {
 /// Play a short, distinct event tone without blocking the UI or market-data thread.
 /// Linux uses paplay/aplay/ffplay; macOS uses afplay; Windows uses PowerShell SoundPlayer.
 pub fn play(kind: SoundKind) {
+    play_internal(kind, false);
+}
+
+/// Preview ignores the master mute switch but still respects the chosen volume.
+pub fn preview(kind: SoundKind) {
+    play_internal(kind, true);
+}
+
+fn play_internal(kind: SoundKind, preview: bool) {
     let (enabled, volume) = get_preferences();
-    if !enabled || volume <= 0.0 { return; }
+    if (!enabled && !preview) || volume <= 0.0 { return; }
     std::thread::spawn(move || {
         let id = NEXT_FILE.fetch_add(1, Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!("rustchart-notice-{id}.wav"));
