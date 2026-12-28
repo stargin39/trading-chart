@@ -31,6 +31,7 @@ pub enum Dialog {
     RiskCalculator,
     Alerts,
     ToolSettings,
+    OrderTicket,
 }
 
 fn window_frame(th: &Theme) -> egui::Frame {
@@ -104,6 +105,36 @@ pub fn show(ctx: &egui::Context, app: &mut App) {
         Dialog::RiskCalculator => risk_calculator_dialog(ctx, app),
         Dialog::Alerts => alerts_dialog(ctx, app),
         Dialog::ToolSettings => tool_settings_dialog(ctx, app),
+        Dialog::OrderTicket => order_ticket_dialog(ctx, app),
+    }
+}
+
+fn order_ticket_dialog(ctx: &egui::Context, app: &mut App) {
+    let th = app.th.clone();
+    let mut close = false;
+    egui::Window::new("Order ticket")
+        .id(egui::Id::new("order_ticket_window"))
+        .title_bar(false)
+        .collapsible(false)
+        .resizable(true)
+        .default_size([430.0, 720.0])
+        .min_size([360.0, 420.0])
+        .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+        .frame(window_frame(&th))
+        .show(ctx, |ui| {
+            header(ui, "Order Ticket · Paper Trading", &th, &mut close);
+            ui.label(
+                RichText::new("This ticket sends simulated orders to the selected Paper account.")
+                    .size(10.5)
+                    .color(th.p.text_muted),
+            );
+            ui.add_space(6.0);
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| crate::sidebar::paper_order_ticket(ui, app, &th));
+        });
+    if close {
+        app.dialog = Dialog::None;
     }
 }
 
