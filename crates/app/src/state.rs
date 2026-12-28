@@ -405,7 +405,7 @@ pub struct PersistedLayout {
 impl Default for PersistedLayout {
     fn default() -> Self {
         Self {
-            version: 3,
+            version: 4,
             theme: ThemeMode::Dark,
             symbol: "BTCUSDT".to_string(),
             timeframe: Timeframe::H1,
@@ -1130,8 +1130,9 @@ impl App {
                 .saturating_add(1),
         );
         self.paper_balance_input = fmt_balance_input(self.paper.initial_balance);
-        self.right_tab = l.right_tab;
-        self.right_open = l.right_open;
+        // v4 introduces the Trade-first dock; migrate existing v3 layouts once.
+        self.right_tab = if l.version < 4 { RightTab::Paper } else { l.right_tab };
+        self.right_open = if l.version < 4 { true } else { l.right_open };
         self.magnet = l.magnet;
         self.show_grid = l.show_grid;
         self.log_scale = l.log_scale;
@@ -1176,7 +1177,7 @@ impl App {
             self.paper_accounts[self.active_paper] = self.paper.clone();
         }
         let layout = PersistedLayout {
-            version: 3,
+            version: 4,
             theme: self.th.mode,
             symbol: self.symbol.clone(),
             timeframe: self.timeframe,
@@ -2454,13 +2455,44 @@ impl App {
     }
 
     pub fn close_paper_position(&mut self, id: u64) {
-        let Some(price) = self.current_price() else {
+        let Some(pos) = self.paper.positions.iter().find(|p| p.id == id).cloned() else {
             return;
         };
         let ts = now_ms();
+        let Some(price) = self.symbol_price(&pos.symbol).filter(|p| p.is_finite() && *p > 0.0) else {
+            self.paper_msg = Some(("No valid quote is available for this position".into(), false));
+            return;
+        };
+        if self.paper.quote_is_stale(&pos.symbol, ts, self.stale_threshold_ms.max(1)) {
+            self.paper_msg = Some(("Position quote is stale; wait for a fresh price before closing".into(), false));
+            return;
+        }
         if self.paper.close_position(id, price, ts) {
+            self.paper_msg = Some(("Paper position closed".into(), true));
             self.mark_dirty();
             self.toast("Paper position closed");
+        }
+    }
+
+    pub fn partial_close_paper_position(&mut self, id: u64, qty: f64) {
+        let Some(pos) = self.paper.positions.iter().find(|p| p.id == id).cloned() else {
+            return;
+        };
+        let ts = now_ms();
+        let Some(price) = self.symbol_price(&pos.symbol).filter(|p| p.is_finite() && *p > 0.0) else {
+            self.paper_msg = Some(("No valid quote is available for this position".into(), false));
+            return;
+        };
+        if self.paper.quote_is_stale(&pos.symbol, ts, self.stale_threshold_ms.max(1)) {
+            self.paper_msg = Some(("Position quote is stale; wait for a fresh price before closing".into(), false));
+            return;
+        }
+        if self.paper.close_position_partial(id, qty, price, ts) {
+            self.paper_msg = Some(("Partial close completed".into(), true));
+            self.mark_dirty();
+            self.toast("Partial close");
+        } else {
+            self.paper_msg = Some(("Invalid partial quantity".into(), false));
         }
     }
 
@@ -2479,11 +2511,40 @@ impl App {
         let Some(pos) = self.paper.positions.iter().find(|p| p.id == id).cloned() else {
             return;
         };
-        let Some(price) = self.symbol_price(&pos.symbol) else {
-            self.paper_msg = Some(("No current quote is available for this position".into(), false));
+        if !new_qty.is_finite() || new_qty <= 0.0 {
+            self.paper_msg = Some(("Volume must be a positive number".into(), false));
+            return;
+        }
+        let contract = PaperContract::new(&pos.symbol);
+        if let Err(msg) = validate_contract_qty(contract.spec.as_ref(), new_qty) {
+            self.paper_msg = Some((msg, false));
+            return;
+        }
+        let ts = now_ms();
+        let Some(price) = self.symbol_price(&pos.symbol).filter(|p| p.is_finite() && *p > 0.0) else {
+            self.paper_msg = Some(("No valid quote is available for this position".into(), false));
             return;
         };
-        if self.paper.resize_position(id, new_qty, price, now_ms()) {
+        if self.paper.quote_is_stale(&pos.symbol, ts, self.stale_threshold_ms.max(1)) {
+            self.paper_msg = Some(("Position quote is stale; wait for a fresh price before resizing".into(), false));
+            return;
+        }
+        if new_qty > pos.qty {
+            let added_notional = (new_qty - pos.qty) * price;
+            let available = self.paper_available();
+            if !added_notional.is_finite() || added_notional > available + 1e-6 {
+                self.paper_msg = Some((
+                    format!(
+                        "Not enough paper buying power: increase needs {} USD, available {} USD",
+                        fmt_price(added_notional.max(0.0), 2),
+                        fmt_price(available, 2)
+                    ),
+                    false,
+                ));
+                return;
+            }
+        }
+        if self.paper.resize_position(id, new_qty, price, ts) {
             self.paper_msg = Some(("Position volume updated".into(), true));
             self.mark_dirty();
             self.toast("Position volume updated");
