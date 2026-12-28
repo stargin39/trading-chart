@@ -18,6 +18,22 @@ pub fn screen_pts(geom: &Geom, data: &[Candle], tf: Timeframe, d: &Drawing) -> V
         .collect()
 }
 
+/// Keep a position tool's target anchor on the profit side of the entry.
+///
+/// The target of a Long Position is drawn above the entry and of a Short
+/// Position below it (drawing and hit-testing mirror with `abs()` for legacy
+/// points). Clamping the dragged price to that side means the stored anchor,
+/// the handle circle, the dashed target line and its label can never
+/// separate across the entry price.
+pub fn clamp_position_target(kind: DrawingKind, entry: f64, target: f64) -> f64 {
+    const EPSILON: f64 = 1e-9;
+    match kind {
+        DrawingKind::LongPosition => target.max(entry + EPSILON),
+        DrawingKind::ShortPosition => target.min(entry - EPSILON),
+        _ => target,
+    }
+}
+
 fn arrow_head(p: &Painter, tip: Pos2, from: Pos2, color: Color32, size: f32) {
     let d = tip - from;
     if d.length() < 1.0 {
@@ -720,4 +736,36 @@ pub fn hit_drawing(
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn position_target_stays_on_the_profit_side_of_entry() {
+        // A long target dragged across entry is clamped just above it.
+        assert_eq!(
+            clamp_position_target(DrawingKind::LongPosition, 100.0, 99.0),
+            100.0 + 1e-9
+        );
+        assert_eq!(
+            clamp_position_target(DrawingKind::LongPosition, 100.0, 104.0),
+            104.0
+        );
+        // A short target dragged across entry is clamped just below it.
+        assert_eq!(
+            clamp_position_target(DrawingKind::ShortPosition, 100.0, 101.0),
+            100.0 - 1e-9
+        );
+        assert_eq!(
+            clamp_position_target(DrawingKind::ShortPosition, 100.0, 96.0),
+            96.0
+        );
+        // Other kinds are untouched.
+        assert_eq!(
+            clamp_position_target(DrawingKind::TrendLine, 100.0, 99.0),
+            99.0
+        );
+    }
 }

@@ -1,7 +1,7 @@
 //! Pointer & keyboard interaction for the chart canvas: drawing tools, drawing
 //! selection / dragging, panning, axis scaling and shortcuts.
 
-use crate::chart_drawings::hit_drawing;
+use crate::chart_drawings::{clamp_position_target, hit_drawing};
 use crate::chart_geo::{anchor_from_screen, index_to_ts, ts_to_index, Geom};
 use crate::dialogs::Dialog;
 use crate::state::{App, DraftState, DragState};
@@ -44,7 +44,9 @@ pub fn finalize(
             };
             if target_price.is_finite() && target_price > 0.0 {
                 points.push(ChartPoint {
-                    ts: points[1].ts,
+                    // Anchor the target to the tool's right edge; the drag
+                    // handler keeps it there when entry or stop moves.
+                    ts: points[0].ts.max(points[1].ts),
                     price: target_price,
                 });
             }
@@ -432,7 +434,13 @@ pub fn handle(
                             (ox + dx).clamp(plot.left(), plot.right())
                         };
                         let ny = (oy + dy).clamp(plot.top(), plot.bottom());
-                        let np = geom.price_at(ny).max(1e-12);
+                        let mut np = geom.price_at(ny).max(1e-12);
+                        if is_position_target {
+                            // The target always stays on the profit side of
+                            // entry, so the handle, target line and its label
+                            // cannot separate across the entry price.
+                            np = clamp_position_target(d.kind, d.points[0].price, np);
+                        }
                         let nts = if is_position_target {
                             o.ts
                         } else {
@@ -440,6 +448,18 @@ pub fn handle(
                         };
                         if nts.is_finite() && np.is_finite() {
                             d.points[i] = ChartPoint { ts: nts, price: np };
+                            // Moving entry or stop re-anchors the target
+                            // handle to the tool's right edge so it never
+                            // drifts past the drawn box.
+                            if matches!(
+                                d.kind,
+                                DrawingKind::LongPosition | DrawingKind::ShortPosition
+                            ) && d.points.len() >= 3
+                                && (i == 0 || i == 1)
+                            {
+                                let right_ts = d.points[0].ts.max(d.points[1].ts);
+                                d.points[2].ts = right_ts;
+                            }
                             moved = true;
                         }
                     }
