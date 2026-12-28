@@ -39,7 +39,14 @@ fn get_json(path_and_query: &str) -> Result<Value, String> {
                 Ok(v) => return Ok(v),
                 Err(e) => last_err = format!("{host}: invalid response: {e}"),
             },
-            Err(e) => last_err = format!("{host}: {e}"),
+            Err(e) => {
+                last_err = format!("{host}: {e}");
+                // A rate-limit response applies to the client, not just this host.
+                // Do not fan the same request out across every fallback endpoint.
+                if last_err.contains("429") || last_err.contains("418") {
+                    return Err(format!("Binance rate limited this request; retry after a short pause ({last_err})"));
+                }
+            },
         }
     }
     Err(last_err)
