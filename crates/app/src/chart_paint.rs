@@ -1012,7 +1012,13 @@ pub fn paint(
                     vec2(w, h),
                 ));
                 if let Some(cr) = cr {
-                p.rect_filled(cr, CornerRadius::same(2), with_alpha(col, 0.22));
+                p.rect_filled(cr, CornerRadius::same(2), th.p.elevated);
+                p.rect_stroke(
+                    cr,
+                    CornerRadius::same(2),
+                    Stroke::new(1.0, th.p.border),
+                    StrokeKind::Inside,
+                );
                 p.text(
                     cr.center(),
                     Align2::CENTER_CENTER,
