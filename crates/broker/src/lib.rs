@@ -133,6 +133,11 @@ impl OrderRequest {
         if !self.quantity.is_finite() || self.quantity <= 0.0 {
             return Err(BrokerError::Unsupported("quantity must be finite and positive".into()));
         }
+        if self.order_type == BrokerOrderType::Market && self.limit_price.is_some() {
+            return Err(BrokerError::Unsupported(
+                "market orders must not include a limit or trigger price".into(),
+            ));
+        }
         if self.order_type == BrokerOrderType::Limit
             && !self.limit_price.is_some_and(|p| p.is_finite() && p > 0.0)
         {
