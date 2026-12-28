@@ -2633,6 +2633,14 @@ impl App {
     /// Reset the paper account while preserving its audit history.
     pub fn reset_paper(&mut self, initial_balance: f64) {
         self.close_all_paper();
+        // Never discard still-open positions when their symbols lack fresh exit quotes.
+        if !self.paper.positions.is_empty() {
+            self.paper_msg = Some((
+                "Account reset cancelled: close all remaining positions after fresh quotes arrive".into(),
+                false,
+            ));
+            return;
+        }
         if !self.paper.reset(initial_balance, now_ms()) {
             self.paper_msg = Some(("Starting balance must be a positive number".into(), false));
             return;
