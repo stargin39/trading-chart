@@ -348,7 +348,9 @@ pub fn fetch_klines_cached(
             .map(|d| d.as_millis() as i64)
             .unwrap_or(last_ts);
         if now > last_ts {
-            binance::fetch_klines_range(symbol, tf, last_ts, now, 100_000)?
+            let bar_ms = tf.as_secs() * 1000;
+            let start = refresh_start_ms(last_ts, now, bar_ms, 100_000);
+            binance::fetch_klines_range(symbol, tf, start, now, 100_000)?
         } else {
             Vec::new()
         }
@@ -358,14 +360,39 @@ pub fn fetch_klines_cached(
         fetch_klines(symbol, tf, 3)?
     };
 
-    cached.extend(fresh);
-    cached.sort_by_key(|c| c.ts);
-    cached.dedup_by_key(|c| c.ts);
-    if cached.len() > limit.max(1) {
-        let keep_from = cached.len() - limit.max(1);
-        cached.drain(0..keep_from);
+    Ok(merge_candle_cache(fresh, cached, limit))
+}
+
+/// Start timestamp for a cache-refresh backfill.
+///
+/// Normally the backfill starts at the last cached candle. After a very long
+/// absence the gap can exceed the fetch cap, so the start is clamped forward
+/// to the newest `max_candles - 1` bars: a capped response keeps its oldest
+/// candles, so without this clamp the most recent data would be truncated
+/// away and the chart would end in the middle of the gap.
+fn refresh_start_ms(last_ts: i64, now: i64, bar_ms: i64, max_candles: usize) -> i64 {
+    let span = (max_candles.max(2) as i64 - 1).saturating_mul(bar_ms);
+    last_ts.max(now.saturating_sub(span))
+}
+
+/// Merge freshly downloaded candles into the local cache.
+///
+/// On a duplicate timestamp the freshly downloaded candle wins: the cached
+/// copy is often a partial snapshot of a candle that was still forming when
+/// the app last saved. Deduplication keeps the first of equal timestamps, so
+/// `fresh` must come first after the stable sort. The result is trimmed to
+/// `limit` candles, always keeping the newest.
+fn merge_candle_cache(fresh: Vec<Candle>, cached: Vec<Candle>, limit: usize) -> Vec<Candle> {
+    let mut merged = fresh;
+    merged.extend(cached);
+    merged.sort_by_key(|c| c.ts);
+    merged.dedup_by_key(|c| c.ts);
+    let keep = limit.max(1);
+    if merged.len() > keep {
+        let keep_from = merged.len() - keep;
+        merged.drain(0..keep_from);
     }
-    Ok(cached)
+    merged
 }
 
 static CATALOG: OnceLock<Vec<SymbolInfo>> = OnceLock::new();
@@ -678,6 +705,55 @@ pub fn asset_classes() -> Vec<(&'static str, &'static str)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn candle(ts: i64, close: f64) -> Candle {
+        Candle {
+            ts,
+            open: close,
+            high: close,
+            low: close,
+            close,
+            volume: 1.0,
+        }
+    }
+
+    #[test]
+    fn cache_merge_prefers_fresh_candles_on_duplicate_timestamps() {
+        // The cached candle is a partial snapshot saved while the candle was
+        // still forming; the fresh download holds the completed candle.
+        let cached = vec![candle(100, 1.0), candle(101, 1.1)];
+        let fresh = vec![candle(100, 1.2), candle(102, 1.3)];
+        let merged = merge_candle_cache(fresh, cached, 100);
+        assert_eq!(merged.len(), 3);
+        assert_eq!(merged[0].ts, 100);
+        assert_eq!(
+            merged[0].close, 1.2,
+            "fresh candle must win on duplicate ts"
+        );
+    }
+
+    #[test]
+    fn cache_merge_trims_to_limit_keeping_newest() {
+        let cached = vec![candle(1, 1.0), candle(2, 2.0)];
+        let fresh = vec![candle(3, 3.0), candle(4, 4.0)];
+        let merged = merge_candle_cache(fresh, cached, 2);
+        assert_eq!(merged.iter().map(|c| c.ts).collect::<Vec<_>>(), vec![3, 4]);
+    }
+
+    #[test]
+    fn refresh_start_bounds_backfill_window_so_newest_survive_truncation() {
+        let bar_ms = 60_000i64;
+        let now = 1_000_000_000_000i64;
+        // Short absence: backfill from the last cached candle, unchanged.
+        let last_ts = now - 500 * bar_ms;
+        assert_eq!(refresh_start_ms(last_ts, now, bar_ms, 100_000), last_ts);
+        // Very long absence (500k bars back): clamp forward so the capped
+        // fetch keeps the newest candles instead of truncating them away.
+        let ancient = now - 500_000 * bar_ms;
+        let start = refresh_start_ms(ancient, now, bar_ms, 100_000);
+        assert_eq!(start, now - 99_999 * bar_ms);
+        assert!(start > ancient);
+    }
 
     #[test]
     fn catalog_has_unique_symbols() {
