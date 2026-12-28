@@ -672,6 +672,8 @@ fn paper_history_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
             ("tp", _) => ("TAKE PROFIT", th.p.up),
             ("tp_partial", _) => ("TAKE PROFIT (PART)", th.p.up),
             ("partial_close", _) => ("PARTIAL CLOSE", th.p.accent),
+            ("add", Side::Buy) => ("ADD VOLUME · BUY", th.p.buy),
+            ("add", Side::Sell) => ("ADD VOLUME · SELL", th.p.sell),
             (_, Side::Buy) => ("BUY", th.p.buy),
             (_, Side::Sell) => ("SELL", th.p.sell),
         };
