@@ -167,7 +167,7 @@ impl RightTab {
         match self {
             RightTab::Details => "Details",
             RightTab::Alerts => "Alerts",
-            RightTab::Paper => "Paper",
+            RightTab::Paper => "Trade",
             RightTab::History => "History",
             RightTab::Broker => "Broker",
         }
