@@ -39,7 +39,15 @@ fn get_json(path_and_query: &str) -> Result<Value, String> {
                 Ok(v) => return Ok(v),
                 Err(e) => last_err = format!("{host}: invalid response: {e}"),
             },
-            Err(e) => last_err = format!("{host}: {e}"),
+            Err(e) => {
+                let message = e.to_string();
+                // A rate-limit response applies to the API key/IP, not just
+                // this host. Trying every mirror immediately multiplies load.
+                if message.contains("429") || message.contains("418") {
+                    return Err(format!("Binance rate limit reached; retry later: {message}"));
+                }
+                last_err = format!("{host}: {message}");
+            },
         }
     }
     Err(last_err)
