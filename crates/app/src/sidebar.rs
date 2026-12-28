@@ -10,12 +10,11 @@ use crate::theme::{font, parse_color, with_alpha, Theme};
 use crate::widgets::*;
 use egui::{
     pos2, vec2, Align, Align2, Color32, Context, CornerRadius, Frame, Id, Layout, Margin, Order,
-    Rect,
-    Sense, Stroke, Ui,
+    Rect, Sense, Stroke, Ui,
 };
 use rchart_core::{
     fmt_price, fmt_price_auto, fmt_utc_date, fmt_utc_datetime, fmt_volume, Candle, DrawingKind,
-    OrderType, Side,
+    Fill, OrderType, Side,
 };
 use rchart_data::{symbol_info, validate_contract_qty};
 
@@ -480,9 +479,7 @@ fn alert_history_section(ui: &mut Ui, app: &mut App, th: &Theme) {
     ui.horizontal(|ui| {
         label(ui, "RECENT TRIGGERS", 10.0, true, th.p.text_faint);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if !app.alert_history.is_empty()
-                && btn_small(ui, "Clear", false, true, th).clicked()
-            {
+            if !app.alert_history.is_empty() && btn_small(ui, "Clear", false, true, th).clicked() {
                 clear = true;
             }
         });
@@ -505,7 +502,13 @@ fn alert_history_section(ui: &mut Ui, app: &mut App, th: &Theme) {
                 ui.set_width(ui.available_width());
                 label(ui, &event.symbol, 11.5, true, th.p.text);
                 label(ui, &event.message, 11.0, false, th.p.text_muted);
-                label(ui, &fmt_utc_datetime(event.timestamp), 10.0, false, th.p.text_faint);
+                label(
+                    ui,
+                    &fmt_utc_datetime(event.timestamp),
+                    10.0,
+                    false,
+                    th.p.text_faint,
+                );
             });
         ui.add_space(5.0);
     }
@@ -556,11 +559,31 @@ fn signed_money(v: f64) -> String {
 }
 
 fn fmt_qty(q: f64) -> String {
-    if !q.is_finite() || q <= 0.0 {
+    if !q.is_finite() {
         return String::new();
     }
+    // Zero renders as "0" (matches core `fmt_qty`); only non-finite values
+    // stay blank.
     let s = format!("{:.6}", q);
     s.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+/// P&L values of the closed trades shown in the Paper History headline:
+/// every partial or complete exit of the current session (since the last
+/// account reset), matching core `realized_pnl` so the two tabs agree.
+fn closed_session_pnls(history: &[Fill]) -> Vec<f64> {
+    history
+        .iter()
+        .rev()
+        .take_while(|f| f.kind != "reset")
+        .filter(|f| {
+            matches!(
+                f.kind.as_str(),
+                "close" | "sl" | "tp" | "tp_partial" | "partial_close"
+            )
+        })
+        .map(|f| f.pnl)
+        .collect()
 }
 
 fn paper_history_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
@@ -570,15 +593,18 @@ fn paper_history_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
             app.mark_dirty();
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            label(ui, &format!("{} records", app.paper.history.len()), 10.5, false, th.p.text_muted);
+            label(
+                ui,
+                &format!("{} records", app.paper.history.len()),
+                10.5,
+                false,
+                th.p.text_muted,
+            );
         });
     });
     ui.add_space(8.0);
     let history = app.paper.history.clone();
-    let closed: Vec<f64> = history.iter()
-        .filter(|f| matches!(f.kind.as_str(), "close" | "sl" | "tp" | "tp_partial"))
-        .map(|f| f.pnl)
-        .collect();
+    let closed = closed_session_pnls(&history);
     let wins = closed.iter().filter(|p| **p > 0.0).count();
     let net: f64 = closed.iter().sum();
     Frame::new()
@@ -589,16 +615,45 @@ fn paper_history_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                label(ui, &format!("Closed trades {}", closed.len()), 10.5, false, th.p.text_muted);
+                label(
+                    ui,
+                    &format!("Closed trades {}", closed.len()),
+                    10.5,
+                    false,
+                    th.p.text_muted,
+                );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    label(ui, &format!("Win rate {:.0}%", if closed.is_empty() { 0.0 } else { wins as f64 / closed.len() as f64 * 100.0 }), 10.5, false, th.p.text_muted);
+                    label(
+                        ui,
+                        &format!(
+                            "Win rate {:.0}%",
+                            if closed.is_empty() {
+                                0.0
+                            } else {
+                                wins as f64 / closed.len() as f64 * 100.0
+                            }
+                        ),
+                        10.5,
+                        false,
+                        th.p.text_muted,
+                    );
                 });
             });
-            label(ui, &format!("Net P&L {}", signed_money(net)), 15.0, true, if net >= 0.0 { th.p.up } else { th.p.down });
+            label(
+                ui,
+                &format!("Net P&L {}", signed_money(net)),
+                15.0,
+                true,
+                if net >= 0.0 { th.p.up } else { th.p.down },
+            );
         });
     ui.add_space(8.0);
     if history.is_empty() {
-        empty_note(ui, th, "No paper activity yet. Orders, fills and account changes will appear here.");
+        empty_note(
+            ui,
+            th,
+            "No paper activity yet. Orders, fills and account changes will appear here.",
+        );
         return;
     }
     for fill in history.iter().rev() {
@@ -612,9 +667,12 @@ fn paper_history_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
             ("close", _) => ("CLOSE", th.p.accent),
             ("sl", _) => ("STOP LOSS", th.p.down),
             ("tp", _) => ("TAKE PROFIT", th.p.up),
+            ("tp_partial", _) => ("TAKE PROFIT (PART)", th.p.up),
+            ("partial_close", _) => ("PARTIAL CLOSE", th.p.accent),
             (_, Side::Buy) => ("BUY", th.p.buy),
             (_, Side::Sell) => ("SELL", th.p.sell),
         };
+        let cash_flow = matches!(fill.kind.as_str(), "balance" | "reset");
         Frame::new()
             .fill(th.p.panel_alt)
             .stroke(Stroke::new(1.0, th.p.border))
@@ -628,14 +686,44 @@ fn paper_history_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
                         label(ui, &fmt_utc_datetime(fill.ts), 9.5, false, th.p.text_faint);
                     });
                 });
-                let symbol = if matches!(fill.kind.as_str(), "balance" | "reset") {
-                    "ACCOUNT".to_string()
+                if cash_flow {
+                    // Deposits, withdrawals and resets are cash flows, not
+                    // trades: show them as old → new balance like the Paper
+                    // tab's inline history instead of a trade with P&L.
+                    label(
+                        ui,
+                        &format!(
+                            "{} → {} USD",
+                            fmt_price(fill.price - fill.pnl, 2),
+                            fmt_price(fill.price, 2)
+                        ),
+                        11.0,
+                        false,
+                        th.p.text,
+                    );
                 } else {
-                    symbol_info(&fill.symbol).ticker().to_string()
-                };
-                label(ui, &format!("{} · Qty {} · Price {}", symbol, fmt_qty(fill.qty), fmt_price_auto(fill.price)), 11.0, false, th.p.text);
-                if fill.pnl != 0.0 {
-                    label(ui, &format!("P&L {}", signed_money(fill.pnl)), 11.0, true, if fill.pnl >= 0.0 { th.p.up } else { th.p.down });
+                    let symbol = symbol_info(&fill.symbol).ticker().to_string();
+                    label(
+                        ui,
+                        &format!(
+                            "{} · Qty {} · Price {}",
+                            symbol,
+                            fmt_qty(fill.qty),
+                            fmt_price_auto(fill.price)
+                        ),
+                        11.0,
+                        false,
+                        th.p.text,
+                    );
+                    if fill.pnl != 0.0 {
+                        label(
+                            ui,
+                            &format!("P&L {}", signed_money(fill.pnl)),
+                            11.0,
+                            true,
+                            if fill.pnl >= 0.0 { th.p.up } else { th.p.down },
+                        );
+                    }
                 }
             });
         ui.add_space(5.0);
@@ -676,7 +764,13 @@ fn risk_settings_panel(ui: &mut Ui, app: &mut App, th: &Theme) {
                     text_field(ui, &mut app.margin_call_input, "100", 90.0, th);
                 });
             });
-            label(ui, "Risk and daily-loss values use fractions: 0.02 = 2%, 0.05 = 5%.", 9.5, false, th.p.text_faint);
+            label(
+                ui,
+                "Risk and daily-loss values use fractions: 0.02 = 2%, 0.05 = 5%.",
+                9.5,
+                false,
+                th.p.text_faint,
+            );
         });
 }
 
@@ -1894,8 +1988,15 @@ pub fn drawing_toolbar(
     if !min_x.is_finite() {
         return;
     }
-    let est_w = (if matches!(d.kind, DrawingKind::TrendLine | DrawingKind::Ray | DrawingKind::ExtendedLine) { 360.0f32 } else { 330.0f32 })
-        .min((area.width() - 16.0).max(200.0));
+    let est_w = (if matches!(
+        d.kind,
+        DrawingKind::TrendLine | DrawingKind::Ray | DrawingKind::ExtendedLine
+    ) {
+        360.0f32
+    } else {
+        330.0f32
+    })
+    .min((area.width() - 16.0).max(200.0));
     let mut x = (min_x + max_x) * 0.5 - est_w * 0.5;
     x = x.clamp(
         area.left() + 8.0,
@@ -1946,7 +2047,12 @@ pub fn drawing_toolbar(
                     ui.set_max_width((area.width() - 16.0).max(200.0));
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = 1.0;
-                        let show_color = !matches!(d_kind, DrawingKind::LongPosition | DrawingKind::ShortPosition | DrawingKind::Measure);
+                        let show_color = !matches!(
+                            d_kind,
+                            DrawingKind::LongPosition
+                                | DrawingKind::ShortPosition
+                                | DrawingKind::Measure
+                        );
                         if show_color {
                             for hexc in palette {
                                 let sel = d_color.eq_ignore_ascii_case(hexc);
@@ -1959,21 +2065,48 @@ pub fn drawing_toolbar(
                             }
                             vsep(ui, &th, 26.0);
                         }
-                        if matches!(d_kind, DrawingKind::TrendLine | DrawingKind::Ray | DrawingKind::ExtendedLine | DrawingKind::HorizontalLine | DrawingKind::HorizontalRay | DrawingKind::ParallelChannel) {
+                        if matches!(
+                            d_kind,
+                            DrawingKind::TrendLine
+                                | DrawingKind::Ray
+                                | DrawingKind::ExtendedLine
+                                | DrawingKind::HorizontalLine
+                                | DrawingKind::HorizontalRay
+                                | DrawingKind::ParallelChannel
+                        ) {
                             if icon_btn(
                                 ui,
                                 Icon::Bell,
-                                if d_alert_enabled { "Disable price-touch alert" } else { "Enable price-touch alert" },
+                                if d_alert_enabled {
+                                    "Disable price-touch alert"
+                                } else {
+                                    "Enable price-touch alert"
+                                },
                                 d_alert_enabled,
                                 true,
                                 &th,
                                 26.0,
-                            ).clicked() {
+                            )
+                            .clicked()
+                            {
                                 alert_toggle = true;
                             }
                         }
-                        if matches!(d_kind, DrawingKind::LongPosition | DrawingKind::ShortPosition) {
-                            if icon_btn(ui, Icon::Calculator, "Calculate position size from this entry and stop", false, true, &th, 26.0).clicked() {
+                        if matches!(
+                            d_kind,
+                            DrawingKind::LongPosition | DrawingKind::ShortPosition
+                        ) {
+                            if icon_btn(
+                                ui,
+                                Icon::Calculator,
+                                "Calculate position size from this entry and stop",
+                                false,
+                                true,
+                                &th,
+                                26.0,
+                            )
+                            .clicked()
+                            {
                                 open_position_calculator = true;
                             }
                         }
@@ -2051,7 +2184,11 @@ pub fn drawing_toolbar(
         };
         app.drawing_alert_states.remove(&id);
         app.mark_dirty();
-        app.toast(if enabled { "Price-touch alert enabled" } else { "Price-touch alert disabled" });
+        app.toast(if enabled {
+            "Price-touch alert enabled"
+        } else {
+            "Price-touch alert disabled"
+        });
     }
     if open_position_calculator {
         if d_points.len() >= 2 {
@@ -2149,11 +2286,23 @@ fn broker_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
             ui.add_space(4.0);
             label(ui, "ACCOUNT ID", 10.0, true, th.p.text_faint);
             let field_width = ui.available_width();
-            text_field(ui, &mut app.broker_account_id, "Enter broker account ID", field_width, th);
+            text_field(
+                ui,
+                &mut app.broker_account_id,
+                "Enter broker account ID",
+                field_width,
+                th,
+            );
             ui.add_space(6.0);
             label(ui, "ACCESS TOKEN", 10.0, true, th.p.text_faint);
             let field_width = ui.available_width();
-            text_field(ui, &mut app.broker_token_input, "Paste access token", field_width, th);
+            text_field(
+                ui,
+                &mut app.broker_token_input,
+                "Paste access token",
+                field_width,
+                th,
+            );
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 if btn_w(ui, "Connect", w / 2.0 - 4.0, false, true, th).clicked() {
@@ -2195,4 +2344,53 @@ fn broker_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fill(kind: &str, pnl: f64) -> Fill {
+        Fill {
+            id: 0,
+            symbol: "BTCUSDT".into(),
+            side: Side::Buy,
+            qty: 1.0,
+            price: 100.0,
+            ts: 1,
+            pnl,
+            kind: kind.into(),
+            note: None,
+        }
+    }
+
+    #[test]
+    fn history_stats_count_partial_closes_within_the_current_session() {
+        let history = vec![
+            fill("open", 0.0),
+            fill("partial_close", 200.0),
+            fill("close", -100.0),
+        ];
+        let closed = closed_session_pnls(&history);
+        assert_eq!(closed, vec![-100.0, 200.0]);
+        assert!((closed.iter().sum::<f64>() - 100.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn history_stats_stop_at_the_last_account_reset() {
+        let history = vec![
+            fill("close", 2_000.0), // previous session
+            fill("reset", 0.0),
+            fill("sl", -50.0),
+        ];
+        let closed = closed_session_pnls(&history);
+        assert_eq!(closed, vec![-50.0], "pre-reset trades must not be counted");
+    }
+
+    #[test]
+    fn local_fmt_qty_renders_zero_not_blank() {
+        assert_eq!(fmt_qty(0.0), "0");
+        assert_eq!(fmt_qty(2.0), "2");
+        assert_eq!(fmt_qty(0.25), "0.25");
+    }
 }
