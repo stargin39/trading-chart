@@ -16,6 +16,55 @@ pub enum SoundKind {
 
 static NEXT_FILE: AtomicU64 = AtomicU64::new(1);
 
+#[derive(Clone, Copy)]
+struct SoundPreferences {
+    enabled: bool,
+    volume: f32,
+}
+
+impl Default for SoundPreferences {
+    fn default() -> Self {
+        Self { enabled: true, volume: 0.65 }
+    }
+}
+
+static PREFERENCES: std::sync::OnceLock<std::sync::Mutex<SoundPreferences>> =
+    std::sync::OnceLock::new();
+
+fn preferences() -> &'static std::sync::Mutex<SoundPreferences> {
+    PREFERENCES.get_or_init(|| {
+        let mut prefs = SoundPreferences::default();
+        let path = rchart_data::config_dir().join("sound-settings.txt");
+        if let Ok(raw) = std::fs::read_to_string(path) {
+            let mut lines = raw.lines();
+            prefs.enabled = lines.next().and_then(|v| v.parse().ok()).unwrap_or(true);
+            prefs.volume = lines.next().and_then(|v| v.parse::<f32>().ok())
+                .filter(|v| v.is_finite()).unwrap_or(0.65).clamp(0.0, 1.0);
+        }
+        std::sync::Mutex::new(prefs)
+    })
+}
+
+/// Read the current notification sound preferences.
+pub fn get_preferences() -> (bool, f32) {
+    let prefs = preferences().lock().unwrap_or_else(|e| e.into_inner());
+    (prefs.enabled, prefs.volume)
+}
+
+/// Update and persist notification sound preferences.
+pub fn set_preferences(enabled: bool, volume: f32) {
+    let volume = if volume.is_finite() { volume.clamp(0.0, 1.0) } else { 0.65 };
+    {
+        let mut prefs = preferences().lock().unwrap_or_else(|e| e.into_inner());
+        *prefs = SoundPreferences { enabled, volume };
+    }
+    let path = rchart_data::config_dir().join("sound-settings.txt");
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(path, format!("{enabled}\\n{volume:.3}\\n"));
+}
+
 fn notes(kind: SoundKind) -> &'static [(f32, u32)] {
     match kind {
         SoundKind::PriceAlert => &[(880.0, 105), (1174.7, 145)],
@@ -27,7 +76,7 @@ fn notes(kind: SoundKind) -> &'static [(f32, u32)] {
     }
 }
 
-fn wav_bytes(kind: SoundKind) -> Vec<u8> {
+fn wav_bytes(kind: SoundKind, volume: f32) -> Vec<u8> {
     const RATE: u32 = 44_100;
     let mut pcm = Vec::<i16>::new();
     for (frequency, millis) in notes(kind) {
@@ -38,7 +87,7 @@ fn wav_bytes(kind: SoundKind) -> Vec<u8> {
                 * ((count - i) as f32 / (RATE as f32 * 0.025)).min(1.0);
             let fundamental = (TAU * *frequency * t).sin();
             let overtone = (TAU * *frequency * 2.01 * t).sin() * 0.18;
-            let sample = ((fundamental + overtone) * edge * 0.28 * i16::MAX as f32)
+            let sample = ((fundamental + overtone) * edge * 0.28 * volume * i16::MAX as f32)
                 .clamp(i16::MIN as f32, i16::MAX as f32) as i16;
             pcm.push(sample);
         }
@@ -71,7 +120,7 @@ pub fn play(kind: SoundKind) {
     std::thread::spawn(move || {
         let id = NEXT_FILE.fetch_add(1, Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!("rustchart-notice-{id}.wav"));
-        if std::fs::write(&path, wav_bytes(kind)).is_err() {
+        if std::fs::write(&path, wav_bytes(kind, volume)).is_err() {
             return;
         }
         #[cfg(target_os = "linux")]
