@@ -1998,6 +1998,25 @@ mod tests {
     }
 
     #[test]
+    fn resize_position_reduces_or_adds_size_at_market_price() {
+        let mut a = acct();
+        let id = a
+            .place_market(BTC, Side::Buy, 2.0, 100.0, 1, None, None)
+            .expect("open");
+
+        assert!(a.resize_position(id, 1.5, 110.0, 2));
+        assert_eq!(a.positions[0].qty, 1.5);
+        assert!((a.balance - 10_015.0).abs() < 1e-9);
+        assert_eq!(a.history.last().unwrap().kind, "partial_close");
+
+        assert!(a.resize_position(id, 2.5, 120.0, 3));
+        assert_eq!(a.positions[0].qty, 2.5);
+        assert!((a.positions[0].entry - 108.0).abs() < 1e-9);
+        assert_eq!(a.history.last().unwrap().kind, "add");
+        assert!(!a.resize_position(id, 0.0, 120.0, 4));
+    }
+
+    #[test]
     fn on_price_ignores_other_symbols() {
         let mut a = acct();
         a.place_market(BTC, Side::Buy, 1.0, 100.0, 1, Some(95.0), Some(110.0))
