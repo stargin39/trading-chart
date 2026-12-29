@@ -2884,6 +2884,54 @@ impl App {
         self.finish_oanda_position_action(result, "Position protection updated");
     }
 
+    pub fn oanda_replace_pending_order(&mut self, order_id: &str, order_type: &str, side: &str, quantity: f64, price: f64) {
+        let parsed_type = match order_type {
+            "LIMIT" => Some(rchart_broker::BrokerOrderType::Limit),
+            "STOP" => Some(rchart_broker::BrokerOrderType::Stop),
+            _ => None,
+        };
+        let parsed_side = match side {
+            "BUY" => Some(rchart_broker::BrokerSide::Buy),
+            "SELL" => Some(rchart_broker::BrokerSide::Sell),
+            _ => None,
+        };
+        let (Some(order_type), Some(side)) = (parsed_type, parsed_side) else {
+            self.paper_msg = Some(("Only OANDA LIMIT and STOP orders can be modified.".into(), false));
+            return;
+        };
+        let account = BrokerAccountId { provider: "oanda".into(), account_id: self.broker_account_id.clone() };
+        let request = rchart_broker::OrderRequest {
+            account: account.clone(),
+            environment: rchart_broker::ExecutionEnvironment::Demo,
+            symbol: self.broker_pending_orders.iter().find(|order| order.id == order_id)
+                .map(|order| order.instrument.replace('_', ""))
+                .unwrap_or_default(),
+            side,
+            order_type,
+            quantity,
+            limit_price: Some(price),
+            stop_loss: None,
+            take_profit: None,
+            time_in_force: rchart_broker::TimeInForce::GoodTillCancelled,
+            client_order_id: None,
+        };
+        let result = request.validate().map_err(|e| e.to_string()).and_then(|_| {
+            self.with_oanda_practice_execution().and_then(|mut broker| {
+                broker.replace_pending_order(&account, order_id, request).map(|_| ()).map_err(|e| e.to_string())
+            })
+        });
+        match result {
+            Ok(()) => {
+                self.paper_msg = Some(("Pending order replaced successfully".into(), true));
+                if let Ok(mut broker) = self.with_oanda_practice_execution() {
+                    if let Ok(orders) = broker.pending_orders() { self.broker_pending_orders = orders; }
+                    if let Ok(history) = broker.history() { self.broker_history = history; }
+                }
+            }
+            Err(error) => self.paper_msg = Some((format!("OANDA order modification failed: {error}"), false)),
+        }
+    }
+
     pub fn oanda_cancel_pending_order(&mut self, order_id: &str) {
         let result = self.with_oanda_practice_execution().and_then(|mut broker| {
             let account = BrokerAccountId { provider: "oanda".into(), account_id: self.broker_account_id.clone() };
