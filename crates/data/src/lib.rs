@@ -607,6 +607,25 @@ pub fn fetch_klines_range(
 
 const ARCHIVE_GAP_TOLERANCE_MS: i64 = 8 * 86_400_000;
 
+fn recent_tail_tolerance(tf: Timeframe) -> i64 {
+    match tf {
+        Timeframe::MN1 => 35 * 86_400_000,
+        Timeframe::W1 => 9 * 86_400_000,
+        _ => 3 * 86_400_000,
+    }
+}
+
+fn validate_recent_tail(candles: &[Candle], end_ms: i64, tf: Timeframe) -> Result<(), String> {
+    let last = candles.last().map(|c| c.ts).ok_or("Recent provider returned no candles")?;
+    if end_ms.saturating_sub(last) > recent_tail_tolerance(tf) {
+        return Err(format!(
+            "Recent feed ends at {}, too far before the requested end",
+            rchart_core::fmt_utc_date(last)
+        ));
+    }
+    Ok(())
+}
+
 fn validate_recent_segment(
     candles: &[Candle],
     cutoff_ms: i64,
@@ -614,26 +633,13 @@ fn validate_recent_segment(
     tf: Timeframe,
 ) -> Result<(), String> {
     let first = candles.first().map(|c| c.ts).ok_or("Recent provider returned no candles")?;
-    let last = candles.last().map(|c| c.ts).ok_or("Recent provider returned no candles")?;
     if first > cutoff_ms + ARCHIVE_GAP_TOLERANCE_MS {
         return Err(format!(
             "Recent feed starts at {}, leaving a gap after the closed-year archive",
             rchart_core::fmt_utc_date(first)
         ));
     }
-    let tail_tolerance = match tf {
-        Timeframe::MN1 => 35 * 86_400_000,
-        Timeframe::W1 => 9 * 86_400_000,
-        Timeframe::D1 => 3 * 86_400_000,
-        _ => 3 * 86_400_000,
-    };
-    if end_ms.saturating_sub(last) > tail_tolerance {
-        return Err(format!(
-            "Recent feed ends at {}, too far before the requested end",
-            rchart_core::fmt_utc_date(last)
-        ));
-    }
-    Ok(())
+    validate_recent_tail(candles, end_ms, tf)
 }
 
 fn fetch_public_market_range(
@@ -660,13 +666,15 @@ fn fetch_public_market_range(
     // Current-year-only ranges use the public Dukascopy file, then Biquote's
     // rolling feed if the requested dates are outside that file's retention.
     if start_ms >= cutoff_ms {
-        return forexsb::fetch_klines_range(symbol, tf, start_ms, end_ms, max_candles)
+        let candles = forexsb::fetch_klines_range(symbol, tf, start_ms, end_ms, max_candles)
             .or_else(|archive_error| {
                 biquote::fetch_klines_range(symbol, tf, start_ms, end_ms, max_candles)
                     .map_err(|rolling_error| format!(
                         "Dukascopy archive: {archive_error}. Biquote rolling feed: {rolling_error}"
                     ))
-            });
+            })?;
+        validate_recent_tail(&candles, end_ms, tf)?;
+        return Ok(candles);
     }
 
     // Cross-year ranges combine the public closed-year archive with the current
