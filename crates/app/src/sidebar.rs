@@ -391,79 +391,47 @@ pub(crate) fn alerts_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
     let mut delete: Option<u64> = None;
     let mut rearm: Option<u64> = None;
     for id in ids {
-        let Some(a) = app.alerts.iter().find(|a| a.id == id).cloned() else {
-            continue;
+        let Some(a) = app.alerts.iter().find(|a| a.id == id).cloned() else { continue; };
+        let row_width = ui.available_width();
+        let (row, response) = ui.allocate_exact_size(vec2(row_width, 29.0), Sense::click());
+        if response.hovered() {
+            ui.painter().rect_filled(row, CornerRadius::same(2), th.p.selected);
+        }
+        let status_color = if a.triggered { th.p.warning } else { th.p.up };
+        ui.painter().circle_filled(pos2(row.left() + 8.0, row.center().y), 3.2, status_color);
+        ui.painter().text(
+            pos2(row.left() + 18.0, row.center().y),
+            Align2::LEFT_CENTER,
+            format!("{} · {}", symbol_info(&a.symbol).pair_label(), a.condition.label()),
+            font(10.0, true),
+            th.p.text,
+        );
+        ui.painter().text(
+            pos2(row.right() - 6.0, row.center().y),
+            Align2::RIGHT_CENTER,
+            format!("{}{}", if a.triggered { "TRIGGERED · " } else { "" }, fmt_price_auto(a.price)),
+            font(10.0, true),
+            if a.triggered { th.p.warning } else { th.p.text },
+        );
+        ui.painter().line_segment([row.left_bottom(), row.right_bottom()], Stroke::new(1.0, th.p.border));
+        let hint = if a.message.trim().is_empty() {
+            format!("{} · {}", a.condition.label(), fmt_price_auto(a.price))
+        } else {
+            format!("{} · {}", a.condition.label(), a.message)
         };
-        Frame::new()
-            .fill(th.p.panel_alt)
-            .stroke(Stroke::new(1.0, th.p.border))
-            .corner_radius(CornerRadius::same(7))
-            .inner_margin(Margin::symmetric(10, 8))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    let col = if a.triggered { th.p.warning } else { th.p.up };
-                    let (dot, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
-                    ui.painter().circle_filled(dot.center(), 3.5, col);
-                    label(
-                        ui,
-                        &format!(
-                            "{}  ·  {}",
-                            symbol_info(&a.symbol).pair_label(),
-                            a.condition.label()
-                        ),
-                        12.5,
-                        true,
-                        th.p.text,
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        label(ui, &fmt_price_auto(a.price), 12.5, true, th.p.text);
-                    });
-                });
-                ui.add_space(2.0);
-                if a.triggered {
-                    label(
-                        ui,
-                        &format!(
-                            "Triggered {} at {}",
-                            a.triggered_at.map(fmt_utc_datetime).unwrap_or_default(),
-                            a.triggered_price
-                                .map(fmt_price_auto)
-                                .unwrap_or_else(|| "—".into())
-                        ),
-                        11.0,
-                        false,
-                        th.p.warning,
-                    );
-                } else {
-                    label(
-                        ui,
-                        "Watching live price ticks…",
-                        11.0,
-                        false,
-                        th.p.text_muted,
-                    );
-                }
-                if !a.message.trim().is_empty() {
-                    label(
-                        ui,
-                        &format!("\"{}\"", a.message),
-                        11.0,
-                        false,
-                        th.p.text_muted,
-                    );
-                }
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    if a.triggered && btn_small(ui, "Re-arm", false, true, th).clicked() {
-                        rearm = Some(a.id);
-                    }
-                    if btn_small(ui, "Delete", false, true, th).clicked() {
-                        delete = Some(a.id);
-                    }
-                });
-            });
-        ui.add_space(6.0);
+        response.on_hover_text(hint).context_menu(|ui| {
+            ui.set_min_width(150.0);
+            label(ui, &format!("{} · {}", symbol_info(&a.symbol).pair_label(), fmt_price_auto(a.price)), 10.5, true, th.p.text);
+            ui.separator();
+            if a.triggered && ui.button("Re-arm alert").clicked() {
+                rearm = Some(a.id);
+                ui.close();
+            }
+            if ui.button("Delete alert").clicked() {
+                delete = Some(a.id);
+                ui.close();
+            }
+        });
     }
     if let Some(id) = rearm {
         app.rearm_alert(id);
