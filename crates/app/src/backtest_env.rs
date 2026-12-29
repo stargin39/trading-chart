@@ -37,16 +37,30 @@ pub struct BtJob {
     rx: Receiver<Result<Vec<Candle>, String>>,
 }
 
-/// Market closures can leave the first candle a few days after the requested
-/// warm-up boundary (weekends and holidays). Only spot/forex/metals daily and
-/// intraday feeds get that slack; weekly/monthly buckets must cover the
-/// boundary directly, and 24/7 crypto has no closure excuse.
+/// Allow for candle-bucket alignment when the requested warm-up boundary
+/// falls inside a weekly/monthly candle. Daily and intraday crypto bars are
+/// aligned to UTC and should cover the exact boundary; non-crypto feeds also
+/// get a small weekend/holiday allowance.
 fn warmup_gap_tolerance(tf: Timeframe, is_crypto: bool) -> i64 {
-    if is_crypto || matches!(tf, Timeframe::W1 | Timeframe::MN1) {
-        0
-    } else {
-        3 * 86_400_000
+    match tf {
+        Timeframe::W1 | Timeframe::MN1 => tf.as_secs().saturating_mul(1000) as i64,
+        _ if is_crypto => 0,
+        _ => 3 * 86_400_000,
     }
+}
+
+/// Merge a validated range into the on-disk cache. Freshly downloaded candles
+/// win on duplicate timestamps; retaining older and newer cached candles means
+/// a backtest download also improves future offline replay availability.
+fn merge_and_cache_history(symbol: &str, tf: Timeframe, fresh: Vec<Candle>) -> Vec<Candle> {
+    let mut merged = fresh;
+    if let Some(mut cached) = load_cached_klines(symbol, tf) {
+        merged.append(&mut cached);
+    }
+    merged.sort_by_key(|c| c.ts);
+    merged.dedup_by_key(|c| c.ts);
+    let _ = save_cached_klines(symbol, tf, &merged);
+    merged
 }
 
 /// A cached replay is safe only when it reaches back to the requested warm-up
@@ -154,10 +168,11 @@ impl App {
                     let first_ts = candles.first().map(|c| c.ts);
                     let last_ts = candles.last().map(|c| c.ts);
                     if cached_history_covers(first_ts, last_ts, from, start_ms, tf, is_crypto) {
-                        Ok(candles)
+                        Ok(merge_and_cache_history(&symbol, tf, candles))
                     } else {
                         Err(format!(
-                            "The provider did not return the full requested warm-up range for {symbol} ({warmup} bars before the selected date)."
+                            "The provider returned incomplete history for {symbol}: expected coverage from {} ({warmup} warm-up bars) through the selected date.",
+                            rchart_core::fmt_utc_date(from)
                         ))
                     }
                 })
