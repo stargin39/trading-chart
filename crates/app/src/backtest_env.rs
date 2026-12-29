@@ -311,7 +311,7 @@ impl App {
                 ui.label(label);
                 if !symbol_info(&self.symbol).is_crypto() {
                     ui.small(format!(
-                        "Public UTC archive covers complete years through {}. Current-year history depends on the recent rolling feed.",
+                        "Public UTC archive covers M5 and higher through {}; M1 uses the recent Dukascopy rolling file. Backtest prices are midpoint approximations; spread and slippage are not modeled separately.",
                         rchart_data::evtradelabs::latest_closed_year()
                     ));
                 }
