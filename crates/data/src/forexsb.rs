@@ -252,14 +252,14 @@ pub fn fetch_klines_range(
     let mut candles = load_bars(&symbol, period, meta)?;
 
     if needs_aggregation {
-        candles = rchart_core::aggregate(&candles, tf);
+        candles = rchart_core::candles::aggregate(&candles, tf);
     }
     let earliest = candles.first().map(|c| c.ts).unwrap_or(0);
     let latest = candles.last().map(|c| c.ts).unwrap_or(0);
     if start_ms < earliest {
         return Err(format!(
             "ForexSB {symbol} {tf:?} history starts at UTC {}; requested start is earlier",
-            rchart_core::fmt_utc_date(earliest)
+            rchart_core::fmt::fmt_utc_date(earliest)
         ));
     }
     let selected: Vec<Candle> = candles
@@ -269,7 +269,7 @@ pub fn fetch_klines_range(
     if selected.is_empty() {
         return Err(format!(
             "ForexSB returned no {tf:?} candles for {symbol}; available UTC range ends at {}",
-            rchart_core::fmt_utc_date(latest)
+            rchart_core::fmt::fmt_utc_date(latest)
         ));
     }
     if selected.len() > max_candles {
