@@ -1992,6 +1992,7 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
                 .unwrap_or_else(|| order.take_profit.map(fmt_price_auto).unwrap_or_default());
             let mut open = true;
             let mut apply = false;
+            let mut cancel_dialog = false;
             egui::Window::new(format!("Modify OANDA order · #{}", order.id))
                 .id(dialog_id)
                 .open(&mut open)
@@ -2014,9 +2015,10 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
                     ui.add_space(7.0);
                     ui.horizontal(|ui| {
                         apply = btn_primary(ui, "Replace order", th.p.accent, Color32::WHITE, 125.0, 28.0, true).clicked();
-                        if btn_small(ui, "Cancel", false, true, th).clicked() { open = false; }
+                        if btn_small(ui, "Cancel", false, true, th).clicked() { cancel_dialog = true; }
                     });
                 });
+            if cancel_dialog { open = false; }
             ui.ctx().data_mut(|d| {
                 d.insert_temp(dialog_id.with("quantity"), quantity.clone());
                 d.insert_temp(dialog_id.with("price"), price.clone());
