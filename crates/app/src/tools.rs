@@ -230,7 +230,7 @@ impl Tool {
             Tool::LongPosition => "Long Position (entry, stop)",
             Tool::ShortPosition => "Short Position (entry, stop)",
             Tool::Brush => "Brush (freehand)",
-            Tool::Polyline => "Polyline (click points, double-click or Enter to finish)",
+            Tool::Polyline => "Polyline",
         }
     }
 }
