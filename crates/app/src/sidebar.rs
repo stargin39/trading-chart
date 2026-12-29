@@ -2007,150 +2007,127 @@ pub fn drawing_toolbar(
 
 fn broker_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
     let w = ui.available_width();
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            label(ui, "TRADING ACCOUNT", 11.0, true, th.p.text);
+            label(ui, "Choose where new orders will be placed", 10.0, false, th.p.text_muted);
+        });
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if btn_primary(ui, "+ Register", th.p.accent, Color32::WHITE, 104.0, 29.0, true).clicked() {
+                app.dialog = Dialog::BrokerRegister;
+            }
+        });
+    });
+    ui.add_space(9.0);
+
     Frame::new()
         .fill(th.p.panel_alt)
-        .stroke(Stroke::new(1.0, th.p.border))
+        .stroke(Stroke::new(1.0, th.p.accent))
         .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::symmetric(10, 8))
+        .inner_margin(Margin::symmetric(10, 9))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            label(
-                ui,
-                "BROKER CONNECTION · OANDA V20",
-                10.0,
-                true,
-                th.p.text_faint,
-            );
-            ui.add_space(4.0);
             ui.horizontal(|ui| {
-                label(ui, "Mode", 11.0, false, th.p.text_muted);
+                label(ui, "PAPER", 11.0, true, th.p.text);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if btn_small(
-                        ui,
-                        if app.broker_practice {
-                            "Practice"
-                        } else {
-                            "Live"
-                        },
-                        true,
-                        true,
-                        th,
-                    )
-                    .clicked()
-                    {
-                        app.broker_practice = !app.broker_practice;
-                    }
+                    label(ui, "ACTIVE ACCOUNT", 9.0, true, th.p.up);
                 });
             });
-            ui.add_space(4.0);
-            if !app.broker_accounts.is_empty() {
-                label(ui, "AVAILABLE ACCOUNTS", 10.0, true, th.p.text_faint);
-                let mut selected = app.broker_selected.min(app.broker_accounts.len() - 1);
-                let selected_label = app
-                    .broker_accounts
-                    .get(selected)
-                    .cloned()
-                    .unwrap_or_else(|| "Select account".into());
-                let mut account_changed = false;
-                egui::ComboBox::from_id_salt("oanda_account_selector")
-                    .selected_text(selected_label)
-                    .width(ui.available_width())
-                    .show_ui(ui, |ui| {
-                        for (index, account_id) in app.broker_accounts.iter().enumerate() {
-                            account_changed |= ui
-                                .selectable_value(&mut selected, index, account_id)
-                                .changed();
+            ui.add_space(5.0);
+            let names: Vec<(usize, String)> = app.paper_account_names.iter().enumerate()
+                .map(|(i, n)| (i, n.clone())).collect();
+            egui::ComboBox::from_id_salt("account_paper_selector")
+                .selected_text(app.paper_account_names.get(app.active_paper).cloned().unwrap_or_else(|| "Paper account".into()))
+                .width(ui.available_width())
+                .show_ui(ui, |ui| {
+                    for (i, name) in names {
+                        if ui.selectable_label(i == app.active_paper, name).clicked() && i != app.active_paper {
+                            app.switch_paper_account(i);
                         }
+                    }
+                });
+            ui.add_space(5.0);
+            let prices = app.paper_prices();
+            let equity = app.paper.equity(&prices);
+            let unrealized = app.paper.unrealized_all(&prices);
+            kv(ui, "Balance", &format!("{} USD", fmt_price(app.paper.balance, 2)), th);
+            kv_colored(ui, "Equity", &format!("{} USD", fmt_price(equity, 2)), if unrealized >= 0.0 { th.p.up } else { th.p.down }, th);
+            kv_colored(ui, "Floating P&L", &signed_money(unrealized), if unrealized >= 0.0 { th.p.up } else { th.p.down }, th);
+            kv(ui, "Open positions", &app.paper.positions.len().to_string(), th);
+            kv(ui, "Pending orders", &app.paper.orders.len().to_string(), th);
+            ui.add_space(5.0);
+            ui.horizontal(|ui| {
+                if btn_small(ui, "+ New Paper account", false, true, th).clicked() {
+                    app.new_paper_account(format!("Paper {}", app.paper_accounts.len() + 1), 10_000.0);
+                }
+                if btn_small(ui, "Open Trade", true, true, th).clicked() {
+                    app.right_tab = RightTab::Paper;
+                    app.dialog = Dialog::OrderTicket;
+                    app.mark_dirty();
+                }
+            });
+        });
+
+    ui.add_space(10.0);
+    egui::CollapsingHeader::new("Connected broker accounts")
+        .default_open(app.broker_connected)
+        .show(ui, |ui| {
+            Frame::new()
+                .fill(th.p.panel_alt)
+                .stroke(Stroke::new(1.0, th.p.border))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::symmetric(10, 8))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    label(ui, "OANDA V20", 10.0, true, th.p.text_faint);
+                    ui.horizontal(|ui| {
+                        label(ui, "Mode", 11.0, false, th.p.text_muted);
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if btn_small(ui, if app.broker_practice { "Practice" } else { "Live" }, true, true, th).clicked() {
+                                app.broker_practice = !app.broker_practice;
+                            }
+                        });
                     });
-                if account_changed {
-                    app.broker_selected = selected;
-                    app.broker_account_id = app.broker_accounts[selected].clone();
-                    app.broker_connect();
-                }
-                ui.add_space(4.0);
-            }
-            label(ui, "ACCOUNT ID", 10.0, true, th.p.text_faint);
-            let field_width = ui.available_width();
-            text_field(
-                ui,
-                &mut app.broker_account_id,
-                "Select or enter broker account ID",
-                field_width,
-                th,
-            );
-            ui.add_space(6.0);
-            label(ui, "ACCESS TOKEN", 10.0, true, th.p.text_faint);
-            let field_width = ui.available_width();
-            text_field(
-                ui,
-                &mut app.broker_token_input,
-                "Paste access token",
-                field_width,
-                th,
-            );
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                if btn_w(ui, "Connect", w / 2.0 - 4.0, false, true, th).clicked() {
-                    app.broker_connect();
-                }
-                if btn_w(ui, "Disconnect", w / 2.0 - 4.0, false, true, th).clicked() {
-                    app.broker_disconnect();
-                }
-            });
-            ui.horizontal(|ui| {
-                if btn_small(ui, "Delete token", false, true, th).clicked() {
-                    app.broker_delete_token();
-                }
-            });
-            ui.add_space(4.0);
-            kv(ui, "Status", &app.broker_status, th);
-            if app.broker_connected {
-                label(
-                    ui,
-                    if app.broker_practice {
-                        "OANDA PRACTICE · ACCOUNT DATA CONNECTED"
-                    } else {
-                        "OANDA LIVE · DATA ONLY (EXECUTION DISABLED)"
-                    },
-                    10.0,
-                    true,
-                    th.p.warning,
-                );
-                kv(
-                    ui,
-                    "Balance",
-                    &format!("{} ", fmt_price(app.broker_balance, 2)),
-                    th,
-                );
-                kv(
-                    ui,
-                    "Equity",
-                    &format!("{} ", fmt_price(app.broker_equity, 2)),
-                    th,
-                );
-                for p in &app.broker_positions {
-                    label(ui, p, 10.0, false, th.p.text);
-                }
-            }
-            ui.add_space(8.0);
-            label(
-                ui,
-                "Order Ticket is still Paper-only; broker order routing is not yet connected to the UI.",
-                10.0,
-                false,
-                th.p.warning,
-            );
-            ui.add_space(4.0);
-            label(
-                ui,
-                "Available provider in this build: OANDA v20. cTrader, MetaTrader 5 and FIX adapters are not implemented yet.",
-                10.0,
-                false,
-                th.p.text_muted,
-            );
+                    if !app.broker_accounts.is_empty() {
+                        let mut selected = app.broker_selected.min(app.broker_accounts.len() - 1);
+                        let selected_label = app.broker_accounts.get(selected).cloned().unwrap_or_else(|| "Select account".into());
+                        let mut changed = false;
+                        egui::ComboBox::from_id_salt("oanda_account_selector")
+                            .selected_text(selected_label)
+                            .width(ui.available_width())
+                            .show_ui(ui, |ui| {
+                                for (index, account_id) in app.broker_accounts.iter().enumerate() {
+                                    changed |= ui.selectable_value(&mut selected, index, account_id).changed();
+                                }
+                            });
+                        if changed {
+                            app.broker_selected = selected;
+                            app.broker_account_id = app.broker_accounts[selected].clone();
+                            app.broker_connect();
+                        }
+                    }
+                    label(ui, "ACCOUNT ID", 9.5, true, th.p.text_faint);
+                    text_field(ui, &mut app.broker_account_id, "Account ID", ui.available_width(), th);
+                    label(ui, "ACCESS TOKEN", 9.5, true, th.p.text_faint);
+                    text_field(ui, &mut app.broker_token_input, "OANDA API token", ui.available_width(), th);
+                    ui.horizontal(|ui| {
+                        if btn_w(ui, "Connect", w / 2.0 - 4.0, false, true, th).clicked() { app.broker_connect(); }
+                        if btn_w(ui, "Disconnect", w / 2.0 - 4.0, false, true, th).clicked() { app.broker_disconnect(); }
+                    });
+                    ui.horizontal(|ui| {
+                        if btn_small(ui, "Delete saved token", false, true, th).clicked() { app.broker_delete_token(); }
+                        label(ui, &app.broker_status, 9.5, false, th.p.text_muted);
+                    });
+                    if app.broker_connected {
+                        label(ui, if app.broker_practice { "PRACTICE · CONNECTED" } else { "LIVE · DATA ONLY" }, 10.0, true, th.p.warning);
+                        kv(ui, "Balance", &fmt_price(app.broker_balance, 2), th);
+                        kv(ui, "Equity", &fmt_price(app.broker_equity, 2), th);
+                    }
+                    ui.add_space(4.0);
+                    label(ui, "Broker order routing is not yet enabled in the Order Ticket. OANDA is currently data-connected; MT5, cTrader and FIX adapters still need implementation.", 9.5, false, th.p.warning);
+                });
         });
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
