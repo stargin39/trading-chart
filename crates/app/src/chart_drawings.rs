@@ -46,6 +46,12 @@ fn position_horizontal_bounds(plot: Rect, x0: f32, x1: f32) -> (f32, f32) {
     (left, right)
 }
 
+fn fib_extension_hit_test(point: Pos2, anchors: [Pos2; 3], band: Rect) -> bool {
+    point_seg_dist(point, anchors[0], anchors[1]) <= 7.0
+        || point_seg_dist(point, anchors[1], anchors[2]) <= 7.0
+        || band.expand(6.0).contains(point)
+}
+
 /// Hit-test the actual ellipse rather than its rectangular bounding box.
 /// The tolerance expands the radii in screen-space pixels, keeping the outline easy to grab.
 fn ellipse_hit_test(point: Pos2, rect: Rect, tolerance: f32) -> bool {
@@ -733,9 +739,11 @@ pub fn hit_drawing(
                         top = top.min(y);
                         bot = bot.max(y);
                     }
-                    Rect::from_min_max(pos2(l, top), pos2(r, bot))
-                        .expand(6.0)
-                        .contains(p)
+                    fib_extension_hit_test(
+                        p,
+                        [sp[0], sp[1], sp[2]],
+                        Rect::from_min_max(pos2(l, top), pos2(r, bot)),
+                    )
                 } else {
                     false
                 }
@@ -923,6 +931,15 @@ mod tests {
         let point = Rect::from_min_max(pos2(50.0, 50.0), pos2(50.0, 50.0));
         assert!(ellipse_hit_test(pos2(53.0, 50.0), point, 4.0));
         assert!(!ellipse_hit_test(pos2(60.0, 50.0), point, 4.0));
+    }
+
+    #[test]
+    fn fibonacci_extension_projection_legs_are_selectable_outside_the_band() {
+        let anchors = [pos2(10.0, 10.0), pos2(30.0, 30.0), pos2(50.0, 10.0)];
+        let band = Rect::from_min_max(pos2(80.0, 50.0), pos2(160.0, 110.0));
+        assert!(fib_extension_hit_test(pos2(20.0, 20.0), anchors, band));
+        assert!(fib_extension_hit_test(pos2(40.0, 20.0), anchors, band));
+        assert!(!fib_extension_hit_test(pos2(20.0, 70.0), anchors, band));
     }
 
     #[test]
