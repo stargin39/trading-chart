@@ -1272,16 +1272,23 @@ pub fn paper_order_ticket(ui: &mut Ui, app: &mut App, th: &Theme) {
         }
     });
     ui.horizontal(|ui| {
-        label(ui, "Stop loss", 12.0, false, th.p.text_muted);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            text_field(ui, &mut app.paper_sl, "optional", 110.0, th);
-        });
-    });
-    ui.horizontal(|ui| {
-        label(ui, "Take profit", 12.0, false, th.p.text_muted);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            text_field(ui, &mut app.paper_tp, "optional", 110.0, th);
-        });
+        ui.spacing_mut().item_spacing.x = 8.0;
+        ui.allocate_ui_with_layout(
+            vec2((w - 8.0) * 0.5, 28.0),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                ui.label(RichText::new("SL").size(10.5).color(th.p.text_muted));
+                text_field(ui, &mut app.paper_sl, "Optional", ui.available_width(), th);
+            },
+        );
+        ui.allocate_ui_with_layout(
+            vec2((w - 8.0) * 0.5, 28.0),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                ui.label(RichText::new("TP").size(10.5).color(th.p.text_muted));
+                text_field(ui, &mut app.paper_tp, "Optional", ui.available_width(), th);
+            },
+        );
     });
     ui.add_space(4.0);
     ui.horizontal(|ui| {
