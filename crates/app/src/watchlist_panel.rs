@@ -332,70 +332,107 @@ fn unused_guard(_p: &egui::Painter, _c: Color32) {
 /// Compact watchlist content embedded at the top of the right trading dock.
 pub fn watchlist_compact(ui: &mut egui::Ui, app: &mut App, th: &Theme) {
     if app.in_backtest() {
-        ui.label("Live prices are hidden during a backtest.");
+        Frame::new()
+            .fill(glass(th.p.panel_alt, 185))
+            .stroke(Stroke::new(1.0, glass(th.p.border, 180)))
+            .corner_radius(CornerRadius::same(9))
+            .inner_margin(Margin::same(10))
+            .show(ui, |ui| {
+                ui.label(egui::RichText::new("Live prices are hidden during a backtest.").color(th.p.text_muted));
+            });
         return;
     }
-    ui.horizontal(|ui| {
-        ui.label(egui::RichText::new("WATCHLIST").font(font(10.5, true)).color(th.p.text_faint));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.small_button("+").on_hover_text("Add symbol").clicked() {
-                app.dialog = Dialog::Search;
-                app.search_autofocus = true;
-                app.search_query.clear();
-                app.search_class = "all".to_string();
-            }
-        });
-    });
-    ui.add_space(3.0);
+
     Frame::new()
-        .fill(glass(th.p.panel_alt, 180))
-        .stroke(Stroke::new(1.0, glass(th.p.border, 190)))
-        .corner_radius(CornerRadius::same(7))
-        .inner_margin(Margin::symmetric(8, 5))
+        .fill(glass(th.p.panel, 226))
+        .stroke(Stroke::new(1.0, glass(th.p.border, 205)))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::same(8))
         .show(ui, |ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut app.watch_filter)
-                    .hint_text("Filter symbols…")
-                    .desired_width(f32::INFINITY)
-                    .frame(false),
-            );
-        });
-    let query = app.watch_filter.trim().to_ascii_lowercase();
-    egui::ScrollArea::vertical()
-        .id_salt("right_watchlist_compact")
-        .max_height(210.0)
-        .auto_shrink([false, true])
-        .show(ui, |ui| {
-            let symbols = app.watchlist.clone();
-            if symbols.is_empty() {
-                ui.label(egui::RichText::new("Watchlist is empty").color(th.p.text_muted));
-            }
-            for symbol in symbols {
-                let info = symbol_info(&symbol);
-                if !query.is_empty()
-                    && !info.symbol.to_ascii_lowercase().contains(&query)
-                    && !info.ticker().to_ascii_lowercase().contains(&query)
-                    && !info.display.to_ascii_lowercase().contains(&query)
-                {
-                    continue;
-                }
-                let price = app.tickers.get(&symbol).map(|t| t.last);
-                let change = app.tickers.get(&symbol).map(|t| t.change_pct);
-                let selected = app.symbol.eq_ignore_ascii_case(&symbol);
-                let row = ui.horizontal(|ui| {
-                    let response = ui.selectable_label(selected, info.ticker());
-                    if let Some(price) = price.filter(|p| *p > 0.0) {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let color = if change.unwrap_or(0.0) >= 0.0 { th.p.up } else { th.p.down };
-                            ui.label(egui::RichText::new(rchart_core::fmt_price(price, info.price_decimals())).size(10.5).color(color));
-                        });
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("WATCHLIST").font(font(10.5, true)).color(th.p.text_faint));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let add = ui.small_button("+").on_hover_text("Add symbol");
+                    if add.clicked() {
+                        app.dialog = Dialog::Search;
+                        app.search_autofocus = true;
+                        app.search_query.clear();
+                        app.search_class = "all".to_string();
                     }
-                    response
                 });
-                if row.inner.clicked() {
-                    let timeframe = app.timeframe;
-                    app.apply_symbol(symbol, timeframe);
-                }
-            }
+            });
+            ui.add_space(6.0);
+
+            Frame::new()
+                .fill(glass(th.p.panel_alt, 190))
+                .stroke(Stroke::new(1.0, glass(th.p.border, 190)))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::symmetric(9, 6))
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut app.watch_filter)
+                            .hint_text("Filter symbols...")
+                            .desired_width(f32::INFINITY)
+                            .frame(false),
+                    );
+                });
+
+            ui.add_space(6.0);
+            let query = app.watch_filter.trim().to_ascii_lowercase();
+            egui::ScrollArea::vertical()
+                .id_salt("right_watchlist_compact")
+                .max_height(210.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    let symbols = app.watchlist.clone();
+                    if symbols.is_empty() {
+                        ui.add_space(8.0);
+                        ui.label(egui::RichText::new("Watchlist is empty").color(th.p.text_muted));
+                    }
+                    for symbol in symbols {
+                        let info = symbol_info(&symbol);
+                        if !query.is_empty()
+                            && !info.symbol.to_ascii_lowercase().contains(&query)
+                            && !info.ticker().to_ascii_lowercase().contains(&query)
+                            && !info.display.to_ascii_lowercase().contains(&query)
+                        {
+                            continue;
+                        }
+                        let ticker = app.tickers.get(&symbol);
+                        let price = ticker.map(|t| t.last).filter(|p| *p > 0.0);
+                        let change = ticker.map(|t| t.change_pct).unwrap_or(0.0);
+                        let selected = app.symbol.eq_ignore_ascii_case(&symbol);
+                        let row = Frame::new()
+                            .fill(if selected { glass(th.p.accent, 38) } else { glass(th.p.panel_alt, 105) })
+                            .stroke(Stroke::new(1.0, if selected { glass(th.p.accent, 105) } else { glass(th.p.border, 115) }))
+                            .corner_radius(CornerRadius::same(7))
+                            .inner_margin(Margin::symmetric(8, 5))
+                            .show(ui, |ui| {
+                                ui.set_min_width(ui.available_width());
+                                ui.horizontal(|ui| {
+                                    let response = ui.selectable_label(
+                                        selected,
+                                        egui::RichText::new(info.ticker()).size(11.5).strong(),
+                                    );
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        if let Some(price) = price {
+                                            let color = if change >= 0.0 { th.p.up } else { th.p.down };
+                                            ui.label(egui::RichText::new(format!("{:+.2}%", change)).size(9.5).color(color));
+                                            ui.add_space(5.0);
+                                            ui.label(egui::RichText::new(rchart_core::fmt_price(price, info.price_decimals())).size(10.5).strong().color(th.p.text));
+                                        } else {
+                                            ui.label(egui::RichText::new("--").size(10.0).color(th.p.text_faint));
+                                        }
+                                    });
+                                    response
+                                }).inner
+                            });
+                        if row.inner.clicked() {
+                            let timeframe = app.timeframe;
+                            app.apply_symbol(symbol, timeframe);
+                        }
+                        ui.add_space(3.0);
+                    }
+                });
         });
 }
