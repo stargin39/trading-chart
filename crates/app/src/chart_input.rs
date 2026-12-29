@@ -35,8 +35,17 @@ pub fn finalize(
     // The target starts at a 2R distance and can be adjusted immediately after placement.
     if matches!(kind, DrawingKind::LongPosition | DrawingKind::ShortPosition) && points.len() == 2 {
         let entry = points[0];
-        let risk = (points[0].price - points[1].price).abs();
+        let risk = (entry.price - points[1].price).abs();
         if risk.is_finite() && risk > 0.0 {
+            // The second click defines risk distance, not direction. Normalize
+            // the stop to the protective side so a Long cannot start with SL
+            // above entry and a Short cannot start with SL below entry.
+            let stop_price = if kind == DrawingKind::LongPosition {
+                entry.price - risk
+            } else {
+                entry.price + risk
+            };
+            points[1].price = stop_price;
             let target_price = if kind == DrawingKind::LongPosition {
                 entry.price + risk * 2.0
             } else {
@@ -422,13 +431,15 @@ pub fn handle(
                         }
                         let ox = geom.x(ts_to_index(data, o.ts, tf));
                         let oy = geom.y(o.price);
-                        let is_position_target = matches!(
+                        let is_position_handle = matches!(
                             d.kind,
                             DrawingKind::LongPosition | DrawingKind::ShortPosition
-                        ) && hh == Some(2);
-                        // TP is a price-level handle, not a free corner: keep it on
-                        // the right edge of the position tool while dragging vertically.
-                        let nx = if is_position_target {
+                        ) && hh.is_some();
+                        let is_position_target = is_position_handle && hh == Some(2);
+                        // Position-tool handles edit price levels only. Keep every
+                        // selected handle anchored to its original candle so diagonal
+                        // pointer motion cannot skew the box or move its levels sideways.
+                        let nx = if is_position_handle {
                             ox
                         } else {
                             (ox + dx).clamp(plot.left(), plot.right())
@@ -441,7 +452,7 @@ pub fn handle(
                             // cannot separate across the entry price.
                             np = clamp_position_target(d.kind, d.points[0].price, np);
                         }
-                        let nts = if is_position_target {
+                        let nts = if is_position_handle {
                             o.ts
                         } else {
                             index_to_ts(data, geom.idx_at(nx), tf)
