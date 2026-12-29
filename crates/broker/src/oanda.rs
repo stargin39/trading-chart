@@ -359,7 +359,6 @@ fn symbol_info_from_oanda_instrument(symbol: &str, item: &Value) -> Option<Symbo
     if symbol.len() != 6 || !symbol.is_ascii() {
         return None;
     }
-    let pip_location = item.get("pipLocation").and_then(Value::as_i64)?;
     let display_precision = item.get("displayPrecision").and_then(Value::as_u64)?;
     let units_precision = item.get("tradeUnitsPrecision").and_then(Value::as_u64)?;
     let min_qty = item
