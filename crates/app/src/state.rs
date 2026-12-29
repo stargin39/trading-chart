@@ -779,6 +779,7 @@ pub struct App {
     pub broker_balance: f64,
     pub broker_equity: f64,
     pub broker_positions: Vec<String>,
+    pub broker_history: Vec<String>,
     // risk settings
     pub stale_threshold_ms: i64,
     pub max_risk_per_trade: f64,
@@ -934,6 +935,7 @@ impl App {
             broker_balance: 0.0,
             broker_equity: 0.0,
             broker_positions: Vec::new(),
+            broker_history: Vec::new(),
             search_query: String::new(),
             search_class: "all".to_string(),
             search_autofocus: false,
@@ -2752,6 +2754,9 @@ impl App {
                 if let Ok(pos) = broker.positions() {
                     self.broker_positions = pos;
                 }
+                if let Ok(history) = broker.history() {
+                    self.broker_history = history;
+                }
                 self.broker_token_input.clear();
             }
             Err(e) => {
@@ -2767,6 +2772,7 @@ impl App {
         self.broker_balance = 0.0;
         self.broker_equity = 0.0;
         self.broker_positions.clear();
+        self.broker_history.clear();
     }
 
     pub fn broker_delete_token(&mut self) {
