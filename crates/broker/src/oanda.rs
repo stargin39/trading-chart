@@ -399,6 +399,7 @@ impl BrokerExecution for OandaBroker {
             modify_take_profit: true,
             partial_close: true,
             cancel_orders: true,
+            modify_pending_orders: true,
             streaming_prices: false,
             historical_data: false,
         }
@@ -521,6 +522,53 @@ impl BrokerExecution for OandaBroker {
             self.account_id, position_id
         );
         let response = self.put_json(&path, &json!({ "units": "ALL" }))?;
+        oanda_receipt(response)
+    }
+
+    fn replace_pending_order(
+        &mut self,
+        account: &BrokerAccountId,
+        order_id: &str,
+        request: OrderRequest,
+    ) -> Result<OrderReceipt, BrokerError> {
+        self.ensure_demo_execution(account, ExecutionEnvironment::Demo)?;
+        request.validate()?;
+        if order_id.trim().is_empty() {
+            return Err(BrokerError::Unsupported("order ID is required".into()));
+        }
+        if request.account != *account {
+            return Err(BrokerError::Unsupported("replacement order account does not match the selected account".into()));
+        }
+        if request.order_type == BrokerOrderType::Market {
+            return Err(BrokerError::Unsupported("a pending order can only be replaced by a limit or stop order".into()));
+        }
+        let order_type = match request.order_type {
+            BrokerOrderType::Limit => "LIMIT",
+            BrokerOrderType::Stop => "STOP",
+            BrokerOrderType::Market => unreachable!(),
+        };
+        let units = if request.side == BrokerSide::Buy { request.quantity } else { -request.quantity };
+        let time_in_force = match request.time_in_force {
+            TimeInForce::Day => "GFD",
+            TimeInForce::GoodTillCancelled => "GTC",
+            _ => return Err(BrokerError::Unsupported("OANDA pending orders support Day or Good-Till-Cancelled time in force".into())),
+        };
+        let mut order = json!({
+            "type": order_type,
+            "instrument": Self::instrument_name(&request.symbol),
+            "units": Self::decimal(units),
+            "price": Self::decimal(request.limit_price.expect("validated pending order price")),
+            "timeInForce": time_in_force,
+            "positionFill": "DEFAULT"
+        });
+        if let Some(price) = request.stop_loss {
+            order["stopLossOnFill"] = json!({"price": Self::decimal(price), "timeInForce": "GTC"});
+        }
+        if let Some(price) = request.take_profit {
+            order["takeProfitOnFill"] = json!({"price": Self::decimal(price), "timeInForce": "GTC"});
+        }
+        let path = format!("/v3/accounts/{}/orders/{}", self.account_id, order_id);
+        let response = self.put_json(&path, &json!({"order": order}))?;
         oanda_receipt(response)
     }
 
