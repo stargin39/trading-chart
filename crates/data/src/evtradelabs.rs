@@ -311,10 +311,7 @@ pub fn fetch_klines_range(
         // Do not present the final partial week as a completed weekly candle
         // when the public archive stops at the year boundary.
         if tf == Timeframe::W1 {
-            let last_complete_week_end = effective_end.div_euclid(7 * 86_400_000)
-                * (7 * 86_400_000);
-            candles.retain(|c| c.ts + 7 * 86_400_000 <= effective_end
-                || c.ts < last_complete_week_end - 7 * 86_400_000);
+            candles.retain(|c| c.ts + 7 * 86_400_000 <= effective_end);
         }
     }
     if candles.is_empty() {
