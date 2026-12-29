@@ -581,9 +581,8 @@ pub fn fetch_klines(symbol: &str, tf: Timeframe, limit: usize) -> Result<Vec<Can
 }
 
 /// Fetch candles for an explicit UTC-millisecond range.
-/// Binance supports true date pagination. Biquote's public OHLC endpoint currently
-/// exposes only a latest-bars limit, so this function refuses to misrepresent it
-/// as an arbitrary historical-range query.
+/// Binance supports date pagination; Biquote accepts from/to but only within its
+/// provider-side rolling OHLC retention window.
 pub fn fetch_klines_range(
     symbol: &str,
     tf: Timeframe,
@@ -600,7 +599,7 @@ pub fn fetch_klines_range(
     if info.is_crypto() {
         binance::fetch_klines_range(symbol, tf, start_ms, end_ms, max_candles)
     } else {
-        Err("Historical date-range downloads are not supported by the current Biquote feed; it only provides the latest limited bars.".into())
+        biquote::fetch_klines_range(symbol, tf, start_ms, end_ms, max_candles)
     }
 }
 
