@@ -10,7 +10,7 @@ use crate::theme::{font, parse_color, with_alpha, Theme};
 use crate::widgets::*;
 use egui::{
     pos2, vec2, Align, Align2, Color32, Context, CornerRadius, Frame, Id, Layout, Margin, Order,
-    Rect, Sense, Stroke, Ui,
+    Rect, RichText, Sense, Stroke, Ui,
 };
 use rchart_core::{
     fmt_price, fmt_price_auto, fmt_utc_date, fmt_utc_datetime, fmt_volume, Candle, DrawingKind,
