@@ -157,7 +157,7 @@ fn broker_register_dialog(ctx: &egui::Context, app: &mut App) {
         .title_bar(false)
         .collapsible(false)
         .resizable(false)
-        .fixed_size([430.0, 0.0])
+        .fixed_size([480.0, 0.0])
         .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
         .frame(window_frame(&th))
         .show(ctx, |ui| {
@@ -189,7 +189,7 @@ fn broker_register_dialog(ctx: &egui::Context, app: &mut App) {
                 label(ui, "PASSWORD", 9.5, true, th.p.text_faint);
                 ui.add(egui::TextEdit::singleline(&mut password).password(true).desired_width(f32::INFINITY).hint_text("Trading password"));
                 ui.add_space(5.0);
-                label(ui, "The selected platform adapter is not connected yet. Credentials will not be sent or saved by this form.", 9.5, false, th.p.warning);
+                label(ui, "Connection adapter unavailable in this build. Credentials are not sent or saved for this platform.", 9.5, false, th.p.warning);
             }
             ui.add_space(12.0);
             ui.horizontal(|ui| {
