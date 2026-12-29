@@ -25,6 +25,17 @@ pub struct BtJob {
     rx: Receiver<Result<Vec<Candle>, String>>,
 }
 
+/// A cached replay is safe only when it contains both the requested warm-up
+/// boundary and at least one candle at/after the selected start date.
+fn cached_history_covers(
+    first_ts: Option<i64>,
+    last_ts: Option<i64>,
+    from_ms: i64,
+    start_ms: i64,
+) -> bool {
+    matches!((first_ts, last_ts), (Some(first), Some(last)) if first <= from_ms && last >= start_ms)
+}
+
 /// `YYYY-MM-DD` to UTC midnight in milliseconds.
 fn parse_day(s: &str) -> Option<i64> {
     let mut it = s.trim().split('-').map(|p| p.parse::<i64>().ok());
@@ -90,13 +101,20 @@ impl App {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let from = (start_ms - WARMUP_BARS * tf.as_secs() * 1000).max(0);
-            let result = fetch_klines_range(&symbol, tf, from, now_ms(), 100_000).or_else(|e| {
-                eprintln!("backtest history: {e}");
-                let cached: Vec<Candle> = load_cached_klines(&symbol, tf).unwrap_or_default();
-                if cached.iter().any(|c| c.ts <= start_ms) {
+            let end = now_ms();
+            let result = fetch_klines_range(&symbol, tf, from, end, 100_000).or_else(|error| {
+                eprintln!("backtest history: {error}");
+                let mut cached = load_cached_klines(&symbol, tf).unwrap_or_default();
+                cached.sort_by_key(|c| c.ts);
+                cached.dedup_by_key(|c| c.ts);
+                let first_ts = cached.first().map(|c| c.ts);
+                let last_ts = cached.last().map(|c| c.ts);
+                if cached_history_covers(first_ts, last_ts, from, start_ms) {
                     Ok(cached)
                 } else {
-                    Err("No history for that date. Check the connection or pick a later date.".into())
+                    Err(format!(
+                        "Historical range download is unavailable for {symbol}, and its local cache does not cover the selected date plus {WARMUP_BARS} warm-up bars. Choose a date inside the cached history or use a provider with historical-data access."
+                    ))
                 }
             });
             let _ = tx.send(result);
@@ -361,6 +379,14 @@ fn fmt_day(ms: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cached_history_must_cover_warmup_and_selected_date() {
+        assert!(cached_history_covers(Some(100), Some(500), 100, 400));
+        assert!(!cached_history_covers(Some(101), Some(500), 100, 400));
+        assert!(!cached_history_covers(Some(100), Some(399), 100, 400));
+        assert!(!cached_history_covers(None, Some(500), 100, 400));
+    }
+
     #[test]
     fn dates_round_trip_and_reject_nonsense() {
         assert_eq!(parse_day("1970-01-02"), Some(86_400_000));
