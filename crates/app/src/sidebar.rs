@@ -698,16 +698,41 @@ fn paper_history_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
     } else {
         let filter_id = Id::new("broker_history_filter");
         let mut filter = ui.ctx().data(|d| d.get_temp::<String>(filter_id).unwrap_or_default());
+        let kind_id = Id::new("broker_history_kind");
+        let mut kind_filter = ui.ctx().data(|d| d.get_temp::<String>(kind_id).unwrap_or_else(|| "All".to_string()));
         ui.horizontal(|ui| {
-            label(ui, "Filter", 9.0, false, th.p.text_muted);
+            label(ui, "Search", 9.0, false, th.p.text_muted);
             let response = ui.add_sized([ui.available_width(), 25.0], egui::TextEdit::singleline(&mut filter).hint_text("Symbol, transaction type, ID…"));
             if response.changed() {
                 ui.ctx().data_mut(|d| d.insert_temp(filter_id, filter.clone()));
             }
         });
+        ui.horizontal(|ui| {
+            label(ui, "Type", 9.0, false, th.p.text_muted);
+            egui::ComboBox::from_id_salt(kind_id)
+                .selected_text(&kind_filter)
+                .width(ui.available_width())
+                .show_ui(ui, |ui| {
+                    for choice in ["All", "Orders", "Fills", "Financing", "Other"] {
+                        if ui.selectable_value(&mut kind_filter, choice.to_string(), choice).changed() {
+                            ui.ctx().data_mut(|d| d.insert_temp(kind_id, kind_filter.clone()));
+                        }
+                    }
+                });
+        });
         let needle = filter.trim().to_ascii_lowercase();
         let matching: Vec<&rchart_broker::BrokerTransaction> = app.broker_history.iter()
             .filter(|item| item.matches_filter(&needle))
+            .filter(|item| {
+                let kind = item.kind.to_ascii_uppercase();
+                match kind_filter.as_str() {
+                    "Orders" => kind.contains("ORDER") && !kind.contains("FILL"),
+                    "Fills" => kind.contains("FILL") || kind.contains("TRADE"),
+                    "Financing" => kind.contains("FINANCING") || kind.contains("INTEREST"),
+                    "Other" => !(kind.contains("ORDER") || kind.contains("FILL") || kind.contains("TRADE") || kind.contains("FINANCING") || kind.contains("INTEREST")),
+                    _ => true,
+                }
+            })
             .collect();
         label(ui, &format!("{} matching transactions", matching.len()), 9.0, false, th.p.text_faint);
         for item in matching.iter().take(100) {
