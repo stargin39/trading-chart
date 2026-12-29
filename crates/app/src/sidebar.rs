@@ -620,15 +620,53 @@ fn paper_history_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
             );
         });
     ui.add_space(8.0);
+    let paper_history_search_id = Id::new("paper_history_search");
+    let mut paper_history_search = ui.ctx().data(|d| d.get_temp::<String>(paper_history_search_id).unwrap_or_default());
+    let paper_history_kind_id = Id::new("paper_history_kind");
+    let mut paper_history_kind = ui.ctx().data(|d| d.get_temp::<String>(paper_history_kind_id).unwrap_or_else(|| "All".into()));
+    ui.horizontal(|ui| {
+        label(ui, "Search", 9.0, false, th.p.text_muted);
+        let response = ui.add_sized([ui.available_width(), 25.0],
+            egui::TextEdit::singleline(&mut paper_history_search).hint_text("Symbol, type or note…"));
+        if response.changed() {
+            ui.ctx().data_mut(|d| d.insert_temp(paper_history_search_id, paper_history_search.clone()));
+        }
+    });
+    ui.horizontal(|ui| {
+        label(ui, "Type", 9.0, false, th.p.text_muted);
+        egui::ComboBox::from_id_salt(paper_history_kind_id)
+            .selected_text(&paper_history_kind)
+            .width(ui.available_width())
+            .show_ui(ui, |ui| {
+                for choice in ["All", "Trades", "Orders", "Account"] {
+                    if ui.selectable_value(&mut paper_history_kind, choice.to_string(), choice).changed() {
+                        ui.ctx().data_mut(|d| d.insert_temp(paper_history_kind_id, paper_history_kind.clone()));
+                    }
+                }
+            });
+    });
+    let needle = paper_history_search.trim().to_ascii_lowercase();
+    let matching_history: Vec<&Fill> = history.iter().rev().filter(|fill| {
+        let cash_flow = matches!(fill.kind.as_str(), "balance" | "reset");
+        let text_match = needle.is_empty()
+            || fill.symbol.to_ascii_lowercase().contains(&needle)
+            || fill.kind.to_ascii_lowercase().contains(&needle)
+            || fill.note.as_deref().unwrap_or("").to_ascii_lowercase().contains(&needle)
+            || fill.id.to_string().contains(&needle);
+        let type_match = match paper_history_kind.as_str() {
+            "Trades" => !cash_flow && !matches!(fill.kind.as_str(), "order"),
+            "Orders" => fill.kind == "order",
+            "Account" => cash_flow,
+            _ => true,
+        };
+        text_match && type_match
+    }).collect();
     if history.is_empty() {
-        empty_note(
-            ui,
-            th,
-            "No paper activity yet. Orders, fills and account changes will appear here.",
-        );
+        empty_note(ui, th, "No paper activity yet. Orders, fills and account changes will appear here.");
+    } else if matching_history.is_empty() {
+        empty_note(ui, th, "No paper activity matches these filters.");
     }
-    if !history.is_empty() {
-    for fill in history.iter().rev() {
+    for fill in matching_history {
         let (kind, color) = match (fill.kind.as_str(), fill.side) {
             ("balance", _) => ("BALANCE", th.p.accent),
             ("reset", _) => ("RESET", th.p.warning),
@@ -681,7 +719,6 @@ fn paper_history_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
             pnl_color,
         );
         ui.painter().line_segment([row.left_bottom(), row.right_bottom()], Stroke::new(1.0, th.p.border));
-    }
     }
 
     ui.add_space(12.0);
