@@ -28,8 +28,8 @@ pub fn right_sidebar(ctx: &Context, app: &mut App) {
         .stroke(Stroke::new(1.0, th.p.border))
         .inner_margin(Margin::symmetric(0, 0));
     egui::SidePanel::right("rchart_sidebar")
-        .default_width(280.0)
-        .width_range(270.0..=390.0)
+        .default_width(390.0)
+        .width_range(320.0..=480.0)
         .resizable(true)
         .frame(frame)
         .show(ctx, |ui| {
@@ -1499,46 +1499,53 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
         let pnl = app.paper.position_pnl(&pos, price);
         let long = pos.side == Side::Buy;
         let side_col = if long { th.p.buy } else { th.p.sell };
+        // MetaTrader-style compact terminal row: one line, no position card.
         let row_width = ui.available_width();
         let (row_rect, row_response) =
-            ui.allocate_exact_size(vec2(row_width, 38.0), Sense::click());
-        ui.painter().rect_filled(
-            row_rect,
-            CornerRadius::same(5),
-            if row_response.hovered() { th.p.selected } else { th.p.panel_alt },
-        );
-        ui.painter().rect_stroke(
-            row_rect,
-            CornerRadius::same(5),
-            Stroke::new(1.0, th.p.border),
-            egui::StrokeKind::Inside,
-        );
+            ui.allocate_exact_size(vec2(row_width, 29.0), Sense::click());
+        if row_response.hovered() {
+            ui.painter().rect_filled(row_rect, CornerRadius::same(2), th.p.selected);
+        }
         let side_rect = Rect::from_min_size(
-            row_rect.min + vec2(6.0, 9.0),
-            vec2(42.0, 20.0),
+            row_rect.min + vec2(3.0, 6.0),
+            vec2(38.0, 17.0),
         );
-        ui.painter().rect_filled(side_rect, CornerRadius::same(4), with_alpha(side_col, 0.18));
+        ui.painter().rect_filled(side_rect, CornerRadius::same(3), with_alpha(side_col, 0.18));
         ui.painter().text(
             side_rect.center(),
             Align2::CENTER_CENTER,
             if long { "BUY" } else { "SELL" },
-            font(9.5, true),
+            font(9.0, true),
             side_col,
         );
         let symbol = symbol_info(&pos.symbol).pair_label();
+        let col_symbol = row_rect.left() + 47.0;
+        let col_entry = row_rect.left() + row_width * 0.53;
+        let col_pnl = row_rect.right() - 5.0;
         ui.painter().text(
-            pos2(side_rect.right() + 7.0, row_rect.center().y),
+            pos2(col_symbol, row_rect.center().y),
             Align2::LEFT_CENTER,
             format!("{}  {}", symbol, rchart_core::fmt_qty(pos.qty)),
-            font(11.5, true),
+            font(10.5, true),
             th.p.text,
         );
         ui.painter().text(
-            pos2(row_rect.right() - 7.0, row_rect.center().y),
+            pos2(col_entry, row_rect.center().y),
+            Align2::LEFT_CENTER,
+            fmt_price(pos.entry, symbol_info(&pos.symbol).price_decimals()),
+            font(10.0, false),
+            th.p.text_muted,
+        );
+        ui.painter().text(
+            pos2(col_pnl, row_rect.center().y),
             Align2::RIGHT_CENTER,
-            format!("{}  ·  {}", if pnl >= 0.0 { "+" } else { "" }, fmt_price(pnl, 2)),
-            font(11.5, true),
+            format!("{}{}", if pnl >= 0.0 { "+" } else { "" }, fmt_price(pnl, 2)),
+            font(10.5, true),
             pnl_col(pnl),
+        );
+        ui.painter().line_segment(
+            [row_rect.left_bottom(), row_rect.right_bottom()],
+            Stroke::new(1.0, th.p.border),
         );
         let row_response = row_response.on_hover_text("Right-click to manage this position");
         row_response.context_menu(|ui| {
