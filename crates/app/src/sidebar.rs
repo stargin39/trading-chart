@@ -1560,21 +1560,40 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
             }
         });
         if app.paper_editing == Some(pos.id) {
-            ui.horizontal(|ui| {
-                label(ui, "SL", 10.0, false, th.p.text_muted);
-                text_field(ui, &mut app.paper_edit_sl, "optional", 76.0, th);
-                label(ui, "TP", 10.0, false, th.p.text_muted);
-                text_field(ui, &mut app.paper_edit_tp, "optional", 76.0, th);
-                if btn_small(ui, "Apply", false, true, th).clicked() {
-                    let sl = crate::state::optional_num(&app.paper_edit_sl);
-                    let tp = crate::state::optional_num(&app.paper_edit_tp);
-                    app.amend_paper_position(pos.id, sl, tp);
-                    app.paper_editing = None;
-                }
-                if btn_small(ui, "×", false, true, th).clicked() {
-                    app.paper_editing = None;
-                }
-            });
+            let mut close_editor = false;
+            let mut apply_editor = false;
+            egui::Window::new("Modify Position · SL / TP")
+                .id(Id::new(("modify_position_window", pos.id)))
+                .collapsible(false)
+                .resizable(false)
+                .default_width(340.0)
+                .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(ui.ctx(), |ui| {
+                    ui.set_min_width(320.0);
+                    label(ui, &format!("{} · {} {}", symbol, if long { "BUY" } else { "SELL" }, fmt_qty(pos.qty)), 11.0, true, th.p.text);
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("STOP LOSS").size(9.0).strong().color(th.p.text_muted));
+                        text_field(ui, &mut app.paper_edit_sl, "Leave empty to remove", 190.0, th);
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("TAKE PROFIT").size(9.0).strong().color(th.p.text_muted));
+                        text_field(ui, &mut app.paper_edit_tp, "Leave empty to remove", 190.0, th);
+                    });
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        apply_editor = btn_primary(ui, "Apply changes", th.p.accent, Color32::WHITE, 150.0, 30.0, true).clicked();
+                        close_editor = btn_small(ui, "Cancel", false, true, th).clicked();
+                    });
+                });
+            if apply_editor {
+                let sl = crate::state::optional_num(&app.paper_edit_sl);
+                let tp = crate::state::optional_num(&app.paper_edit_tp);
+                app.amend_paper_position(pos.id, sl, tp);
+                app.paper_editing = None;
+            } else if close_editor {
+                app.paper_editing = None;
+            }
         }
         if ui.ctx().data(|d| d.get_temp::<bool>(Id::new(("position_volume_open", pos.id))).unwrap_or(false)) {
             let mut volume = ui.ctx().data(|d| d.get_temp::<String>(Id::new(("position_volume", pos.id))).unwrap_or_else(|| fmt_qty(pos.qty)));
