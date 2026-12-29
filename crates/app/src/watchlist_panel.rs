@@ -12,7 +12,11 @@ use egui::{
 use rchart_core::fmt_price;
 use rchart_data::{class_order, symbol_info};
 
-const LAST_COL: f32 = 76.0;
+const LAST_COL: f32 = 82.0;
+
+fn glass(base: Color32, alpha: u8) -> Color32 {
+    Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), alpha)
+}
 
 fn empty_note(ui: &mut egui::Ui, th: &Theme, text: &str) {
     ui.add_space(18.0);
@@ -28,11 +32,14 @@ fn empty_note(ui: &mut egui::Ui, th: &Theme, text: &str) {
 
 pub fn watchlist(ctx: &Context, app: &mut App) {
     let th = app.th.clone();
-    let frame = Frame::new().fill(th.p.panel).inner_margin(Margin::same(0));
+    let frame = Frame::new()
+        .fill(glass(th.p.panel, 238))
+        .stroke(Stroke::new(1.0, glass(th.p.border, 190)))
+        .inner_margin(Margin::same(0));
     egui::SidePanel::right("rchart_watchlist")
-        .default_width(184.0)
-        .min_width(160.0)
-        .max_width(230.0)
+        .default_width(224.0)
+        .min_width(180.0)
+        .max_width(280.0)
         .resizable(true)
         .frame(frame)
         .show(ctx, |ui| {
@@ -40,15 +47,19 @@ pub fn watchlist(ctx: &Context, app: &mut App) {
             let full = ui.max_rect();
             ui.painter().line_segment(
                 [
-                    pos2(full.right() - 0.5, full.top()),
-                    pos2(full.right() - 0.5, full.bottom()),
+                    pos2(full.left() + 0.5, full.top()),
+                    pos2(full.left() + 0.5, full.bottom()),
                 ],
                 Stroke::new(1.0, th.p.border),
             );
 
             // ---- header
             let w = ui.available_width();
-            let (hr, _) = ui.allocate_exact_size(vec2(w, 40.0), Sense::hover());
+            let (hr, _) = ui.allocate_exact_size(vec2(w, 48.0), Sense::hover());
+            ui.painter().line_segment(
+                [pos2(hr.left() + 12.0, hr.top() + 1.0), pos2(hr.left() + 52.0, hr.top() + 1.0)],
+                Stroke::new(2.0, th.p.accent),
+            );
             ui.painter().text(
                 pos2(hr.left() + 12.0, hr.center().y),
                 Align2::LEFT_CENTER,
@@ -85,7 +96,7 @@ pub fn watchlist(ctx: &Context, app: &mut App) {
             );
 
             // ---- column header
-            let (cr, _) = ui.allocate_exact_size(vec2(w, 24.0), Sense::hover());
+            let (cr, _) = ui.allocate_exact_size(vec2(w, 28.0), Sense::hover());
             let cy = cr.center().y;
             let hf = font(10.5, false);
             ui.painter().text(
@@ -149,7 +160,7 @@ pub fn watchlist(ctx: &Context, app: &mut App) {
                             .filter(|s| &symbol_info(s).class == class)
                             .collect();
                         let heading = symbol_info(members[0]).class_heading();
-                        let (gr, _) = ui.allocate_exact_size(vec2(w, 28.0), Sense::hover());
+                        let (gr, _) = ui.allocate_exact_size(vec2(w, 30.0), Sense::hover());
                         crate::widgets::paint_chevron_down(
                             ui.painter(),
                             pos2(gr.left() + 13.0, gr.center().y + 1.0),
@@ -170,17 +181,19 @@ pub fn watchlist(ctx: &Context, app: &mut App) {
                             let t = app.tickers.get(sym);
                             let last = t.map(|t| t.last).filter(|v| *v > 0.0);
                             let (rect, resp) =
-                                ui.allocate_exact_size(vec2(w, 40.0), Sense::click());
+                                ui.allocate_exact_size(vec2(w, 44.0), Sense::click());
                             let active = *sym == app.symbol;
+                            let row_rect = rect.shrink2(vec2(5.0, 2.0));
                             if active {
+                                ui.painter().rect_filled(row_rect, CornerRadius::same(7), glass(th.p.accent, 42));
+                                ui.painter().rect_stroke(row_rect, CornerRadius::same(7), Stroke::new(1.0, glass(th.p.accent, 105)), egui::StrokeKind::Inside);
                                 ui.painter().rect_filled(
-                                    rect,
-                                    CornerRadius::same(0),
-                                    th.p.selected,
+                                    Rect::from_min_max(pos2(row_rect.left(), row_rect.top() + 8.0), pos2(row_rect.left() + 2.0, row_rect.bottom() - 8.0)),
+                                    CornerRadius::same(2), th.p.accent,
                                 );
                             } else if resp.hovered() {
-                                ui.painter()
-                                    .rect_filled(rect, CornerRadius::same(0), th.p.hover);
+                                ui.painter().rect_filled(row_rect, CornerRadius::same(7), glass(th.p.hover, 190));
+                                ui.painter().rect_stroke(row_rect, CornerRadius::same(7), Stroke::new(1.0, glass(th.p.border, 150)), egui::StrokeKind::Inside);
                             }
 
                             // round instrument badge
@@ -194,14 +207,14 @@ pub fn watchlist(ctx: &Context, app: &mut App) {
                             // Keep the ticker inside its own column; hide secondary text
                             // when the user narrows the watchlist.
                             let tick_col = if active { th.p.sel_text } else { th.p.text };
-                            let compact = rect.width() < 245.0;
+                            let compact = rect.width() < 252.0;
                             let ticker_left = rect.left() + if compact { 34.0 } else { 39.0 };
-                            let ticker_right = rect.right() - LAST_COL - 10.0;
+                            let ticker_right = rect.right() - LAST_COL - 12.0;
                             let ticker_width = (ticker_right - ticker_left).max(24.0);
                             let ticker = truncate_to_width(
                                 ui.painter(),
                                 info.ticker(),
-                                font(12.0, active),
+                                font(12.5, active),
                                 ticker_width,
                             );
                             ui.painter().text(
@@ -211,7 +224,7 @@ pub fn watchlist(ctx: &Context, app: &mut App) {
                                 ),
                                 Align2::LEFT_CENTER,
                                 ticker,
-                                font(12.0, active),
+                                font(12.5, active),
                                 tick_col,
                             );
                             if !compact {
@@ -245,11 +258,11 @@ pub fn watchlist(ctx: &Context, app: &mut App) {
                                 LAST_COL - 2.0,
                             );
                             ui.painter().text(
-                                pos2(rect.right() - 12.0, rect.center().y),
+                                pos2(rect.right() - 13.0, rect.center().y),
                                 Align2::RIGHT_CENTER,
                                 price_txt,
-                                font(12.0, false),
-                                if active { th.p.sel_text } else { th.p.text },
+                                font(11.5, true),
+                                if active { th.p.sel_text } else if t.map(|v| v.change_pct >= 0.0).unwrap_or(false) { th.p.up } else { th.p.text },
                             );
 
                             if resp.clicked() {
@@ -304,10 +317,7 @@ pub fn watchlist(ctx: &Context, app: &mut App) {
             ui.painter().text(
                 pos2(fr.left() + 11.0, fr.center().y + 1.0),
                 Align2::LEFT_CENTER,
-                format!(
-                    "Data by Biquote & Binance  ·  {} symbols",
-                    app.watchlist.len()
-                ),
+                format!("{} instruments  ·  Public data", app.watchlist.len()),
                 font(10.0, false),
                 th.p.text_faint,
             );
@@ -337,11 +347,19 @@ pub fn watchlist_compact(ui: &mut egui::Ui, app: &mut App, th: &Theme) {
         });
     });
     ui.add_space(3.0);
-    ui.add(
-        egui::TextEdit::singleline(&mut app.watch_filter)
-            .hint_text("Filter symbols…")
-            .desired_width(f32::INFINITY),
-    );
+    Frame::new()
+        .fill(glass(th.p.panel_alt, 180))
+        .stroke(Stroke::new(1.0, glass(th.p.border, 190)))
+        .corner_radius(CornerRadius::same(7))
+        .inner_margin(Margin::symmetric(8, 5))
+        .show(ui, |ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut app.watch_filter)
+                    .hint_text("Filter symbols…")
+                    .desired_width(f32::INFINITY)
+                    .frame(false),
+            );
+        });
     let query = app.watch_filter.trim().to_ascii_lowercase();
     egui::ScrollArea::vertical()
         .id_salt("right_watchlist_compact")
