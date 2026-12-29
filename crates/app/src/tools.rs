@@ -202,7 +202,7 @@ impl Tool {
             Tool::LongPosition => Icon::Long,
             Tool::ShortPosition => Icon::Short,
             Tool::Brush => Icon::Brush,
-            Tool::Polyline => Icon::TrendLine,
+            Tool::Polyline => Icon::Polyline,
         }
     }
 

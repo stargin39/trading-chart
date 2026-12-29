@@ -27,6 +27,7 @@ pub enum Icon {
     Long,
     Short,
     Brush,
+    Polyline,
     Magnet,
     Lock,
     Unlock,
@@ -335,6 +336,19 @@ pub fn paint_icon(painter: &Painter, icon: Icon, rect: Rect, color: Color32, bg:
             }
             painter.add(Shape::line(pts, Stroke::new(sw * 1.4, color)));
             dot(p(0.88, 0.28), r * 0.08);
+        }
+        Icon::Polyline => {
+            let a = p(0.12, 0.78);
+            let b = p(0.43, 0.28);
+            let d = p(0.68, 0.66);
+            let e = p(0.90, 0.16);
+            line(a, b);
+            line(b, d);
+            line(d, e);
+            dot(a, r * 0.065);
+            dot(b, r * 0.065);
+            dot(d, r * 0.065);
+            dot(e, r * 0.065);
         }
         Icon::Magnet | Icon::MagnetOff => {
             // Horseshoe magnet opening downward.
