@@ -575,7 +575,9 @@ mod tests {
             Timeframe::H1,
             true
         ));
-        assert!(!cached_history_covers(
+        // Weekly/monthly bars are bucketed from calendar boundaries. The
+        // first candle can legitimately open after a non-aligned warm-up date.
+        assert!(cached_history_covers(
             Some(from + 1),
             Some(500 * day),
             from,
@@ -583,13 +585,29 @@ mod tests {
             Timeframe::W1,
             false
         ));
-        assert!(!cached_history_covers(
+        assert!(cached_history_covers(
             Some(from + 1),
             Some(500 * day),
             from,
             start,
             Timeframe::MN1,
             false
+        ));
+        assert!(cached_history_covers(
+            Some(from + 6 * day),
+            Some(500 * day),
+            from,
+            start,
+            Timeframe::W1,
+            true
+        ));
+        assert!(!cached_history_covers(
+            Some(from + 8 * day),
+            Some(500 * day),
+            from,
+            start,
+            Timeframe::W1,
+            true
         ));
         // The selected date must still be covered.
         assert!(!cached_history_covers(
