@@ -1139,10 +1139,20 @@ pub fn paper_order_ticket(ui: &mut Ui, app: &mut App, th: &Theme) {
     ui.add_space(10.0);
 
     // ---------------- order form
+    ui.horizontal(|ui| {
+        label(ui, "ROUTE", 10.0, true, th.p.text_faint);
+        if btn_small(ui, "Paper", !app.broker_order_route, true, th).clicked() { app.broker_order_route = false; app.paper_msg = None; }
+        let broker_ready = app.broker_connected && app.broker_practice;
+        if btn_small(ui, "OANDA Practice", app.broker_order_route, true, th).clicked() && broker_ready { app.broker_order_route = true; app.paper_msg = None; }
+        if app.broker_order_route && !broker_ready { app.broker_order_route = false; }
+    });
+    if app.broker_order_route {
+        label(ui, "Demo execution only · OANDA Practice · Live trading is disabled.", 9.5, false, th.p.warning);
+    }
     let cur_ticker = symbol_info(&app.symbol).ticker().to_string();
     let cur_price = app.current_price();
     ui.horizontal(|ui| {
-        label(ui, "PAPER ORDER", 10.0, true, th.p.text_faint);
+        label(ui, if app.broker_order_route { "OANDA PRACTICE ORDER" } else { "PAPER ORDER" }, 10.0, true, th.p.text_faint);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let px = cur_price
                 .map(|p| fmt_price_auto(p))
@@ -1435,18 +1445,18 @@ pub fn paper_order_ticket(ui: &mut Ui, app: &mut App, th: &Theme) {
     let (btn_col, btn_txt, btn_fg) = if app.paper_side == Side::Buy {
         (
             th.p.buy,
-            format!("Place paper BUY {}", base),
+            format!("Place {} BUY {}", if app.broker_order_route { "OANDA Practice" } else { "paper" }, base),
             Color32::from_rgb(10, 20, 18),
         )
     } else {
         (
             th.p.sell,
-            format!("Place paper SELL {}", base),
+            format!("Place {} SELL {}", if app.broker_order_route { "OANDA Practice" } else { "paper" }, base),
             Color32::WHITE,
         )
     };
     if btn_primary(ui, &btn_txt, btn_col, btn_fg, w, 32.0, true).clicked() {
-        app.place_paper_order();
+        if app.broker_order_route { app.submit_oanda_practice_order(); } else { app.place_paper_order(); }
     }
     if let Some((msg, ok)) = &app.paper_msg {
         ui.add_space(4.0);
