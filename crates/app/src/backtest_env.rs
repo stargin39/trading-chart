@@ -37,15 +37,35 @@ pub struct BtJob {
     rx: Receiver<Result<Vec<Candle>, String>>,
 }
 
-/// A cached replay is safe only when it contains both the requested warm-up
-/// boundary and at least one candle at/after the selected start date.
+/// Market closures can leave the first candle a few days after the requested
+/// warm-up boundary (weekends and holidays). Only spot/forex/metals daily and
+/// intraday feeds get that slack; weekly/monthly buckets must cover the
+/// boundary directly, and 24/7 crypto has no closure excuse.
+fn warmup_gap_tolerance(tf: Timeframe, is_crypto: bool) -> i64 {
+    if is_crypto || matches!(tf, Timeframe::W1 | Timeframe::MN1) {
+        0
+    } else {
+        3 * 86_400_000
+    }
+}
+
+/// A cached replay is safe only when it reaches back to the requested warm-up
+/// boundary (allowing for a weekend/holiday closure) and contains at least one
+/// candle at/after the selected start date.
 fn cached_history_covers(
     first_ts: Option<i64>,
     last_ts: Option<i64>,
     from_ms: i64,
     start_ms: i64,
+    tf: Timeframe,
+    is_crypto: bool,
 ) -> bool {
-    matches!((first_ts, last_ts), (Some(first), Some(last)) if first <= from_ms && last >= start_ms)
+    let tolerance = warmup_gap_tolerance(tf, is_crypto);
+    matches!(
+        (first_ts, last_ts),
+        (Some(first), Some(last))
+            if first <= from_ms.saturating_add(tolerance) && last >= start_ms
+    )
 }
 
 /// `YYYY-MM-DD` to UTC midnight in milliseconds.
@@ -56,7 +76,20 @@ fn parse_day(s: &str) -> Option<i64> {
         return None;
     }
     let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
-    let len = [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    let len = [
+        31,
+        if leap { 29 } else { 28 },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
     if d < 1 || d > len[(m - 1) as usize] {
         return None;
     }
@@ -110,6 +143,7 @@ impl App {
 
     fn load_history(&mut self, start_ms: i64) {
         let (symbol, tf) = (self.symbol.clone(), self.timeframe);
+        let is_crypto = symbol_info(&symbol).is_crypto();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let warmup = warmup_bars(tf);
@@ -119,7 +153,7 @@ impl App {
                 .and_then(|candles| {
                     let first_ts = candles.first().map(|c| c.ts);
                     let last_ts = candles.last().map(|c| c.ts);
-                    if cached_history_covers(first_ts, last_ts, from, start_ms) {
+                    if cached_history_covers(first_ts, last_ts, from, start_ms, tf, is_crypto) {
                         Ok(candles)
                     } else {
                         Err(format!(
@@ -134,7 +168,7 @@ impl App {
                     cached.dedup_by_key(|c| c.ts);
                     let first_ts = cached.first().map(|c| c.ts);
                     let last_ts = cached.last().map(|c| c.ts);
-                    if cached_history_covers(first_ts, last_ts, from, start_ms) {
+                    if cached_history_covers(first_ts, last_ts, from, start_ms, tf, is_crypto) {
                         Ok(cached)
                     } else {
                         Err(format!(
@@ -149,7 +183,11 @@ impl App {
 
     /// Re-open the active backtest workspace at its saved bar.
     pub fn enter_backtest(&mut self) {
-        let Some(ws) = self.active_workspace.and_then(|i| self.workspaces.get(i)).cloned() else {
+        let Some(ws) = self
+            .active_workspace
+            .and_then(|i| self.workspaces.get(i))
+            .cloned()
+        else {
             return;
         };
         let Some(session) = ws.backtest else { return };
@@ -164,6 +202,11 @@ impl App {
         self.replay.active = false;
         self.replay.playing = false;
         self.candles.clear();
+        self.loading = false;
+        self.load_error = None;
+        self.last_price = None;
+        self.last_price_at = None;
+        self.bt_live_rx = None;
         self.dialog = Dialog::None;
         self.right_open = true;
         self.right_tab = RightTab::Paper;
@@ -184,28 +227,44 @@ impl App {
         self.replay.active = false;
         self.replay.playing = false;
         self.active_workspace = None;
-        if let Some(account) = back {
+        let linked = |account: usize| {
+            self.workspaces
+                .iter()
+                .any(|w| w.backtest.is_some() && w.account_index == Some(account))
+        };
+        let live_account = back
+            .filter(|&account| account < self.paper_accounts.len() && !linked(account))
+            .or_else(|| (0..self.paper_accounts.len()).find(|&account| !linked(account)))
+            .or(back)
+            .filter(|&account| account < self.paper_accounts.len());
+        if let Some(account) = live_account {
             self.switch_paper_account(account);
         }
         self.candles.clear();
+        self.loading = true;
+        self.load_error = None;
+        self.last_price = None;
+        self.last_price_at = None;
+        self.bt_live_rx = None;
         let (symbol, tf) = (self.symbol.clone(), self.timeframe);
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let candles = fetch_klines_cached(&symbol, tf, 1000)
                 .unwrap_or_else(|_| load_cached_klines(&symbol, tf).unwrap_or_default());
-            let _ = tx.send((symbol, candles));
+            let _ = tx.send((symbol, tf, candles));
         });
         self.bt_live_rx = Some(rx);
         self.recompute_indicators();
     }
 
     fn show_history(&mut self, candles: Vec<Candle>, cursor_ts: i64) {
-        let pos = candles
-            .iter()
-            .rposition(|c| c.ts <= cursor_ts)
-            .unwrap_or(0);
+        let pos = candles.iter().rposition(|c| c.ts <= cursor_ts).unwrap_or(0);
         self.candles = candles;
+        self.loading = false;
         self.load_error = None;
+        self.last_price = None;
+        self.last_price_at = None;
+        self.bt_live_rx = None;
         self.replay.active = true;
         self.replay.playing = false;
         self.replay.pos = pos;
@@ -217,13 +276,31 @@ impl App {
 
     /// Called every frame: applies finished history loads.
     pub fn poll_backtest(&mut self) {
-        if let Some((symbol, candles)) = self.bt_live_rx.as_ref().and_then(|r| r.try_recv().ok()) {
-            self.bt_live_rx = None;
-            if symbol == self.symbol && !self.in_backtest() {
-                self.candles = candles;
-                self.fit_pending = true;
-                self.recompute_indicators();
+        match self.bt_live_rx.as_ref().map(|rx| rx.try_recv()) {
+            Some(Ok((symbol, tf, candles))) => {
+                self.bt_live_rx = None;
+                if symbol == self.symbol && tf == self.timeframe && !self.in_backtest() {
+                    self.loading = false;
+                    if !candles.is_empty() {
+                        self.load_error = None;
+                        self.last_price = candles.last().map(|c| c.close);
+                        self.last_price_at = self.last_price.map(|_| std::time::Instant::now());
+                        self.candles = candles;
+                    } else if self.candles.is_empty() {
+                        self.load_error = Some("No live candles available for this symbol.".into());
+                    }
+                    self.fit_pending = true;
+                    self.frozen_range = None;
+                    self.recompute_indicators();
+                }
             }
+            Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => {
+                self.bt_live_rx = None;
+                if !self.in_backtest() {
+                    self.loading = false;
+                }
+            }
+            Some(Err(std::sync::mpsc::TryRecvError::Empty)) | None => {}
         }
         // After a restart the saved workspace is active but not yet loaded.
         if self.in_backtest() && !self.replay.active && self.bt_job.is_none() && !self.bt_failed {
@@ -248,10 +325,15 @@ impl App {
                 } else {
                     wizard.name
                 };
-                let return_account = self.active_paper;
                 self.create_workspace(name.clone(), WorkspaceKind::Backtesting);
+                // create_workspace leaves any previous backtest first, restoring
+                // the live account. Capture it before the new backtest account.
+                let return_account = self.active_paper;
                 self.new_paper_account(name, capital);
-                if let Some(ws) = self.active_workspace.and_then(|i| self.workspaces.get_mut(i)) {
+                if let Some(ws) = self
+                    .active_workspace
+                    .and_then(|i| self.workspaces.get_mut(i))
+                {
                     ws.account_index = Some(self.active_paper);
                     ws.backtest = Some(BtSession {
                         start_ts: start_ms,
@@ -312,8 +394,14 @@ impl App {
     pub fn backtest_wizard_ui(&mut self, ctx: &egui::Context) {
         let loading = self.bt_job.is_some();
         let today = now_ms();
-        let label = format!("{} · {} (from the current chart)", self.symbol, self.timeframe.label());
-        let Some(w) = self.bt_wizard.as_mut() else { return };
+        let label = format!(
+            "{} · {} (from the current chart)",
+            self.symbol,
+            self.timeframe.label()
+        );
+        let Some(w) = self.bt_wizard.as_mut() else {
+            return;
+        };
         let (mut cancel, mut start) = (false, None);
         egui::Window::new("New backtest")
             .collapsible(false)
@@ -322,11 +410,18 @@ impl App {
             .show(ctx, |ui| {
                 ui.set_width(340.0);
                 ui.label(label);
-                if !symbol_info(&self.symbol).is_crypto() {
-                    ui.small(format!(
-                        "Public UTC archive covers M5 and higher through {}; M1 uses the recent Dukascopy rolling file. Backtest prices are midpoint approximations; spread and slippage are not modeled separately.",
-                        rchart_data::evtradelabs::latest_closed_year()
-                    ));
+                let info = symbol_info(&self.symbol);
+                if !info.is_crypto() {
+                    if rchart_data::evtradelabs::supports_symbol(&self.symbol) {
+                        ui.small(format!(
+                            "Public UTC archive covers M5 and higher through {}; the current year uses Dukascopy's public rolling feed (M1 is rolling only). Backtest prices are midpoint approximations; spread and slippage are not modeled separately.",
+                            rchart_data::evtradelabs::latest_closed_year()
+                        ));
+                    } else {
+                        ui.small(
+                            "This symbol is not in the deep public UTC archive; backtests use the public rolling feed where available, so older dates may be unavailable. Prices may be approximations; spread and slippage are not modeled.",
+                        );
+                    }
                 }
                 ui.add_space(8.0);
                 if loading {
@@ -394,16 +489,16 @@ impl App {
 
 fn fmt_day(ms: i64) -> String {
     {
-            let days = ms.div_euclid(86_400_000) + 719_468;
-            let era = days / 146_097;
-            let doe = days % 146_097;
-            let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-            let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-            let mp = (5 * doy + 2) / 153;
-            let d = doy - (153 * mp + 2) / 5 + 1;
-            let m = if mp < 10 { mp + 3 } else { mp - 9 };
-            let y = yoe + era * 400 + i64::from(m <= 2);
-            format!("{y:04}-{m:02}-{d:02}")
+        let days = ms.div_euclid(86_400_000) + 719_468;
+        let era = days / 146_097;
+        let doe = days % 146_097;
+        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let d = doy - (153 * mp + 2) / 5 + 1;
+        let m = if mp < 10 { mp + 3 } else { mp - 9 };
+        let y = yoe + era * 400 + i64::from(m <= 2);
+        format!("{y:04}-{m:02}-{d:02}")
     }
 }
 
@@ -420,10 +515,215 @@ mod tests {
 
     #[test]
     fn cached_history_must_cover_warmup_and_selected_date() {
-        assert!(cached_history_covers(Some(100), Some(500), 100, 400));
-        assert!(!cached_history_covers(Some(101), Some(500), 100, 400));
-        assert!(!cached_history_covers(Some(100), Some(399), 100, 400));
-        assert!(!cached_history_covers(None, Some(500), 100, 400));
+        let day = 86_400_000i64;
+        let from = 100 * day;
+        let start = 400 * day;
+        assert!(cached_history_covers(
+            Some(from),
+            Some(500 * day),
+            from,
+            start,
+            Timeframe::H1,
+            false
+        ));
+        // A weekend/holiday closure can delay the first candle by up to 3 days.
+        assert!(cached_history_covers(
+            Some(from + 3 * day),
+            Some(500 * day),
+            from,
+            start,
+            Timeframe::H1,
+            false
+        ));
+        assert!(cached_history_covers(
+            Some(from + 3 * day),
+            Some(500 * day),
+            from,
+            start,
+            Timeframe::D1,
+            false
+        ));
+        // Anything further than a long weekend is a truncated warm-up.
+        assert!(!cached_history_covers(
+            Some(from + 3 * day + 1),
+            Some(500 * day),
+            from,
+            start,
+            Timeframe::H1,
+            false
+        ));
+        assert!(!cached_history_covers(
+            Some(from + day),
+            Some(500 * day),
+            from,
+            start,
+            Timeframe::H1,
+            true
+        ));
+        assert!(!cached_history_covers(
+            Some(from + 1),
+            Some(500 * day),
+            from,
+            start,
+            Timeframe::W1,
+            false
+        ));
+        assert!(!cached_history_covers(
+            Some(from + 1),
+            Some(500 * day),
+            from,
+            start,
+            Timeframe::MN1,
+            false
+        ));
+        // The selected date must still be covered.
+        assert!(!cached_history_covers(
+            Some(from),
+            Some(start - 1),
+            from,
+            start,
+            Timeframe::H1,
+            false
+        ));
+        assert!(!cached_history_covers(
+            None,
+            Some(500 * day),
+            from,
+            start,
+            Timeframe::H1,
+            false
+        ));
+    }
+
+    fn test_ws(
+        id: u64,
+        kind: WorkspaceKind,
+        account: Option<usize>,
+        backtest: Option<BtSession>,
+    ) -> Workspace {
+        Workspace {
+            id,
+            name: format!("ws {id}"),
+            kind,
+            symbol: "XAUUSD".into(),
+            timeframe: Timeframe::H1,
+            account_index: account,
+            chart_type: None,
+            indicators: Vec::new(),
+            drawings: Vec::new(),
+            created_at: 0,
+            backtest,
+        }
+    }
+
+    #[test]
+    fn wizard_started_inside_backtest_returns_to_live_account() {
+        let mut app = App::new_inner();
+        app.symbol = "XAUUSD".into();
+        app.timeframe = Timeframe::H1;
+        app.paper_accounts = vec![
+            PaperAccount::new(10_000.0),
+            PaperAccount::new(11_000.0),
+            PaperAccount::new(12_000.0),
+        ];
+        app.paper_account_names = vec!["Live".into(), "Other".into(), "Old backtest".into()];
+        app.workspaces = vec![test_ws(
+            1,
+            WorkspaceKind::Backtesting,
+            Some(2),
+            Some(BtSession {
+                start_ts: 1,
+                cursor_ts: 1,
+                return_account: 0,
+            }),
+        )];
+        app.active_workspace = Some(0);
+        app.active_paper = 2;
+        app.paper = app.paper_accounts[2].clone();
+        let start_ms = rchart_core::ymd_to_ts(2024, 3, 1);
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(Ok(vec![
+            Candle {
+                ts: start_ms - 3_600_000,
+                open: 1.0,
+                high: 1.0,
+                low: 1.0,
+                close: 1.0,
+                volume: 1.0,
+            },
+            Candle {
+                ts: start_ms + 3_600_000,
+                open: 1.0,
+                high: 1.0,
+                low: 1.0,
+                close: 1.1,
+                volume: 1.0,
+            },
+        ]))
+        .unwrap();
+        app.bt_job = Some(BtJob { start_ms, rx });
+        app.bt_wizard = Some(BtWizard {
+            name: "New run".into(),
+            step: 2,
+            date: "2024-03-01".into(),
+            capital: "5000".into(),
+            error: None,
+        });
+
+        app.poll_backtest();
+
+        assert_eq!(app.workspaces.len(), 2);
+        assert_eq!(app.active_workspace, Some(1));
+        assert_eq!(app.paper_accounts.len(), 4);
+        assert_eq!(app.active_paper, 3);
+        let new_ws = &app.workspaces[1];
+        assert_eq!(new_ws.account_index, Some(3));
+        assert_eq!(
+            new_ws.backtest.as_ref().unwrap().return_account,
+            0,
+            "the new backtest must return to the live account, not the previous backtest account"
+        );
+        assert!(app.in_backtest());
+        assert!(app.replay.active);
+        assert!(!app.loading);
+        assert!(app.last_price.is_none());
+    }
+
+    #[test]
+    fn live_restore_result_clears_loading_and_stale_errors() {
+        let mut app = App::new_inner();
+        app.symbol = "XAUUSD".into();
+        app.timeframe = Timeframe::H1;
+        app.loading = true;
+        app.load_error = Some("old error".into());
+        app.last_price = None;
+        app.candles.clear();
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send((
+            "XAUUSD".into(),
+            Timeframe::H1,
+            vec![Candle {
+                ts: 1,
+                open: 1.0,
+                high: 1.2,
+                low: 0.9,
+                close: 1.1,
+                volume: 2.0,
+            }],
+        ))
+        .unwrap();
+        app.bt_live_rx = Some(rx);
+        app.fit_pending = false;
+
+        app.poll_backtest();
+
+        assert!(app.bt_live_rx.is_none());
+        assert!(!app.loading);
+        assert!(app.load_error.is_none());
+        assert_eq!(app.candles.len(), 1);
+        assert_eq!(app.last_price, Some(1.1));
+        assert!(app.last_price_at.is_some());
+        assert!(app.fit_pending);
     }
 
     #[test]
