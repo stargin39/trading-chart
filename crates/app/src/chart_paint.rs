@@ -773,6 +773,9 @@ pub fn paint(
                             pts.push(cur);
                         }
                     }
+                } else if dr.kind == DrawingKind::Polyline {
+                    // Show the next segment from the last committed vertex to the cursor.
+                    pts.push(anchor_from_screen(geom, data, tf, app.magnet, hp));
                 } else {
                     let cur = anchor_from_screen(geom, data, tf, app.magnet, hp);
                     let need = dr.kind.anchor_count();

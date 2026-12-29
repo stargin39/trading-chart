@@ -23,6 +23,10 @@ pub fn finalize(
         app.draft = None;
         return;
     }
+    if kind.is_polyline() && points.len() < 2 {
+        app.draft = None;
+        return;
+    }
     if points
         .iter()
         .any(|p| !p.ts.is_finite() || !p.price.is_finite() || p.price <= 0.0)
@@ -31,33 +35,29 @@ pub fn finalize(
         return;
     }
     let mut points = points;
-    // Position tools expose three independently draggable anchors: entry, stop and target.
-    // The target starts at a 2R distance and can be adjusted immediately after placement.
+    // Position tools keep four anchors: entry/left edge, stop/right edge,
+    // target/right edge, and a dedicated right-edge width handle.
     if matches!(kind, DrawingKind::LongPosition | DrawingKind::ShortPosition) && points.len() == 2 {
         let entry = points[0];
         let risk = (entry.price - points[1].price).abs();
         if risk.is_finite() && risk > 0.0 {
-            // The second click defines risk distance, not direction. Normalize
-            // the stop to the protective side so a Long cannot start with SL
-            // above entry and a Short cannot start with SL below entry.
-            let stop_price = if kind == DrawingKind::LongPosition {
+            let left_ts = points[0].ts.min(points[1].ts);
+            let right_ts = points[0].ts.max(points[1].ts);
+            points[0].ts = left_ts;
+            points[1].ts = right_ts;
+            points[1].price = if kind == DrawingKind::LongPosition {
                 entry.price - risk
             } else {
                 entry.price + risk
             };
-            points[1].price = stop_price;
             let target_price = if kind == DrawingKind::LongPosition {
                 entry.price + risk * 2.0
             } else {
                 entry.price - risk * 2.0
             };
             if target_price.is_finite() && target_price > 0.0 {
-                points.push(ChartPoint {
-                    // Anchor the target to the tool's right edge; the drag
-                    // handler keeps it there when entry or stop moves.
-                    ts: points[0].ts.max(points[1].ts),
-                    price: target_price,
-                });
+                points.push(ChartPoint { ts: right_ts, price: target_price });
+                points.push(ChartPoint { ts: right_ts, price: entry.price });
             }
         }
     }
@@ -128,9 +128,9 @@ fn handle_tool_click(
             app.text_edit_id = None;
             app.dialog = Dialog::TextNote;
         }
-        DrawingKind::Brush => {
+        DrawingKind::Brush | DrawingKind::Polyline => {
             let mut dr = match app.draft.take() {
-                Some(dr) if dr.kind == DrawingKind::Brush => dr,
+                Some(dr) if dr.kind == kind => dr,
                 _ => DraftState {
                     kind,
                     points: Vec::new(),
@@ -222,10 +222,10 @@ pub fn handle(
         }
         if enter {
             if let Some(dr) = app.draft.take() {
-                if dr.kind == DrawingKind::Brush && dr.points.len() >= 2 {
+                if dr.kind.is_polyline() && dr.points.len() >= 2 {
                     finalize(
                         app,
-                        DrawingKind::Brush,
+                        dr.kind,
                         dr.points,
                         DRAW_DEFAULT_COLOR,
                         String::new(),
@@ -267,7 +267,10 @@ pub fn handle(
         };
         let press_draggable = !matches!(
             kind,
-            DrawingKind::HorizontalLine | DrawingKind::HorizontalRay | DrawingKind::VerticalLine
+            DrawingKind::HorizontalLine
+                | DrawingKind::HorizontalRay
+                | DrawingKind::VerticalLine
+                | DrawingKind::Polyline
         );
 
         if resp.drag_started_by(PointerButton::Primary) {
@@ -326,6 +329,10 @@ pub fn handle(
                             app.draft = Some(dr);
                         }
                     }
+                    DrawingKind::Polyline => {
+                        // Polyline is click-driven; dragging does not add anchors.
+                        app.draft = Some(dr);
+                    }
                     DrawingKind::TextNote => {
                         app.draft = Some(dr);
                     }
@@ -374,12 +381,30 @@ pub fn handle(
             );
             if let Some((id, handle)) = hit {
                 app.selected = Some(id);
-                let (locked, pts) = app
+                let (locked, mut pts) = app
                     .drawings
                     .get(id)
                     .map(|d| (d.locked, d.points.clone()))
                     .unwrap_or((true, Vec::new()));
                 if !locked && !pts.is_empty() {
+                    if handle == Some(3)
+                        && matches!(
+                            app.drawings.get(id).map(|d| d.kind),
+                            Some(DrawingKind::LongPosition | DrawingKind::ShortPosition)
+                        )
+                        && pts.len() < 4
+                        && pts.len() >= 2
+                    {
+                        app.push_undo();
+                        let width_anchor = ChartPoint {
+                            ts: pts[0].ts.max(pts[1].ts),
+                            price: pts[0].price,
+                        };
+                        if let Some(d) = app.drawings.get_mut(id) {
+                            d.points.push(width_anchor);
+                            pts = d.points.clone();
+                        }
+                    }
                     app.drag = Some(DragState {
                         id,
                         handle,
@@ -431,45 +456,53 @@ pub fn handle(
                         }
                         let ox = geom.x(ts_to_index(data, o.ts, tf));
                         let oy = geom.y(o.price);
-                        let is_position_handle = matches!(
+                        let is_position = matches!(
                             d.kind,
                             DrawingKind::LongPosition | DrawingKind::ShortPosition
-                        ) && hh.is_some();
+                        );
+                        let is_position_handle = is_position && hh.is_some();
                         let is_position_target = is_position_handle && hh == Some(2);
-                        // Position-tool handles edit price levels only. Keep every
-                        // selected handle anchored to its original candle so diagonal
-                        // pointer motion cannot skew the box or move its levels sideways.
-                        let nx = if is_position_handle {
+                        let is_position_width = is_position_handle && hh == Some(3);
+                        let nx = if is_position_width {
+                            ptr.x.clamp(plot.left(), plot.right())
+                        } else if is_position_handle {
                             ox
                         } else {
                             (ox + dx).clamp(plot.left(), plot.right())
                         };
-                        let ny = (oy + dy).clamp(plot.top(), plot.bottom());
-                        let mut np = geom.price_at(ny).max(1e-12);
+                        let ny = if is_position_width {
+                            oy
+                        } else {
+                            (oy + dy).clamp(plot.top(), plot.bottom())
+                        };
+                        let mut np = if is_position_width { o.price } else { geom.price_at(ny).max(1e-12) };
                         if is_position_target {
-                            // The target always stays on the profit side of
-                            // entry, so the handle, target line and its label
-                            // cannot separate across the entry price.
                             np = clamp_position_target(d.kind, d.points[0].price, np);
                         }
-                        let nts = if is_position_handle {
+                        let nts = if is_position_width {
+                            index_to_ts(data, geom.idx_at(nx), tf)
+                        } else if is_position_handle {
                             o.ts
                         } else {
                             index_to_ts(data, geom.idx_at(nx), tf)
                         };
                         if nts.is_finite() && np.is_finite() {
                             d.points[i] = ChartPoint { ts: nts, price: np };
-                            // Moving entry or stop re-anchors the target
-                            // handle to the tool's right edge so it never
-                            // drifts past the drawn box.
-                            if matches!(
-                                d.kind,
-                                DrawingKind::LongPosition | DrawingKind::ShortPosition
-                            ) && d.points.len() >= 3
-                                && (i == 0 || i == 1)
-                            {
-                                let right_ts = d.points[0].ts.max(d.points[1].ts);
-                                d.points[2].ts = right_ts;
+                            if is_position && d.points.len() >= 3 {
+                                if is_position_width {
+                                    let right_ts = nts.max(d.points[0].ts);
+                                    d.points[1].ts = right_ts;
+                                    d.points[2].ts = right_ts;
+                                    if d.points.len() >= 4 {
+                                        d.points[3].ts = right_ts;
+                                    }
+                                } else if i == 0 || i == 1 {
+                                    let right_ts = d.points[0].ts.max(d.points[1].ts);
+                                    d.points[2].ts = right_ts;
+                                    if d.points.len() >= 4 {
+                                        d.points[3].ts = right_ts;
+                                    }
+                                }
                             }
                             moved = true;
                         }
