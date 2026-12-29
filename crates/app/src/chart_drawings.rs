@@ -34,6 +34,18 @@ pub fn clamp_position_target(kind: DrawingKind, entry: f64, target: f64) -> f64 
     }
 }
 
+/// Match the horizontal footprint used by Long/Short Position rendering.
+fn position_horizontal_bounds(plot: Rect, x0: f32, x1: f32) -> (f32, f32) {
+    let left = x0.min(x1);
+    let right_edge = x0.max(x1);
+    let right = if right_edge - left < 24.0 {
+        (left + 130.0).min(plot.right())
+    } else {
+        right_edge.min(plot.right())
+    };
+    (left, right)
+}
+
 /// Hit-test the actual ellipse rather than its rectangular bounding box.
 /// The tolerance expands the radii in screen-space pixels, keeping the outline easy to grab.
 fn ellipse_hit_test(point: Pos2, rect: Rect, tolerance: f32) -> bool {
@@ -490,13 +502,7 @@ pub fn draw_drawing(
                 } else {
                     risk_ps * 2.0
                 };
-                let (x0, x1) = (sp[0].x, sp[1].x);
-                let (l, r0) = (x0.min(x1), x0.max(x1));
-                let r = if r0 - l < 24.0 {
-                    (l + 130.0).min(plot.right())
-                } else {
-                    r0.min(plot.right())
-                };
+                let (l, r) = position_horizontal_bounds(plot, sp[0].x, sp[1].x);
                 let entry_y = geom.y(p0.price);
                 let stop_y = geom.y(p1.price);
                 let target_price = if d.kind == DrawingKind::LongPosition {
@@ -805,10 +811,7 @@ pub fn hit_drawing(
                     let y_t = geom.y(target);
                     let y_s = geom.y(d.points[1].price);
                     let y_e = geom.y(d.points[0].price);
-                    let (l, r) = (
-                        sp[0].x.min(sp[1].x),
-                        sp[0].x.max(sp[1].x).max(sp[0].x + 130.0),
-                    );
+                    let (l, r) = position_horizontal_bounds(plot, sp[0].x, sp[1].x);
                     let (t, b) = (y_e.min(y_s).min(y_t), y_e.max(y_s).max(y_t));
                     Rect::from_min_max(pos2(l, t), pos2(r, b)).contains(p)
                 } else {
@@ -887,6 +890,22 @@ mod tests {
         let point = Rect::from_min_max(pos2(50.0, 50.0), pos2(50.0, 50.0));
         assert!(ellipse_hit_test(pos2(53.0, 50.0), point, 4.0));
         assert!(!ellipse_hit_test(pos2(60.0, 50.0), point, 4.0));
+    }
+
+    #[test]
+    fn position_hit_bounds_match_rendering_for_reversed_anchor_order() {
+        let plot = Rect::from_min_max(pos2(0.0, 0.0), pos2(500.0, 300.0));
+        let forward = position_horizontal_bounds(plot, 100.0, 110.0);
+        let reverse = position_horizontal_bounds(plot, 110.0, 100.0);
+        assert_eq!(forward, reverse);
+        assert_eq!(forward, (100.0, 230.0));
+    }
+
+    #[test]
+    fn position_hit_bounds_never_extend_past_the_plot_right_edge() {
+        let plot = Rect::from_min_max(pos2(0.0, 0.0), pos2(200.0, 300.0));
+        let bounds = position_horizontal_bounds(plot, 190.0, 195.0);
+        assert_eq!(bounds, (190.0, 200.0));
     }
 
     #[test]
