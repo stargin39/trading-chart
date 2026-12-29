@@ -74,6 +74,17 @@ fn point_in_triangle(point: Pos2, a: Pos2, b: Pos2, c: Pos2) -> bool {
 
 /// Test a convex quad as two triangles; works for either anchor direction.
 fn point_in_quad(point: Pos2, quad: [Pos2; 4]) -> bool {
+    let twice_area = (0..4)
+        .map(|i| {
+            let a = quad[i];
+            let b = quad[(i + 1) % 4];
+            a.x * b.y - b.x * a.y
+        })
+        .sum::<f32>();
+    if twice_area.abs() <= 1e-4 {
+        return false;
+    }
+
     point_in_triangle(point, quad[0], quad[1], quad[2])
         || point_in_triangle(point, quad[0], quad[2], quad[3])
 }
@@ -829,6 +840,10 @@ mod tests {
         let reverse = [forward[1], forward[0], forward[3], forward[2]];
         assert!(point_in_quad(pos2(60.0, 80.0), reverse));
         assert!(!point_in_quad(pos2(60.0, 40.0), reverse));
+
+        // A flat channel has no filled area; only its level lines should be selectable.
+        let degenerate = [pos2(10.0, 50.0), pos2(110.0, 50.0), pos2(110.0, 50.0), pos2(10.0, 50.0)];
+        assert!(!point_in_quad(pos2(60.0, 50.0), degenerate));
     }
 
     #[test]
