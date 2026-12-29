@@ -1649,9 +1649,33 @@ impl App {
                 candle,
                 closed: _,
             } => {
-                if symbol != self.symbol || self.in_backtest() {
+                if self.in_backtest() {
                     return;
                 }
+
+                // Every subscribed symbol must keep its own live quote, not only
+                // the symbol currently displayed in the chart. Open positions
+                // use this map to calculate account-wide unrealized P&L.
+                let t = self.tickers.entry(symbol.clone()).or_default();
+                t.symbol = symbol.clone();
+                t.last = candle.close;
+                if t.high <= 0.0 {
+                    t.high = candle.high;
+                    t.low = candle.low;
+                    t.volume = candle.volume;
+                }
+
+                if symbol != self.symbol {
+                    self.on_price_event(
+                        &symbol,
+                        candle.high,
+                        candle.low,
+                        candle.close,
+                        now_ms(),
+                    );
+                    return;
+                }
+
                 let prev_n = self.candles.len();
                 merge_live_candle(&mut self.candles, candle.clone());
                 let new_n = self.candles.len();
@@ -1660,14 +1684,6 @@ impl App {
                         self.right_edge += (new_n - prev_n) as f64;
                     }
                     self.recompute_indicators();
-                }
-                let t = self.tickers.entry(symbol.clone()).or_default();
-                t.symbol = symbol.clone();
-                t.last = candle.close;
-                if t.high <= 0.0 {
-                    t.high = candle.high;
-                    t.low = candle.low;
-                    t.volume = candle.volume;
                 }
                 let prev = match &self.last_stream_candle {
                     Some((s, tf, c)) if *s == symbol && *tf == self.timeframe => Some(c),
