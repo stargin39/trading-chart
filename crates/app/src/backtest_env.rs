@@ -17,6 +17,17 @@ fn warmup_bars(tf: Timeframe) -> i64 {
     }
 }
 
+/// Compute a conservative lookback that guarantees the requested number of
+/// monthly candles despite calendar months being longer than the nominal 30d.
+fn warmup_start_ms(start_ms: i64, tf: Timeframe) -> i64 {
+    let bar_ms = if tf == Timeframe::MN1 {
+        31 * 86_400_000
+    } else {
+        tf.as_secs().saturating_mul(1000)
+    };
+    start_ms.saturating_sub(warmup_bars(tf).saturating_mul(bar_ms)).max(0)
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BtSession {
     pub start_ts: i64,
@@ -37,16 +48,28 @@ pub struct BtJob {
     rx: Receiver<Result<Vec<Candle>, String>>,
 }
 
-/// Market closures can leave the first candle a few days after the requested
-/// warm-up boundary (weekends and holidays). Only spot/forex/metals daily and
-/// intraday feeds get that slack; weekly/monthly buckets must cover the
-/// boundary directly, and 24/7 crypto has no closure excuse.
+/// Allow for candle-bucket alignment when the requested warm-up boundary
+/// falls inside a weekly/monthly candle. Daily and intraday crypto bars are
+/// aligned to UTC and should cover the exact boundary; non-crypto feeds also
+/// get a small weekend/holiday allowance.
 fn warmup_gap_tolerance(tf: Timeframe, is_crypto: bool) -> i64 {
-    if is_crypto || matches!(tf, Timeframe::W1 | Timeframe::MN1) {
-        0
-    } else {
-        3 * 86_400_000
+    match tf {
+        Timeframe::W1 | Timeframe::MN1 => tf.as_secs().saturating_mul(1000) as i64,
+        _ if is_crypto => 0,
+        _ => 3 * 86_400_000,
     }
+}
+
+/// Merge a validated range into the on-disk cache. Freshly downloaded candles
+/// win on duplicate timestamps; retaining older and newer cached candles means
+/// a backtest download also improves future offline replay availability.
+fn merge_history_cache(mut fresh: Vec<Candle>, mut cached: Vec<Candle>) -> Vec<Candle> {
+    // Fresh data comes first so it wins when a cached partial candle has the
+    // same timestamp as a newly downloaded completed candle.
+    fresh.append(&mut cached);
+    fresh.sort_by_key(|c| c.ts);
+    fresh.dedup_by_key(|c| c.ts);
+    fresh
 }
 
 /// A cached replay is safe only when it reaches back to the requested warm-up
@@ -147,32 +170,39 @@ impl App {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let warmup = warmup_bars(tf);
-            let from = (start_ms - warmup * tf.as_secs() * 1000).max(0);
+            let from = warmup_start_ms(start_ms, tf);
             let end = now_ms();
             let result = fetch_klines_range(&symbol, tf, from, end, 100_000)
                 .and_then(|candles| {
-                    let first_ts = candles.first().map(|c| c.ts);
-                    let last_ts = candles.last().map(|c| c.ts);
+                    let cached = load_cached_klines(&symbol, tf).unwrap_or_default();
+                    let merged = merge_history_cache(candles, cached);
+                    let first_ts = merged.first().map(|c| c.ts);
+                    let last_ts = merged.last().map(|c| c.ts);
                     if cached_history_covers(first_ts, last_ts, from, start_ms, tf, is_crypto) {
-                        Ok(candles)
+                        // Only persist a range after the combined data has passed
+                        // the warm-up/date coverage check.
+                        let _ = save_cached_klines(&symbol, tf, &merged);
+                        Ok(merged)
                     } else {
                         Err(format!(
-                            "The provider did not return the full requested warm-up range for {symbol} ({warmup} bars before the selected date)."
+                            "The provider returned incomplete history for {symbol}: expected coverage from {} ({warmup} warm-up bars) through the selected date.",
+                            rchart_core::fmt_utc_date(from)
                         ))
                     }
                 })
                 .or_else(|error| {
                     eprintln!("backtest history: {error}");
-                    let mut cached = load_cached_klines(&symbol, tf).unwrap_or_default();
-                    cached.sort_by_key(|c| c.ts);
-                    cached.dedup_by_key(|c| c.ts);
+                    let cached = merge_history_cache(
+                        Vec::new(),
+                        load_cached_klines(&symbol, tf).unwrap_or_default(),
+                    );
                     let first_ts = cached.first().map(|c| c.ts);
                     let last_ts = cached.last().map(|c| c.ts);
                     if cached_history_covers(first_ts, last_ts, from, start_ms, tf, is_crypto) {
                         Ok(cached)
                     } else {
                         Err(format!(
-                            "Historical range download is unavailable for {symbol}, and its local cache does not cover the selected date plus {warmup} warm-up bars. Choose a date inside the cached history or use a provider with historical-data access."
+                            "Historical range download failed for {symbol}: {error}. Local cache does not cover the selected date plus {warmup} warm-up bars."
                         ))
                     }
                 });
@@ -506,11 +536,40 @@ fn fmt_day(ms: i64) -> String {
 mod tests {
     use super::*;
     #[test]
+    fn monthly_warmup_uses_conservative_calendar_span() {
+        let start = rchart_core::ymd_to_ts(2026, 12, 29);
+        let from = warmup_start_ms(start, Timeframe::MN1);
+        assert_eq!(start - from, 100 * 31 * 86_400_000);
+        assert_eq!(
+            warmup_start_ms(start, Timeframe::H1),
+            start - 300 * 3_600_000
+        );
+    }
+
+    #[test]
     fn monthly_backtests_use_archive_compatible_warmup() {
         assert_eq!(warmup_bars(Timeframe::MN1), 100);
         assert_eq!(warmup_bars(Timeframe::W1), 300);
         assert_eq!(warmup_bars(Timeframe::D1), 300);
         assert_eq!(warmup_bars(Timeframe::H1), 300);
+    }
+
+    #[test]
+    fn downloaded_history_merges_with_cache_and_prefers_fresh_duplicates() {
+        let candle = |ts, close| Candle {
+            ts,
+            open: close,
+            high: close,
+            low: close,
+            close,
+            volume: 1.0,
+        };
+        let merged = merge_history_cache(
+            vec![candle(2, 20.0), candle(3, 30.0)],
+            vec![candle(1, 10.0), candle(2, 2.0)],
+        );
+        assert_eq!(merged.iter().map(|c| c.ts).collect::<Vec<_>>(), vec![1, 2, 3]);
+        assert_eq!(merged[1].close, 20.0);
     }
 
     #[test]
@@ -560,7 +619,9 @@ mod tests {
             Timeframe::H1,
             true
         ));
-        assert!(!cached_history_covers(
+        // Weekly/monthly bars are bucketed from calendar boundaries. The
+        // first candle can legitimately open after a non-aligned warm-up date.
+        assert!(cached_history_covers(
             Some(from + 1),
             Some(500 * day),
             from,
@@ -568,13 +629,29 @@ mod tests {
             Timeframe::W1,
             false
         ));
-        assert!(!cached_history_covers(
+        assert!(cached_history_covers(
             Some(from + 1),
             Some(500 * day),
             from,
             start,
             Timeframe::MN1,
             false
+        ));
+        assert!(cached_history_covers(
+            Some(from + 6 * day),
+            Some(500 * day),
+            from,
+            start,
+            Timeframe::W1,
+            true
+        ));
+        assert!(!cached_history_covers(
+            Some(from + 8 * day),
+            Some(500 * day),
+            from,
+            start,
+            Timeframe::W1,
+            true
         ));
         // The selected date must still be covered.
         assert!(!cached_history_covers(
