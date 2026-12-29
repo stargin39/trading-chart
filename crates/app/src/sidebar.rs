@@ -1739,7 +1739,109 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
     if let Some(id) = close_id {
         app.close_paper_position(id);
     }
-    ui.add_space(6.0);
+    ui.add_space(5.0);
+
+    // ---------------- connected OANDA Practice positions
+    if app.broker_connected && app.broker_practice {
+        ui.horizontal(|ui| {
+            label(ui, &format!("OANDA PRACTICE POSITIONS ({})", app.broker_open_trades.len()), 10.0, true, th.p.text_faint);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if btn_small(ui, "Refresh", false, true, th).clicked() { app.broker_connect(); }
+            });
+        });
+        if app.broker_open_trades.is_empty() {
+            label(ui, "No open OANDA Practice trades.", 10.5, false, th.p.text_muted);
+        }
+        let mut close_oanda: Option<String> = None;
+        let mut partial_oanda: Option<(String, f64)> = None;
+        let mut modify_oanda: Option<(String, Option<f64>, Option<f64>)> = None;
+        for trade in app.broker_open_trades.clone() {
+            let long = trade.is_long();
+            let side_color = if long { th.p.buy } else { th.p.sell };
+            let instrument = trade.instrument.replace('_', "");
+            let width = ui.available_width();
+            let (rect, response) = ui.allocate_exact_size(vec2(width, 28.0), Sense::click());
+            if response.hovered() { ui.painter().rect_filled(rect, CornerRadius::same(2), th.p.selected); }
+            let tag = Rect::from_min_size(rect.min + vec2(3.0, 5.5), vec2(38.0, 17.0));
+            ui.painter().rect_filled(tag, CornerRadius::same(3), with_alpha(side_color, 0.18));
+            ui.painter().text(tag.center(), Align2::CENTER_CENTER, if long { "BUY" } else { "SELL" }, font(9.0, true), side_color);
+            ui.painter().text(pos2(rect.left() + 47.0, rect.center().y), Align2::LEFT_CENTER,
+                format!("{}  {}", instrument, fmt_qty(trade.quantity())), font(10.5, true), th.p.text);
+            ui.painter().text(pos2(rect.left() + width * 0.53, rect.center().y), Align2::LEFT_CENTER,
+                fmt_price_auto(trade.entry_price), font(10.0, false), th.p.text_muted);
+            ui.painter().text(pos2(rect.right() - 5.0, rect.center().y), Align2::RIGHT_CENTER,
+                format!("{}{}", if trade.unrealized_pl >= 0.0 { "+" } else { "" }, fmt_price(trade.unrealized_pl, 2)),
+                font(10.5, true), pnl_col(trade.unrealized_pl));
+            ui.painter().line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0, th.p.border));
+            response.on_hover_text(format!("OANDA trade #{} · right-click to manage", trade.id)).context_menu(|ui| {
+                ui.set_min_width(180.0);
+                label(ui, &format!("{} · #{}", instrument, trade.id), 10.5, true, th.p.text);
+                ui.separator();
+                if ui.button("Modify SL / TP").clicked() {
+                    ui.ctx().data_mut(|d| {
+                        d.insert_temp(Id::new(("oanda_sl", trade.id.clone())), trade.stop_loss.map(fmt_price_auto).unwrap_or_default());
+                        d.insert_temp(Id::new(("oanda_tp", trade.id.clone())), trade.take_profit.map(fmt_price_auto).unwrap_or_default());
+                        d.insert_temp(Id::new(("oanda_modify_open", trade.id.clone())), true);
+                    });
+                    ui.close();
+                }
+                if ui.button("Partial close").clicked() {
+                    ui.ctx().data_mut(|d| {
+                        d.insert_temp(Id::new(("oanda_partial_qty", trade.id.clone())), fmt_qty(trade.quantity() * 0.5));
+                        d.insert_temp(Id::new(("oanda_partial_open", trade.id.clone())), true);
+                    });
+                    ui.close();
+                }
+                if ui.button("Close position").clicked() { close_oanda = Some(trade.id.clone()); ui.close(); }
+            });
+            let modify_key = Id::new(("oanda_modify_open", trade.id.clone()));
+            if ui.ctx().data(|d| d.get_temp::<bool>(modify_key).unwrap_or(false)) {
+                let mut sl = ui.ctx().data(|d| d.get_temp::<String>(Id::new(("oanda_sl", trade.id.clone()))).unwrap_or_default());
+                let mut tp = ui.ctx().data(|d| d.get_temp::<String>(Id::new(("oanda_tp", trade.id.clone()))).unwrap_or_default());
+                let mut apply = false; let mut cancel = false;
+                egui::Window::new(format!("OANDA · Modify #{}", trade.id)).id(Id::new(("oanda_modify_window", trade.id.clone())))
+                    .collapsible(false).resizable(false).default_width(330.0).show(ui.ctx(), |ui| {
+                        ui.set_min_width(310.0);
+                        ui.horizontal(|ui| { label(ui, "STOP LOSS", 9.0, true, th.p.text_muted); text_field(ui, &mut sl, "Empty removes SL", 190.0, th); });
+                        ui.horizontal(|ui| { label(ui, "TAKE PROFIT", 9.0, true, th.p.text_muted); text_field(ui, &mut tp, "Empty removes TP", 190.0, th); });
+                        ui.horizontal(|ui| { apply = btn_primary(ui, "Apply", th.p.accent, Color32::WHITE, 100.0, 28.0, true).clicked(); cancel = btn_small(ui, "Cancel", false, true, th).clicked(); });
+                    });
+                ui.ctx().data_mut(|d| { d.insert_temp(Id::new(("oanda_sl", trade.id.clone())), sl.clone()); d.insert_temp(Id::new(("oanda_tp", trade.id.clone())), tp.clone()); });
+                if apply {
+                    let parsed_sl = crate::state::optional_num(&sl); let parsed_tp = crate::state::optional_num(&tp);
+                    if (!sl.trim().is_empty() && parsed_sl.is_none()) || (!tp.trim().is_empty() && parsed_tp.is_none()) {
+                        app.paper_msg = Some(("SL/TP must be valid positive prices.".into(), false));
+                    } else { modify_oanda = Some((trade.id.clone(), parsed_sl, parsed_tp)); ui.ctx().data_mut(|d| d.insert_temp(modify_key, false)); }
+                } else if cancel { ui.ctx().data_mut(|d| d.insert_temp(modify_key, false)); }
+            }
+            let partial_key = Id::new(("oanda_partial_open", trade.id.clone()));
+            if ui.ctx().data(|d| d.get_temp::<bool>(partial_key).unwrap_or(false)) {
+                let mut qty = ui.ctx().data(|d| d.get_temp::<String>(Id::new(("oanda_partial_qty", trade.id.clone()))).unwrap_or_default());
+                let mut apply = false; let mut cancel = false;
+                egui::Window::new(format!("OANDA · Partial close #{}", trade.id)).id(Id::new(("oanda_partial_window", trade.id.clone())))
+                    .collapsible(false).resizable(false).default_width(300.0).show(ui.ctx(), |ui| {
+                        ui.set_min_width(280.0);
+                        label(ui, &format!("Open quantity: {}", fmt_qty(trade.quantity())), 10.0, false, th.p.text_muted);
+                        ui.horizontal(|ui| { label(ui, "CLOSE QTY", 9.0, true, th.p.text_muted); text_field(ui, &mut qty, "Quantity", 130.0, th); });
+                        ui.horizontal(|ui| { apply = btn_primary(ui, "Close amount", th.p.sell, Color32::WHITE, 130.0, 28.0, true).clicked(); cancel = btn_small(ui, "Cancel", false, true, th).clicked(); });
+                    });
+                ui.ctx().data_mut(|d| d.insert_temp(Id::new(("oanda_partial_qty", trade.id.clone())), qty.clone()));
+                if apply {
+                    match crate::state::parse_num(&qty) {
+                        Some(value) if value.is_finite() && value > 0.0 && value < trade.quantity() => {
+                            partial_oanda = Some((trade.id.clone(), value));
+                            ui.ctx().data_mut(|d| d.insert_temp(partial_key, false));
+                        }
+                        _ => app.paper_msg = Some(("Partial-close quantity must be positive and smaller than the open quantity.".into(), false)),
+                    }
+                } else if cancel { ui.ctx().data_mut(|d| d.insert_temp(partial_key, false)); }
+            }
+        }
+        if let Some(id) = close_oanda { app.oanda_close_trade(&id); }
+        if let Some((id, qty)) = partial_oanda { app.oanda_reduce_trade(&id, qty); }
+        if let Some((id, sl, tp)) = modify_oanda { app.oanda_modify_trade_protection(&id, sl, tp); }
+        ui.add_space(6.0);
+    }
 
     // ---------------- pending orders
     ui.horizontal(|ui| {
