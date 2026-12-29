@@ -2013,31 +2013,35 @@ pub fn drawing_toolbar(
 }
 
 fn broker_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
-    let w = ui.available_width();
+    // Paper is the default execution destination. Broker registration is a
+    // separate flow so credentials do not clutter the account overview.
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
-            label(ui, "TRADING ACCOUNT", 11.0, true, th.p.text);
-            label(ui, "Choose where new orders will be placed", 10.0, false, th.p.text_muted);
+            label(ui, "ACCOUNTS", 11.0, true, th.p.text);
+            label(ui, "Choose the account used for new orders", 10.0, false, th.p.text_muted);
         });
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if btn_primary(ui, "+ Register", th.p.accent, Color32::WHITE, 104.0, 29.0, true).clicked() {
+            if btn_primary(ui, "+ Register broker", th.p.accent, Color32::WHITE, 124.0, 29.0, true).clicked() {
                 app.dialog = Dialog::BrokerRegister;
             }
         });
     });
-    ui.add_space(9.0);
+    ui.add_space(10.0);
 
+    let prices = app.paper_prices();
+    let equity = app.paper.equity(&prices);
+    let unrealized = app.paper.unrealized_all(&prices);
     Frame::new()
         .fill(th.p.panel_alt)
         .stroke(Stroke::new(1.0, th.p.accent))
         .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::symmetric(10, 9))
+        .inner_margin(Margin::symmetric(12, 10))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                label(ui, "PAPER", 11.0, true, th.p.text);
+                label(ui, "PAPER ACCOUNT", 11.0, true, th.p.text);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    label(ui, "ACTIVE ACCOUNT", 9.0, true, th.p.up);
+                    label(ui, "DEFAULT · ACTIVE", 9.0, true, th.p.up);
                 });
             });
             ui.add_space(5.0);
@@ -2053,12 +2057,15 @@ fn broker_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
                         }
                     }
                 });
-            ui.add_space(5.0);
-            let prices = app.paper_prices();
-            let equity = app.paper.equity(&prices);
-            let unrealized = app.paper.unrealized_all(&prices);
-            kv(ui, "Balance", &format!("{} USD", fmt_price(app.paper.balance, 2)), th);
-            kv_colored(ui, "Equity", &format!("{} USD", fmt_price(equity, 2)), if unrealized >= 0.0 { th.p.up } else { th.p.down }, th);
+            ui.add_space(8.0);
+            ui.columns(2, |cols| {
+                label(&mut cols[0], "BALANCE", 9.0, true, th.p.text_faint);
+                label(&mut cols[1], "EQUITY", 9.0, true, th.p.text_faint);
+                label(&mut cols[0], &fmt_price(app.paper.balance, 2), 17.0, true, th.p.text);
+                label(&mut cols[1], &fmt_price(equity, 2), 17.0, true, if unrealized >= 0.0 { th.p.up } else { th.p.down });
+            });
+            hsep(ui, th);
+            ui.add_space(4.0);
             kv_colored(ui, "Floating P&L", &signed_money(unrealized), if unrealized >= 0.0 { th.p.up } else { th.p.down }, th);
             kv(ui, "Open positions", &app.paper.positions.len().to_string(), th);
             kv(ui, "Pending orders", &app.paper.orders.len().to_string(), th);
@@ -2067,7 +2074,7 @@ fn broker_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
                 if btn_small(ui, "+ New Paper account", false, true, th).clicked() {
                     app.new_paper_account(format!("Paper {}", app.paper_accounts.len() + 1), 10_000.0);
                 }
-                if btn_small(ui, "Open Trade", true, true, th).clicked() {
+                if btn_small(ui, "Open Order Ticket", true, true, th).clicked() {
                     app.right_tab = RightTab::Paper;
                     app.dialog = Dialog::OrderTicket;
                     app.mark_dirty();
@@ -2075,20 +2082,34 @@ fn broker_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
             });
         });
 
-    ui.add_space(10.0);
-    egui::CollapsingHeader::new("Connected broker accounts")
-        .default_open(app.broker_connected)
+    ui.add_space(12.0);
+    label(ui, "REGISTERED BROKERS", 10.0, true, th.p.text_faint);
+    ui.add_space(4.0);
+    Frame::new()
+        .fill(th.p.panel_alt)
+        .stroke(Stroke::new(1.0, th.p.border))
+        .corner_radius(CornerRadius::same(7))
+        .inner_margin(Margin::symmetric(10, 8))
         .show(ui, |ui| {
-            Frame::new()
-                .fill(th.p.panel_alt)
-                .stroke(Stroke::new(1.0, th.p.border))
-                .corner_radius(CornerRadius::same(8))
-                .inner_margin(Margin::symmetric(10, 8))
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                label(ui, "OANDA v20", 11.0, true, th.p.text);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    label(ui, if app.broker_connected { "CONNECTED" } else { "NOT CONNECTED" }, 9.0, true, if app.broker_connected { th.p.up } else { th.p.text_muted });
+                });
+            });
+            if app.broker_connected {
+                ui.add_space(4.0);
+                label(ui, if app.broker_practice { "Practice environment" } else { "Live · data only" }, 9.5, false, th.p.text_muted);
+                kv(ui, "Balance", &fmt_price(app.broker_balance, 2), th);
+                kv(ui, "Equity", &fmt_price(app.broker_equity, 2), th);
+            }
+            ui.add_space(5.0);
+            egui::CollapsingHeader::new("Connection settings")
+                .default_open(false)
                 .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    label(ui, "OANDA V20", 10.0, true, th.p.text_faint);
                     ui.horizontal(|ui| {
-                        label(ui, "Mode", 11.0, false, th.p.text_muted);
+                        label(ui, "Environment", 10.0, false, th.p.text_muted);
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if btn_small(ui, if app.broker_practice { "Practice" } else { "Live" }, true, true, th).clicked() {
                                 app.broker_practice = !app.broker_practice;
@@ -2113,28 +2134,22 @@ fn broker_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
                             app.broker_connect();
                         }
                     }
-                    label(ui, "ACCOUNT ID", 9.5, true, th.p.text_faint);
+                    label(ui, "ACCOUNT ID", 9.0, true, th.p.text_faint);
                     text_field(ui, &mut app.broker_account_id, "Account ID", ui.available_width(), th);
-                    label(ui, "ACCESS TOKEN", 9.5, true, th.p.text_faint);
+                    label(ui, "ACCESS TOKEN", 9.0, true, th.p.text_faint);
                     text_field(ui, &mut app.broker_token_input, "OANDA API token", ui.available_width(), th);
                     ui.horizontal(|ui| {
-                        if btn_w(ui, "Connect", w / 2.0 - 4.0, false, true, th).clicked() { app.broker_connect(); }
-                        if btn_w(ui, "Disconnect", w / 2.0 - 4.0, false, true, th).clicked() { app.broker_disconnect(); }
+                        if btn_w(ui, "Connect", ui.available_width() * 0.5 - 3.0, false, true, th).clicked() { app.broker_connect(); }
+                        if btn_w(ui, "Disconnect", ui.available_width() * 0.5 - 3.0, false, true, th).clicked() { app.broker_disconnect(); }
                     });
-                    ui.horizontal(|ui| {
-                        if btn_small(ui, "Delete saved token", false, true, th).clicked() { app.broker_delete_token(); }
-                        label(ui, &app.broker_status, 9.5, false, th.p.text_muted);
-                    });
-                    if app.broker_connected {
-                        label(ui, if app.broker_practice { "PRACTICE · CONNECTED" } else { "LIVE · DATA ONLY" }, 10.0, true, th.p.warning);
-                        kv(ui, "Balance", &fmt_price(app.broker_balance, 2), th);
-                        kv(ui, "Equity", &fmt_price(app.broker_equity, 2), th);
-                    }
-                    ui.add_space(4.0);
-                    label(ui, "Broker order routing is not yet enabled in the Order Ticket. OANDA is currently data-connected; MT5, cTrader and FIX adapters still need implementation.", 9.5, false, th.p.warning);
+                    if btn_small(ui, "Delete saved token", false, true, th).clicked() { app.broker_delete_token(); }
+                    label(ui, &app.broker_status, 9.0, false, th.p.text_muted);
                 });
         });
+    ui.add_space(5.0);
+    label(ui, "MT5, cTrader and FIX registration interfaces are planned; live broker routing is not enabled in this build.", 9.0, false, th.p.warning);
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
