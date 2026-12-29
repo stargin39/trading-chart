@@ -2,7 +2,7 @@ name: Rust workspace checks
 
 on:
   push:
-    branches: [main, "fix/**"]
+    branches: [main, "fix/**", "tools"]
   pull_request:
 
 jobs:

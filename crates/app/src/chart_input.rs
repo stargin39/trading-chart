@@ -11,7 +11,8 @@ use rchart_core::{Candle, ChartPoint, Drawing, DrawingKind, Timeframe};
 
 pub const DRAW_DEFAULT_COLOR: &str = "#4c8dff";
 
-/// Normalize requested risk into valid positive Stop and 2R Target prices.
+
+/// Normalize position-tool risk so the protective stop and 2R target stay positive.
 fn position_levels(kind: DrawingKind, entry: f64, requested_risk: f64) -> Option<(f64, f64)> {
     if !entry.is_finite() || entry <= 0.0 || !requested_risk.is_finite() || requested_risk <= 0.0 {
         return None;
@@ -46,15 +47,11 @@ fn resize_adjacent_panes(
     {
         return None;
     }
-
     let above_h = heights[divider_index];
     let below_h = heights[below];
     let pair_total = above_h + below_h;
     let min_h = requested_min.max(0.0).min(pair_total * 0.5);
-    let min_delta = min_h - above_h;
-    let max_delta = below_h - min_h;
-    let delta = delta_y.clamp(min_delta, max_delta);
-
+    let delta = delta_y.clamp(min_h - above_h, below_h - min_h);
     let mut resized = heights.to_vec();
     resized[divider_index] = above_h + delta;
     resized[below] = below_h - delta;
@@ -73,6 +70,10 @@ pub fn finalize(
         app.draft = None;
         return;
     }
+    if kind.is_polyline() && points.len() < 2 {
+        app.draft = None;
+        return;
+    }
     if points
         .iter()
         .any(|p| !p.ts.is_finite() || !p.price.is_finite() || p.price <= 0.0)
@@ -81,20 +82,21 @@ pub fn finalize(
         return;
     }
     let mut points = points;
-    // Position tools expose three independently draggable anchors: entry, stop and target.
-    // Normalize large risk distances so neither level can become zero or negative.
+    // Position tools keep four anchors: entry/left edge, stop/right edge,
+    // target/right edge, and a dedicated right-edge width handle.
     if matches!(kind, DrawingKind::LongPosition | DrawingKind::ShortPosition) && points.len() == 2 {
         let entry = points[0];
         let requested_risk = (entry.price - points[1].price).abs();
+        let left_ts = points[0].ts.min(points[1].ts);
+        let right_ts = points[0].ts.max(points[1].ts);
+        points[0].ts = left_ts;
+        points[1].ts = right_ts;
         if let Some((stop_price, target_price)) =
             position_levels(kind, entry.price, requested_risk)
         {
             points[1].price = stop_price;
-            points.push(ChartPoint {
-                // Keep the target anchored to the tool's right edge.
-                ts: points[0].ts.max(points[1].ts),
-                price: target_price,
-            });
+            points.push(ChartPoint { ts: right_ts, price: target_price });
+            points.push(ChartPoint { ts: right_ts, price: entry.price });
         }
     }
     app.push_undo();
@@ -164,9 +166,9 @@ fn handle_tool_click(
             app.text_edit_id = None;
             app.dialog = Dialog::TextNote;
         }
-        DrawingKind::Brush => {
+        DrawingKind::Brush | DrawingKind::Polyline => {
             let mut dr = match app.draft.take() {
-                Some(dr) if dr.kind == DrawingKind::Brush => dr,
+                Some(dr) if dr.kind == kind => dr,
                 _ => DraftState {
                     kind,
                     points: Vec::new(),
@@ -258,10 +260,10 @@ pub fn handle(
         }
         if enter {
             if let Some(dr) = app.draft.take() {
-                if dr.kind == DrawingKind::Brush && dr.points.len() >= 2 {
+                if dr.kind.is_polyline() && dr.points.len() >= 2 {
                     finalize(
                         app,
-                        DrawingKind::Brush,
+                        dr.kind,
                         dr.points,
                         DRAW_DEFAULT_COLOR,
                         String::new(),
@@ -303,10 +305,107 @@ pub fn handle(
         };
         let press_draggable = !matches!(
             kind,
-            DrawingKind::HorizontalLine | DrawingKind::HorizontalRay | DrawingKind::VerticalLine
+            DrawingKind::HorizontalLine
+                | DrawingKind::HorizontalRay
+                | DrawingKind::VerticalLine
+                | DrawingKind::Polyline
         );
 
         if resp.drag_started_by(PointerButton::Primary) {
+            let press = ptr - resp.drag_delta();
+            if press_draggable && plot.contains(press) && app.draft.is_none() {
+                let magnet = app.magnet && kind != DrawingKind::Brush;
+                app.draft = Some(DraftState {
+                    kind,
+                    points: vec![anchor_from_screen(geom, data, tf, magnet, press)],
+                    start_px: Some(press),
+                });
+            }
+        }
+
+        // freehand: collect points while dragging
+        if kind == DrawingKind::Brush && resp.dragged_by(PointerButton::Primary) {
+            let hp = pos2(
+                ptr.x.clamp(plot.left(), plot.right()),
+                ptr.y.clamp(plot.top(), plot.bottom()),
+            );
+            let cp = anchor_from_screen(geom, data, tf, false, hp);
+            if let Some(dr) = app.draft.as_mut() {
+                if dr.kind == DrawingKind::Brush {
+                    let far = match dr.points.last() {
+                        Some(last) => {
+                            let lx = geom.x(ts_to_index(data, last.ts, tf));
+                            let ly = geom.y(last.price);
+                            ((lx - hp.x).powi(2) + (ly - hp.y).powi(2)).sqrt() > 4.0
+                        }
+                        None => true,
+                    };
+                    if far {
+                        dr.points.push(cp);
+                    }
+                }
+            }
+        }
+
+        if resp.drag_stopped_by(PointerButton::Primary) {
+            if let Some(mut dr) = app.draft.take() {
+                let hp = pos2(
+                    ptr.x.clamp(plot.left(), plot.right()),
+                    ptr.y.clamp(plot.top(), plot.bottom()),
+                );
+                match kind {
+                    DrawingKind::Brush => {
+                        if dr.kind == DrawingKind::Brush && dr.points.len() >= 2 {
+                            finalize(
+                                app,
+                                DrawingKind::Brush,
+                                dr.points,
+                                DRAW_DEFAULT_COLOR,
+                                String::new(),
+                            );
+                        } else {
+                            app.draft = Some(dr);
+                        }
+                    }
+                    DrawingKind::Polyline => {
+                        // Polyline is click-driven; dragging does not add anchors.
+                        app.draft = Some(dr);
+                    }
+                    DrawingKind::TextNote => {
+                        app.draft = Some(dr);
+                    }
+                    DrawingKind::HorizontalLine
+                    | DrawingKind::HorizontalRay
+                    | DrawingKind::VerticalLine => {
+                        app.draft = Some(dr);
+                    }
+                    _ => {
+                        let cur = anchor_from_screen(geom, data, tf, app.magnet, hp);
+                        if dr.points.len() + 1 >= kind.anchor_count() {
+                            dr.points.push(cur);
+                            finalize(app, kind, dr.points, DRAW_DEFAULT_COLOR, String::new());
+                        } else {
+                            dr.points.push(cur);
+                            app.draft = Some(dr);
+                        }
+                    }
+                }
+            }
+        }
+
+        if resp.clicked_by(PointerButton::Primary) && !zone_clicked {
+            if let Some(hp) = resp.interact_pointer_pos() {
+                if plot.contains(hp) {
+                    let dbl = resp.double_clicked_by(PointerButton::Primary);
+                    handle_tool_click(app, geom, data, tf, kind, hp, dbl);
+                }
+            }
+        }
+        return;
+    }
+
+    // ------------------------------------------------------------------ cursor tool
+    if resp.drag_started_by(PointerButton::Primary) {
         let press = ptr - resp.drag_delta();
         if let Some((di, _)) = geom
             .dividers
@@ -315,7 +414,7 @@ pub fn handle(
             .find(|(_, d)| d.contains(press))
         {
             // Dividers overlap the plot bounds; prioritize them before chart hit-testing.
-            // Use the rendered geometry so automatic and stale saved heights both resize.
+            // Use rendered heights so automatic layouts and changed indicator counts resize too.
             let heights: Vec<f32> = geom.subs.iter().map(|pane| pane.rect.height()).collect();
             if di + 1 < heights.len() {
                 app.sub_pane_drag = Some((di, press.y, heights));
@@ -332,18 +431,38 @@ pub fn handle(
             );
             if let Some((id, handle)) = hit {
                 app.selected = Some(id);
-                let (locked, pts) = app
+                let (locked, mut pts) = app
                     .drawings
                     .get(id)
                     .map(|d| (d.locked, d.points.clone()))
                     .unwrap_or((true, Vec::new()));
+                let mut width_anchor_added = false;
                 if !locked && !pts.is_empty() {
+                    if handle == Some(3)
+                        && matches!(
+                            app.drawings.get(id).map(|d| d.kind),
+                            Some(DrawingKind::LongPosition | DrawingKind::ShortPosition)
+                        )
+                        && pts.len() < 4
+                        && pts.len() >= 2
+                    {
+                        app.push_undo();
+                        let width_anchor = ChartPoint {
+                            ts: pts[0].ts.max(pts[1].ts),
+                            price: pts[0].price,
+                        };
+                        if let Some(d) = app.drawings.get_mut(id) {
+                            d.points.push(width_anchor);
+                            pts = d.points.clone();
+                            width_anchor_added = true;
+                        }
+                    }
                     app.drag = Some(DragState {
                         id,
                         handle,
                         start: ptr,
                         orig: pts,
-                        moved: false,
+                        moved: width_anchor_added,
                     });
                     app.drag_range = Some((geom.pmin, geom.pmax));
                 }
@@ -365,9 +484,7 @@ pub fn handle(
             let dx = ptr.x - drag.start.x;
             let dy = ptr.y - drag.start.y;
             if dx.abs() > 0.01 || dy.abs() > 0.01 {
-                // Capture the pre-drag state once, before the first actual mutation.
-                // This makes moving/resizing a drawing undoable without adding an
-                // undo entry for a click that never changes its geometry.
+                // Capture the original drawing before the first geometry mutation.
                 let undo_snapshot = if drag.moved {
                     None
                 } else {
@@ -389,45 +506,53 @@ pub fn handle(
                         }
                         let ox = geom.x(ts_to_index(data, o.ts, tf));
                         let oy = geom.y(o.price);
-                        let is_position_handle = matches!(
+                        let is_position = matches!(
                             d.kind,
                             DrawingKind::LongPosition | DrawingKind::ShortPosition
-                        ) && hh.is_some();
+                        );
+                        let is_position_handle = is_position && hh.is_some();
                         let is_position_target = is_position_handle && hh == Some(2);
-                        // Position-tool handles edit price levels only. Keep every
-                        // selected handle anchored to its original candle so diagonal
-                        // pointer motion cannot skew the box or move its levels sideways.
-                        let nx = if is_position_handle {
+                        let is_position_width = is_position_handle && hh == Some(3);
+                        let nx = if is_position_width {
+                            ptr.x.clamp(plot.left(), plot.right())
+                        } else if is_position_handle {
                             ox
                         } else {
                             (ox + dx).clamp(plot.left(), plot.right())
                         };
-                        let ny = (oy + dy).clamp(plot.top(), plot.bottom());
-                        let mut np = geom.price_at(ny).max(1e-12);
+                        let ny = if is_position_width {
+                            oy
+                        } else {
+                            (oy + dy).clamp(plot.top(), plot.bottom())
+                        };
+                        let mut np = if is_position_width { o.price } else { geom.price_at(ny).max(1e-12) };
                         if is_position_target {
-                            // The target always stays on the profit side of
-                            // entry, so the handle, target line and its label
-                            // cannot separate across the entry price.
                             np = clamp_position_target(d.kind, d.points[0].price, np);
                         }
-                        let nts = if is_position_handle {
+                        let nts = if is_position_width {
+                            index_to_ts(data, geom.idx_at(nx), tf)
+                        } else if is_position_handle {
                             o.ts
                         } else {
                             index_to_ts(data, geom.idx_at(nx), tf)
                         };
                         if nts.is_finite() && np.is_finite() {
                             d.points[i] = ChartPoint { ts: nts, price: np };
-                            // Moving entry or stop re-anchors the target
-                            // handle to the tool's right edge so it never
-                            // drifts past the drawn box.
-                            if matches!(
-                                d.kind,
-                                DrawingKind::LongPosition | DrawingKind::ShortPosition
-                            ) && d.points.len() >= 3
-                                && (i == 0 || i == 1)
-                            {
-                                let right_ts = d.points[0].ts.max(d.points[1].ts);
-                                d.points[2].ts = right_ts;
+                            if is_position && d.points.len() >= 3 {
+                                if is_position_width {
+                                    let right_ts = nts.max(d.points[0].ts);
+                                    d.points[1].ts = right_ts;
+                                    d.points[2].ts = right_ts;
+                                    if d.points.len() >= 4 {
+                                        d.points[3].ts = right_ts;
+                                    }
+                                } else if i == 0 || i == 1 {
+                                    let right_ts = d.points[0].ts.max(d.points[1].ts);
+                                    d.points[2].ts = right_ts;
+                                    if d.points.len() >= 4 {
+                                        d.points[3].ts = right_ts;
+                                    }
+                                }
                             }
                             moved = true;
                         }
@@ -537,9 +662,7 @@ pub fn handle(
             }
         }
     }
-}
-
-#[cfg(test)]
+}#[cfg(test)]
 mod position_level_tests {
     use super::*;
 

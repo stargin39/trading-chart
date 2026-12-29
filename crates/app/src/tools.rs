@@ -28,6 +28,7 @@ pub enum Tool {
     LongPosition,
     ShortPosition,
     Brush,
+    Polyline,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -79,6 +80,7 @@ impl ToolGroup {
             ToolGroup::Cursor => &[Tool::Cursor],
             ToolGroup::TrendLine => &[
                 Tool::TrendLine,
+                Tool::Polyline,
                 Tool::Ray,
                 Tool::ExtendedLine,
                 Tool::HorizontalLine,
@@ -107,7 +109,8 @@ impl ToolGroup {
             | Tool::ExtendedLine
             | Tool::HorizontalLine
             | Tool::HorizontalRay
-            | Tool::VerticalLine => ToolGroup::TrendLine,
+            | Tool::VerticalLine
+            | Tool::Polyline => ToolGroup::TrendLine,
             Tool::ParallelChannel | Tool::Pitchfork | Tool::GannFan => ToolGroup::Channel,
             Tool::FibRetracement | Tool::FibExtension | Tool::FibChannel => ToolGroup::Fib,
             Tool::Rectangle | Tool::Ellipse | Tool::Triangle => ToolGroup::Pattern,
@@ -121,7 +124,7 @@ impl ToolGroup {
 
 impl Tool {
     /// All selectable tools in flyout order.
-    pub const ALL: [Tool; 22] = [
+    pub const ALL: [Tool; 23] = [
         Tool::Cursor,
         Tool::TrendLine,
         Tool::Ray,
@@ -139,6 +142,7 @@ impl Tool {
         Tool::Ellipse,
         Tool::Triangle,
         Tool::Brush,
+        Tool::Polyline,
         Tool::TextNote,
         Tool::Arrow,
         Tool::LongPosition,
@@ -170,6 +174,7 @@ impl Tool {
             Tool::LongPosition => Some(DrawingKind::LongPosition),
             Tool::ShortPosition => Some(DrawingKind::ShortPosition),
             Tool::Brush => Some(DrawingKind::Brush),
+            Tool::Polyline => Some(DrawingKind::Polyline),
         }
     }
 
@@ -197,6 +202,7 @@ impl Tool {
             Tool::LongPosition => Icon::Long,
             Tool::ShortPosition => Icon::Short,
             Tool::Brush => Icon::Brush,
+            Tool::Polyline => Icon::Polyline,
         }
     }
 
@@ -224,6 +230,22 @@ impl Tool {
             Tool::LongPosition => "Long Position (entry, stop)",
             Tool::ShortPosition => "Short Position (entry, stop)",
             Tool::Brush => "Brush (freehand)",
+            Tool::Polyline => "Polyline (click points, double-click or Enter to finish)",
         }
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn polyline_is_registered_in_the_trend_line_tool_group() {
+        assert_eq!(Tool::ALL.len(), 23);
+        assert!(Tool::ALL.contains(&Tool::Polyline));
+        assert_eq!(Tool::Polyline.drawing_kind(), Some(DrawingKind::Polyline));
+        assert_eq!(ToolGroup::of(Tool::Polyline), ToolGroup::TrendLine);
+        assert!(ToolGroup::TrendLine.tools().contains(&Tool::Polyline));
     }
 }

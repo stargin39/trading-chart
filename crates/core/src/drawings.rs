@@ -32,6 +32,7 @@ pub enum DrawingKind {
     LongPosition,
     ShortPosition,
     Brush,
+    Polyline,
 }
 
 impl DrawingKind {
@@ -58,6 +59,7 @@ impl DrawingKind {
             DrawingKind::LongPosition => "Long Position",
             DrawingKind::ShortPosition => "Short Position",
             DrawingKind::Brush => "Brush",
+            DrawingKind::Polyline => "Polyline",
         }
     }
 
@@ -83,13 +85,13 @@ impl DrawingKind {
             // Long/Short Position is a single press-drag-release gesture: entry to stop.
             // The target is derived from the default 2R reward and can be edited later.
             DrawingKind::LongPosition | DrawingKind::ShortPosition => 2,
-            DrawingKind::Brush => 2,
+            DrawingKind::Brush | DrawingKind::Polyline => 2,
         }
     }
 
-    /// True for freehand drawings holding a variable number of points.
+    /// True for drawings that hold a variable number of points.
     pub fn is_polyline(self) -> bool {
-        matches!(self, DrawingKind::Brush)
+        matches!(self, DrawingKind::Brush | DrawingKind::Polyline)
     }
 }
 
@@ -290,6 +292,7 @@ mod tests {
         assert_eq!(LongPosition.label(), "Long Position");
         assert_eq!(ShortPosition.label(), "Short Position");
         assert_eq!(Brush.label(), "Brush");
+        assert_eq!(Polyline.label(), "Polyline");
 
         for k in [
             TrendLine,
@@ -316,6 +319,8 @@ mod tests {
         assert!(!TextNote.is_polyline());
         assert_eq!(Brush.anchor_count(), 2);
         assert!(Brush.is_polyline());
+        assert_eq!(Polyline.anchor_count(), 2);
+        assert!(Polyline.is_polyline());
     }
 
     #[test]
