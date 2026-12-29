@@ -307,7 +307,7 @@ pub fn fetch_klines_range(
     candles.sort_by_key(|c| c.ts);
     candles.dedup_by_key(|c| c.ts);
     if needs_aggregation {
-        candles = rchart_core::aggregate(&candles, tf);
+        candles = rchart_core::candles::aggregate(&candles, tf);
         // Do not present the final partial week as a completed weekly candle
         // when the public archive stops at the year boundary.
         if tf == Timeframe::W1 {
