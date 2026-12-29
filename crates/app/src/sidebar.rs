@@ -734,13 +734,7 @@ fn paper_history_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
                 egui::TextEdit::singleline(&mut to_date).hint_text("YYYY-MM-DD"));
             if response.changed() { ui.ctx().data_mut(|d| d.insert_temp(to_id, to_date.clone())); }
         });
-        let valid_date = |value: &str| value.is_empty() || (
-            value.len() == 10
-                && value.as_bytes().get(4) == Some(&b'-')
-                && value.as_bytes().get(7) == Some(&b'-')
-                && value.chars().enumerate().all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit())
-        );
-        let dates_valid = valid_date(&from_date) && valid_date(&to_date)
+        let dates_valid = valid_iso_date_filter(&from_date) && valid_iso_date_filter(&to_date)
             && (from_date.is_empty() || to_date.is_empty() || from_date <= to_date);
         ui.horizontal(|ui| {
             if btn_small(ui, "Clear filters", false, true, th).clicked() {
@@ -2500,9 +2494,42 @@ fn broker_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
     label(ui, "MT5, cTrader and FIX registration interfaces are planned; live broker routing is not enabled in this build.", 9.0, false, th.p.warning);
 }
 
+fn valid_iso_date_filter(value: &str) -> bool {
+    if value.is_empty() { return true; }
+    let bytes = value.as_bytes();
+    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' { return false; }
+    if !bytes.iter().enumerate().all(|(i, byte)| i == 4 || i == 7 || byte.is_ascii_digit()) {
+        return false;
+    }
+    let year = value[0..4].parse::<u32>().ok();
+    let month = value[5..7].parse::<u32>().ok();
+    let day = value[8..10].parse::<u32>().ok();
+    let (Some(year), Some(month), Some(day)) = (year, month, day) else { return false; };
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return false,
+    };
+    day >= 1 && day <= days
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn broker_history_date_filter_accepts_real_calendar_dates_only() {
+        assert!(valid_iso_date_filter(""));
+        assert!(valid_iso_date_filter("2024-02-29"));
+        assert!(valid_iso_date_filter("2026-12-29"));
+        assert!(!valid_iso_date_filter("2025-02-29"));
+        assert!(!valid_iso_date_filter("2026-13-01"));
+        assert!(!valid_iso_date_filter("2026-04-31"));
+        assert!(!valid_iso_date_filter("2026/04/30"));
+    }
 
     fn fill(kind: &str, pnl: f64) -> Fill {
         Fill {
