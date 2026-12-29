@@ -102,21 +102,33 @@ impl App {
         std::thread::spawn(move || {
             let from = (start_ms - WARMUP_BARS * tf.as_secs() * 1000).max(0);
             let end = now_ms();
-            let result = fetch_klines_range(&symbol, tf, from, end, 100_000).or_else(|error| {
-                eprintln!("backtest history: {error}");
-                let mut cached = load_cached_klines(&symbol, tf).unwrap_or_default();
-                cached.sort_by_key(|c| c.ts);
-                cached.dedup_by_key(|c| c.ts);
-                let first_ts = cached.first().map(|c| c.ts);
-                let last_ts = cached.last().map(|c| c.ts);
-                if cached_history_covers(first_ts, last_ts, from, start_ms) {
-                    Ok(cached)
-                } else {
-                    Err(format!(
-                        "Historical range download is unavailable for {symbol}, and its local cache does not cover the selected date plus {WARMUP_BARS} warm-up bars. Choose a date inside the cached history or use a provider with historical-data access."
-                    ))
-                }
-            });
+            let result = fetch_klines_range(&symbol, tf, from, end, 100_000)
+                .and_then(|candles| {
+                    let first_ts = candles.first().map(|c| c.ts);
+                    let last_ts = candles.last().map(|c| c.ts);
+                    if cached_history_covers(first_ts, last_ts, from, start_ms) {
+                        Ok(candles)
+                    } else {
+                        Err(format!(
+                            "The provider did not return the full requested warm-up range for {symbol} ({WARMUP_BARS} bars before the selected date)."
+                        ))
+                    }
+                })
+                .or_else(|error| {
+                    eprintln!("backtest history: {error}");
+                    let mut cached = load_cached_klines(&symbol, tf).unwrap_or_default();
+                    cached.sort_by_key(|c| c.ts);
+                    cached.dedup_by_key(|c| c.ts);
+                    let first_ts = cached.first().map(|c| c.ts);
+                    let last_ts = cached.last().map(|c| c.ts);
+                    if cached_history_covers(first_ts, last_ts, from, start_ms) {
+                        Ok(cached)
+                    } else {
+                        Err(format!(
+                            "Historical range download is unavailable for {symbol}, and its local cache does not cover the selected date plus {WARMUP_BARS} warm-up bars. Choose a date inside the cached history or use a provider with historical-data access."
+                        ))
+                    }
+                });
             let _ = tx.send(result);
         });
         self.bt_job = Some(BtJob { start_ms, rx });
