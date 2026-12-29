@@ -700,6 +700,10 @@ fn paper_history_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
         let mut filter = ui.ctx().data(|d| d.get_temp::<String>(filter_id).unwrap_or_default());
         let kind_id = Id::new("broker_history_kind");
         let mut kind_filter = ui.ctx().data(|d| d.get_temp::<String>(kind_id).unwrap_or_else(|| "All".to_string()));
+        let from_id = Id::new("broker_history_from_date");
+        let to_id = Id::new("broker_history_to_date");
+        let mut from_date = ui.ctx().data(|d| d.get_temp::<String>(from_id).unwrap_or_default());
+        let mut to_date = ui.ctx().data(|d| d.get_temp::<String>(to_id).unwrap_or_default());
         ui.horizontal(|ui| {
             label(ui, "Search", 9.0, false, th.p.text_muted);
             let response = ui.add_sized([ui.available_width(), 25.0], egui::TextEdit::singleline(&mut filter).hint_text("Symbol, transaction type, ID…"));
@@ -720,9 +724,47 @@ fn paper_history_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
                     }
                 });
         });
+        ui.horizontal(|ui| {
+            label(ui, "From", 9.0, false, th.p.text_muted);
+            let response = ui.add_sized([ui.available_width() * 0.5 - 4.0, 25.0],
+                egui::TextEdit::singleline(&mut from_date).hint_text("YYYY-MM-DD"));
+            if response.changed() { ui.ctx().data_mut(|d| d.insert_temp(from_id, from_date.clone())); }
+            label(ui, "To", 9.0, false, th.p.text_muted);
+            let response = ui.add_sized([ui.available_width(), 25.0],
+                egui::TextEdit::singleline(&mut to_date).hint_text("YYYY-MM-DD"));
+            if response.changed() { ui.ctx().data_mut(|d| d.insert_temp(to_id, to_date.clone())); }
+        });
+        let valid_date = |value: &str| value.is_empty() || (
+            value.len() == 10
+                && value.as_bytes().get(4) == Some(&b'-')
+                && value.as_bytes().get(7) == Some(&b'-')
+                && value.chars().enumerate().all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit())
+        );
+        let dates_valid = valid_date(&from_date) && valid_date(&to_date)
+            && (from_date.is_empty() || to_date.is_empty() || from_date <= to_date);
+        ui.horizontal(|ui| {
+            if btn_small(ui, "Clear filters", false, true, th).clicked() {
+                filter.clear(); kind_filter = "All".into(); from_date.clear(); to_date.clear();
+                ui.ctx().data_mut(|d| {
+                    d.insert_temp(filter_id, filter.clone());
+                    d.insert_temp(kind_id, kind_filter.clone());
+                    d.insert_temp(from_id, from_date.clone());
+                    d.insert_temp(to_id, to_date.clone());
+                });
+            }
+            if !dates_valid {
+                label(ui, "Use valid YYYY-MM-DD dates; From must not exceed To.", 9.0, false, th.p.warning);
+            }
+        });
         let needle = filter.trim().to_ascii_lowercase();
         let matching: Vec<&rchart_broker::BrokerTransaction> = app.broker_history.iter()
             .filter(|item| item.matches_filter(&needle))
+            .filter(|item| {
+                if !dates_valid { return false; }
+                let date = item.time.get(0..10).unwrap_or("");
+                (from_date.is_empty() || date >= from_date.as_str())
+                    && (to_date.is_empty() || date <= to_date.as_str())
+            })
             .filter(|item| {
                 let kind = item.kind.to_ascii_uppercase();
                 match kind_filter.as_str() {
