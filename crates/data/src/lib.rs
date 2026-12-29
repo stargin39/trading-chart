@@ -946,6 +946,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn crypto_range_coverage_accounts_for_calendar_bucket_alignment() {
+        let start = 1_000_000_000_000i64;
+        let end = start + 300 * Timeframe::W1.as_secs() * 1000;
+        assert!(crypto_range_covers(
+            &[candle(start + 6 * 86_400_000, 1.0), candle(end, 2.0)],
+            Timeframe::W1,
+            start,
+            end
+        ));
+        assert!(!crypto_range_covers(
+            &[candle(start + 8 * 86_400_000, 1.0), candle(end, 2.0)],
+            Timeframe::W1,
+            start,
+            end
+        ));
+        assert!(!crypto_range_covers(
+            &[candle(start + 1, 1.0), candle(end, 2.0)],
+            Timeframe::H1,
+            start,
+            end
+        ));
+        assert!(!crypto_range_covers(
+            &[candle(start, 1.0), candle(end - 3 * 3_600_000, 2.0)],
+            Timeframe::H1,
+            start,
+            end
+        ));
+    }
+
+    #[test]
     fn only_crypto_with_live_klines_skips_a_recent_rest_refresh() {
         assert!(cached_crypto_tail_is_fresh(
             true, 1_000_000, 970_000, 60_000
