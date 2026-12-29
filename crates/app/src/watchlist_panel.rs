@@ -321,6 +321,10 @@ fn unused_guard(_p: &egui::Painter, _c: Color32) {
 
 /// Compact watchlist content embedded at the top of the right trading dock.
 pub fn watchlist_compact(ui: &mut egui::Ui, app: &mut App, th: &Theme) {
+    if app.in_backtest() {
+        ui.label("Live prices are hidden during a backtest.");
+        return;
+    }
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new("WATCHLIST").font(font(10.5, true)).color(th.p.text_faint));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

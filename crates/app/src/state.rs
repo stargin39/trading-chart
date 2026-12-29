@@ -3,7 +3,11 @@
 use crate::dialogs::Dialog;
 use crate::theme::{Theme, ThemeMode};
 use crate::tools::{Tool, ToolGroup};
-use rchart_broker::{BrokerAdapter, BrokerPendingOrder, BrokerPosition, BrokerTransaction, BrokerAccountId, BrokerExecution, BrokerOrderType, BrokerSide, CredentialStore, ExecutionEnvironment, OandaBroker, OrderRequest, TimeInForce};
+use rchart_broker::{
+    BrokerAccountId, BrokerAdapter, BrokerExecution, BrokerOrderType, BrokerPendingOrder,
+    BrokerPosition, BrokerSide, BrokerTransaction, CredentialStore, ExecutionEnvironment,
+    OandaBroker, OrderRequest, TimeInForce,
+};
 use rchart_core::{
     evaluate_alerts, fmt_price, fmt_price_auto, fmt_qty, merge_live_candle, Alert, AlertCondition,
     BacktestReport, Candle, ChartPoint, Drawing, DrawingKind, DrawingStore, Fill, IndicatorDef,
@@ -18,6 +22,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+#[path = "backtest_env.rs"]
+mod backtest_env;
+use backtest_env::{BtJob, BtSession, BtWizard};
 
 pub const HISTORY_LIMIT: usize = 1000;
 pub const DEFAULT_BALANCE: f64 = 10_000.0;
@@ -540,6 +548,8 @@ pub struct Workspace {
     #[serde(default)]
     pub drawings: Vec<Drawing>,
     pub created_at: i64,
+    #[serde(default)]
+    pub backtest: Option<BtSession>,
 }
 
 #[derive(Clone, Debug)]
@@ -680,6 +690,12 @@ pub struct App {
     pub stream_rx: Receiver<StreamEvent>,
     pub stream: Option<StreamHandle>,
     pub seq: u64,
+    pub bt_wizard: Option<BtWizard>,
+    bt_job: Option<BtJob>,
+    bt_live_rx: Option<Receiver<(String, Timeframe, Vec<Candle>)>>,
+    bt_max: usize,
+    bt_failed: bool,
+    last_stream_candle: Option<(String, Timeframe, Candle)>,
     // view
     pub bar_width: f32,
     pub right_edge: f64,
@@ -820,10 +836,19 @@ pub struct App {
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         setup_fonts(&cc.egui_ctx);
+        let mut app = Self::new_inner();
+        app.load_persisted();
+        app.th.apply(&cc.egui_ctx);
+        app.initial_load();
+        app
+    }
+
+    /// In-memory defaults used before layout restoration (and by unit tests).
+    fn new_inner() -> Self {
         let (data_tx, data_rx) = std::sync::mpsc::channel();
         let (stream_tx, stream_rx) = std::sync::mpsc::channel();
         let def = PersistedLayout::default();
-        let mut app = Self {
+        Self {
             th: Theme::from_mode(def.theme),
             backdrop: crate::backdrop::Backdrop::new(),
             right_tab: def.right_tab,
@@ -867,6 +892,12 @@ impl App {
             stream_rx,
             stream: None,
             seq: 0,
+            bt_wizard: None,
+            bt_job: None,
+            bt_live_rx: None,
+            bt_max: 0,
+            bt_failed: false,
+            last_stream_candle: None,
             bar_width: 8.0,
             right_edge: 0.0,
             plot_w: 800.0,
@@ -961,11 +992,7 @@ impl App {
             last_saved_json: String::new(),
             pending_shot: false,
             last_shot_path: None,
-        };
-        app.load_persisted();
-        app.th.apply(&cc.egui_ctx);
-        app.initial_load();
-        app
+        }
     }
 
     pub fn now(&self) -> f64 {
@@ -984,6 +1011,7 @@ impl App {
     fn initial_load(&mut self) {
         let sym = self.symbol.clone();
         let tf = self.timeframe;
+        let saved_active = self.active_workspace.take();
         self.apply_symbol(sym, tf);
         if self.workspaces.is_empty() {
             self.workspaces.push(Workspace {
@@ -1006,15 +1034,13 @@ impl App {
                     .collect(),
                 drawings: self.drawings.snapshot(),
                 created_at: now_ms(),
+                backtest: None,
             });
             self.next_workspace_id += 1;
             self.active_workspace = Some(0);
             self.mark_dirty();
         } else {
-            let active = self
-                .active_workspace
-                .unwrap_or(0)
-                .min(self.workspaces.len() - 1);
+            let active = saved_active.unwrap_or(0).min(self.workspaces.len() - 1);
             self.switch_workspace(active);
         }
     }
@@ -1124,11 +1150,11 @@ impl App {
                 .collect();
         }
         self.workspaces = l.workspaces;
-        for workspace in &mut self.workspaces {
-            workspace.account_index = workspace
-                .account_index
-                .filter(|&idx| idx < self.paper_accounts.len());
-        }
+        sanitize_workspace_accounts(
+            &mut self.workspaces,
+            self.paper_accounts.len(),
+            self.active_paper,
+        );
         self.active_workspace = l
             .active_workspace
             .filter(|&idx| idx < self.workspaces.len());
@@ -1307,6 +1333,12 @@ impl App {
     pub fn apply_symbol(&mut self, symbol: String, tf: Timeframe) {
         let sym = symbol.to_ascii_uppercase();
         let changed = sym != self.symbol || tf != self.timeframe;
+        if self.in_backtest() {
+            if changed || self.replay.active {
+                self.toast("Symbol and timeframe are fixed for this backtest");
+            }
+            return;
+        }
         let symbol_changed = sym != self.symbol;
         if symbol_changed {
             // Stash the current symbol's drawings and load the target symbol's book.
@@ -1344,6 +1376,7 @@ impl App {
         self.selected = None;
         self.load_error = None;
         self.loading = true;
+        self.bt_live_rx = None;
         self.seq += 1;
         let seq = self.seq;
         self.candles.clear();
@@ -1530,7 +1563,11 @@ impl App {
                     tf,
                     result,
                 } => {
-                    if seq != self.seq || symbol != self.symbol || tf != self.timeframe {
+                    if seq != self.seq
+                        || symbol != self.symbol
+                        || tf != self.timeframe
+                        || self.in_backtest()
+                    {
                         continue;
                     }
                     self.loading = false;
@@ -1612,7 +1649,7 @@ impl App {
                 candle,
                 closed: _,
             } => {
-                if symbol != self.symbol {
+                if symbol != self.symbol || self.in_backtest() {
                     return;
                 }
                 let prev_n = self.candles.len();
@@ -1632,8 +1669,13 @@ impl App {
                     t.low = candle.low;
                     t.volume = candle.volume;
                 }
-                let ts = candle.ts;
-                self.on_price_event(&symbol, candle.high, candle.low, candle.close, ts);
+                let prev = match &self.last_stream_candle {
+                    Some((s, tf, c)) if *s == symbol && *tf == self.timeframe => Some(c),
+                    _ => None,
+                };
+                let (high, low) = rchart_core::fresh_range(prev, &candle);
+                self.last_stream_candle = Some((symbol.clone(), self.timeframe, candle.clone()));
+                self.on_price_event(&symbol, high, low, candle.close, now_ms());
             }
             StreamEvent::Ticker(t) => {
                 let real = t.high > 0.0 && t.low > 0.0;
@@ -1660,7 +1702,7 @@ impl App {
             self.last_price = Some(last);
             self.last_price_at = Some(std::time::Instant::now());
         }
-        if !self.replay.active {
+        if !self.replay.active && !self.account_is_backtest() {
             let (h, l) = if high > 0.0 && low > 0.0 {
                 (high.max(last), low.min(last))
             } else {
@@ -1670,7 +1712,12 @@ impl App {
             let had_orders = !self.paper.orders.is_empty();
             let history_before = self.paper.history.len();
             self.paper.on_price(symbol, h, l, last, ts);
-            let new_fills = self.paper.history.get(history_before..).unwrap_or(&[]).to_vec();
+            let new_fills = self
+                .paper
+                .history
+                .get(history_before..)
+                .unwrap_or(&[])
+                .to_vec();
             for fill in new_fills {
                 let sound = match fill.kind.as_str() {
                     "sl" => Some(crate::sounds::SoundKind::StopLoss),
@@ -1954,12 +2001,18 @@ fn tp_ladder_within_order(order_qty: f64, targets: &[(f64, f64)]) -> bool {
 
 impl App {
     pub fn current_price(&self) -> Option<f64> {
+        if self.in_backtest() {
+            return self.replay_price();
+        }
         self.last_price
             .or_else(|| self.tickers.get(&self.symbol).map(|t| t.last))
             .or_else(|| self.candles.last().map(|c| c.close))
     }
 
     pub fn price_is_stale(&self, max_age: std::time::Duration) -> bool {
+        if self.in_backtest() {
+            return false;
+        }
         match self.last_price_at {
             Some(t) => t.elapsed() > max_age,
             None => false,
@@ -1967,6 +2020,9 @@ impl App {
     }
 
     pub fn symbol_price(&self, sym: &str) -> Option<f64> {
+        if self.in_backtest() {
+            return self.replay_price().filter(|_| sym == self.symbol);
+        }
         if sym == self.symbol {
             if let Some(p) = self.last_price {
                 return Some(p);
@@ -2150,7 +2206,7 @@ impl App {
         }
         self.next_alert_id += 1;
         let id = self.next_alert_id;
-        let ts = now_ms();
+        let ts = self.clock_ms();
         self.alerts.push(Alert {
             id,
             symbol,
@@ -2203,6 +2259,10 @@ impl App {
     }
 
     pub fn exit_replay(&mut self) {
+        if self.in_backtest() {
+            self.toast("Replay stays on in a backtest workspace");
+            return;
+        }
         self.replay.active = false;
         self.replay.playing = false;
         self.cursor_reset();
@@ -2236,6 +2296,7 @@ impl App {
         } else if old > 0 {
             self.replay.pos = old - 1;
         }
+        self.backtest_reveal();
         self.recompute_indicators();
     }
 
@@ -2266,6 +2327,13 @@ impl App {
     }
 
     pub fn place_paper_order(&mut self) {
+        if self.account_is_backtest() && !self.in_backtest() {
+            self.paper_msg = Some((
+                "Open its backtest workspace to trade this account".into(),
+                false,
+            ));
+            return;
+        }
         let sym = self.symbol.clone();
         let last = self.current_price();
         let contract = PaperContract::new(&sym);
@@ -2420,7 +2488,7 @@ impl App {
             ));
             return;
         }
-        let ts = now_ms();
+        let ts = self.clock_ms();
         let mut prices = self.paper_prices();
         prices.insert(sym.clone(), price);
         let equity = self.paper.equity(&prices);
@@ -2491,13 +2559,25 @@ impl App {
         let Some(pos) = self.paper.positions.iter().find(|p| p.id == id).cloned() else {
             return;
         };
-        let ts = now_ms();
-        let Some(price) = self.symbol_price(&pos.symbol).filter(|p| p.is_finite() && *p > 0.0) else {
-            self.paper_msg = Some(("No valid quote is available for this position".into(), false));
+        let ts = self.clock_ms();
+        let Some(price) = self
+            .symbol_price(&pos.symbol)
+            .filter(|p| p.is_finite() && *p > 0.0)
+        else {
+            self.paper_msg = Some((
+                "No valid quote is available for this position".into(),
+                false,
+            ));
             return;
         };
-        if self.paper.quote_is_stale(&pos.symbol, ts, self.stale_threshold_ms.max(1)) {
-            self.paper_msg = Some(("Position quote is stale; wait for a fresh price before closing".into(), false));
+        if self
+            .paper
+            .quote_is_stale(&pos.symbol, ts, self.stale_threshold_ms.max(1))
+        {
+            self.paper_msg = Some((
+                "Position quote is stale; wait for a fresh price before closing".into(),
+                false,
+            ));
             return;
         }
         if self.paper.close_position(id, price, ts) {
@@ -2512,13 +2592,25 @@ impl App {
         let Some(pos) = self.paper.positions.iter().find(|p| p.id == id).cloned() else {
             return;
         };
-        let ts = now_ms();
-        let Some(price) = self.symbol_price(&pos.symbol).filter(|p| p.is_finite() && *p > 0.0) else {
-            self.paper_msg = Some(("No valid quote is available for this position".into(), false));
+        let ts = self.clock_ms();
+        let Some(price) = self
+            .symbol_price(&pos.symbol)
+            .filter(|p| p.is_finite() && *p > 0.0)
+        else {
+            self.paper_msg = Some((
+                "No valid quote is available for this position".into(),
+                false,
+            ));
             return;
         };
-        if self.paper.quote_is_stale(&pos.symbol, ts, self.stale_threshold_ms.max(1)) {
-            self.paper_msg = Some(("Position quote is stale; wait for a fresh price before closing".into(), false));
+        if self
+            .paper
+            .quote_is_stale(&pos.symbol, ts, self.stale_threshold_ms.max(1))
+        {
+            self.paper_msg = Some((
+                "Position quote is stale; wait for a fresh price before closing".into(),
+                false,
+            ));
             return;
         }
         if self.paper.close_position_partial(id, qty, price, ts) {
@@ -2532,7 +2624,7 @@ impl App {
     }
 
     pub fn amend_paper_position(&mut self, id: u64, sl: Option<f64>, tp: Option<f64>) {
-        let ts = now_ms();
+        let ts = self.clock_ms();
         if self.paper.amend_position(id, sl, tp, ts) {
             self.paper_msg = Some(("Position updated".into(), true));
             self.mark_dirty();
@@ -2555,13 +2647,25 @@ impl App {
             self.paper_msg = Some((msg, false));
             return;
         }
-        let ts = now_ms();
-        let Some(price) = self.symbol_price(&pos.symbol).filter(|p| p.is_finite() && *p > 0.0) else {
-            self.paper_msg = Some(("No valid quote is available for this position".into(), false));
+        let ts = self.clock_ms();
+        let Some(price) = self
+            .symbol_price(&pos.symbol)
+            .filter(|p| p.is_finite() && *p > 0.0)
+        else {
+            self.paper_msg = Some((
+                "No valid quote is available for this position".into(),
+                false,
+            ));
             return;
         };
-        if self.paper.quote_is_stale(&pos.symbol, ts, self.stale_threshold_ms.max(1)) {
-            self.paper_msg = Some(("Position quote is stale; wait for a fresh price before resizing".into(), false));
+        if self
+            .paper
+            .quote_is_stale(&pos.symbol, ts, self.stale_threshold_ms.max(1))
+        {
+            self.paper_msg = Some((
+                "Position quote is stale; wait for a fresh price before resizing".into(),
+                false,
+            ));
             return;
         }
         if new_qty > pos.qty {
@@ -2587,18 +2691,24 @@ impl App {
             self.mark_dirty();
             self.toast("Position volume updated");
         } else {
-            self.paper_msg = Some(("Invalid volume or the new average entry conflicts with SL/TP".into(), false));
+            self.paper_msg = Some((
+                "Invalid volume or the new average entry conflicts with SL/TP".into(),
+                false,
+            ));
         }
     }
 
     /// Close every open paper position at its latest known price.
     pub fn close_all_paper(&mut self) {
         let positions = self.paper.positions.clone();
-        let ts = now_ms();
+        let ts = self.clock_ms();
         let mut closed = 0usize;
         let mut skipped_stale = 0usize;
         for pos in positions {
-            if self.paper.quote_is_stale(&pos.symbol, ts, self.stale_threshold_ms.max(1)) {
+            if self
+                .paper
+                .quote_is_stale(&pos.symbol, ts, self.stale_threshold_ms.max(1))
+            {
                 skipped_stale += 1;
                 continue;
             }
@@ -2675,7 +2785,8 @@ impl App {
         // Never discard still-open positions when their symbols lack fresh exit quotes.
         if !self.paper.positions.is_empty() {
             self.paper_msg = Some((
-                "Account reset cancelled: close all remaining positions after fresh quotes arrive".into(),
+                "Account reset cancelled: close all remaining positions after fresh quotes arrive"
+                    .into(),
                 false,
             ));
             return;
@@ -2701,7 +2812,9 @@ impl App {
         // Keep one encrypted token per OANDA environment. Account IDs are
         // discovered from the provider and selected independently below.
         if !self.broker_token_input.is_empty() {
-            if let Err(e) = CredentialStore::save_default_token(&self.broker_token_input, self.broker_practice) {
+            if let Err(e) =
+                CredentialStore::save_default_token(&self.broker_token_input, self.broker_practice)
+            {
                 self.broker_status = format!("Keyring error: {}", e);
                 return;
             }
@@ -2761,8 +2874,12 @@ impl App {
                 if let Ok(pos) = broker.positions() {
                     self.broker_positions = pos;
                 }
-                if let Ok(trades) = broker.open_trades() { self.broker_open_trades = trades; }
-                if let Ok(orders) = broker.pending_orders() { self.broker_pending_orders = orders; }
+                if let Ok(trades) = broker.open_trades() {
+                    self.broker_open_trades = trades;
+                }
+                if let Ok(orders) = broker.pending_orders() {
+                    self.broker_pending_orders = orders;
+                }
                 if let Ok(history) = broker.history() {
                     self.broker_history = history;
                 }
@@ -2778,18 +2895,40 @@ impl App {
     /// Submit the current ticket to the connected OANDA Practice account.
     /// Live routing is rejected both here and by the provider adapter.
     pub fn submit_oanda_practice_order(&mut self) {
-        if !self.broker_connected || !self.broker_practice {
-            self.paper_msg = Some(("Connect an OANDA Practice account before sending broker orders.".into(), false));
+        if self.in_backtest() || self.account_is_backtest() {
+            self.paper_msg = Some(("Backtest orders are never sent to a broker".into(), false));
             return;
         }
-        let token = match CredentialStore::load_token_for_environment(&self.broker_account_id, true) {
+        if !self.broker_connected || !self.broker_practice {
+            self.paper_msg = Some((
+                "Connect an OANDA Practice account before sending broker orders.".into(),
+                false,
+            ));
+            return;
+        }
+        let token = match CredentialStore::load_token_for_environment(&self.broker_account_id, true)
+        {
             Ok(Some(token)) => token,
-            Ok(None) => { self.paper_msg = Some(("OANDA Practice token is missing. Reconnect from Account.".into(), false)); return; }
-            Err(error) => { self.paper_msg = Some((format!("Could not read broker credential: {error}"), false)); return; }
+            Ok(None) => {
+                self.paper_msg = Some((
+                    "OANDA Practice token is missing. Reconnect from Account.".into(),
+                    false,
+                ));
+                return;
+            }
+            Err(error) => {
+                self.paper_msg =
+                    Some((format!("Could not read broker credential: {error}"), false));
+                return;
+            }
         };
-        let quantity_input = match parse_num(&self.paper_qty).filter(|v| v.is_finite() && *v > 0.0) {
+        let quantity_input = match parse_num(&self.paper_qty).filter(|v| v.is_finite() && *v > 0.0)
+        {
             Some(value) => value,
-            None => { self.paper_msg = Some(("Quantity must be a positive number.".into(), false)); return; }
+            None => {
+                self.paper_msg = Some(("Quantity must be a positive number.".into(), false));
+                return;
+            }
         };
         let contract = PaperContract::new(&self.symbol);
         let quantity = contract.qty_to_base(quantity_input);
@@ -2798,25 +2937,41 @@ impl App {
             OrderType::Limit => BrokerOrderType::Limit,
             OrderType::Stop => BrokerOrderType::Stop,
         };
-        let trigger = if self.paper_type == OrderType::Market { None } else {
+        let trigger = if self.paper_type == OrderType::Market {
+            None
+        } else {
             match parse_num(&self.paper_price).filter(|v| v.is_finite() && *v > 0.0) {
                 Some(value) => Some(value),
-                None => { self.paper_msg = Some(("Enter a valid pending-order price.".into(), false)); return; }
+                None => {
+                    self.paper_msg = Some(("Enter a valid pending-order price.".into(), false));
+                    return;
+                }
             }
         };
         let stop_loss = optional_num(&self.paper_sl);
         let take_profit = optional_num(&self.paper_tp);
         let request = OrderRequest {
-            account: BrokerAccountId { provider: "oanda".into(), account_id: self.broker_account_id.clone() },
+            account: BrokerAccountId {
+                provider: "oanda".into(),
+                account_id: self.broker_account_id.clone(),
+            },
             environment: ExecutionEnvironment::Demo,
             symbol: self.symbol.clone(),
-            side: if self.paper_side == Side::Buy { BrokerSide::Buy } else { BrokerSide::Sell },
+            side: if self.paper_side == Side::Buy {
+                BrokerSide::Buy
+            } else {
+                BrokerSide::Sell
+            },
             order_type,
             quantity,
             limit_price: trigger,
             stop_loss,
             take_profit,
-            time_in_force: if self.paper_type == OrderType::Market { TimeInForce::ImmediateOrCancel } else { TimeInForce::GoodTillCancelled },
+            time_in_force: if self.paper_type == OrderType::Market {
+                TimeInForce::ImmediateOrCancel
+            } else {
+                TimeInForce::GoodTillCancelled
+            },
             client_order_id: None,
         };
         if let Err(error) = request.validate() {
@@ -2832,13 +2987,33 @@ impl App {
         }
         match broker.submit_order(request) {
             Ok(receipt) => {
-                self.paper_msg = Some((format!("OANDA Practice order {} · {} · filled {}", receipt.broker_order_id, receipt.status, fmt_qty(receipt.filled_quantity)), true));
-                self.broker_status = format!("Practice order submitted · {}", receipt.broker_order_id);
-                if let Ok(history) = broker.history() { self.broker_history = history; }
-                if let Ok(positions) = broker.positions() { self.broker_positions = positions; }
-                if let Ok(trades) = broker.open_trades() { self.broker_open_trades = trades; }
-                if let Ok(orders) = broker.pending_orders() { self.broker_pending_orders = orders; }
-                if let Ok(account) = broker.account() { self.broker_balance = account.balance; self.broker_equity = account.equity; }
+                self.paper_msg = Some((
+                    format!(
+                        "OANDA Practice order {} · {} · filled {}",
+                        receipt.broker_order_id,
+                        receipt.status,
+                        fmt_qty(receipt.filled_quantity)
+                    ),
+                    true,
+                ));
+                self.broker_status =
+                    format!("Practice order submitted · {}", receipt.broker_order_id);
+                if let Ok(history) = broker.history() {
+                    self.broker_history = history;
+                }
+                if let Ok(positions) = broker.positions() {
+                    self.broker_positions = positions;
+                }
+                if let Ok(trades) = broker.open_trades() {
+                    self.broker_open_trades = trades;
+                }
+                if let Ok(orders) = broker.pending_orders() {
+                    self.broker_pending_orders = orders;
+                }
+                if let Ok(account) = broker.account() {
+                    self.broker_balance = account.balance;
+                    self.broker_equity = account.equity;
+                }
             }
             Err(error) => {
                 self.paper_msg = Some((format!("OANDA rejected order: {error}"), false));
@@ -2861,30 +3036,67 @@ impl App {
 
     pub fn oanda_close_trade(&mut self, trade_id: &str) {
         let result = self.with_oanda_practice_execution().and_then(|mut broker| {
-            let account = BrokerAccountId { provider: "oanda".into(), account_id: self.broker_account_id.clone() };
-            broker.close_position(&account, trade_id).map(|_| ()).map_err(|e| e.to_string())
+            let account = BrokerAccountId {
+                provider: "oanda".into(),
+                account_id: self.broker_account_id.clone(),
+            };
+            broker
+                .close_position(&account, trade_id)
+                .map(|_| ())
+                .map_err(|e| e.to_string())
         });
         self.finish_oanda_position_action(result, "Position closed");
     }
 
     pub fn oanda_reduce_trade(&mut self, trade_id: &str, quantity: f64) {
         let result = self.with_oanda_practice_execution().and_then(|mut broker| {
-            let account = BrokerAccountId { provider: "oanda".into(), account_id: self.broker_account_id.clone() };
-            broker.reduce_position(&account, trade_id, quantity).map(|_| ()).map_err(|e| e.to_string())
+            let account = BrokerAccountId {
+                provider: "oanda".into(),
+                account_id: self.broker_account_id.clone(),
+            };
+            broker
+                .reduce_position(&account, trade_id, quantity)
+                .map(|_| ())
+                .map_err(|e| e.to_string())
         });
         self.finish_oanda_position_action(result, "Partial close submitted");
     }
 
-    pub fn oanda_modify_trade_protection(&mut self, trade_id: &str, stop_loss: Option<f64>, take_profit: Option<f64>) {
+    pub fn oanda_modify_trade_protection(
+        &mut self,
+        trade_id: &str,
+        stop_loss: Option<f64>,
+        take_profit: Option<f64>,
+    ) {
         let result = self.with_oanda_practice_execution().and_then(|mut broker| {
-            let account = BrokerAccountId { provider: "oanda".into(), account_id: self.broker_account_id.clone() };
-            broker.modify_position_protection(&account, trade_id, rchart_broker::PositionProtection { stop_loss, take_profit })
+            let account = BrokerAccountId {
+                provider: "oanda".into(),
+                account_id: self.broker_account_id.clone(),
+            };
+            broker
+                .modify_position_protection(
+                    &account,
+                    trade_id,
+                    rchart_broker::PositionProtection {
+                        stop_loss,
+                        take_profit,
+                    },
+                )
                 .map_err(|e| e.to_string())
         });
         self.finish_oanda_position_action(result, "Position protection updated");
     }
 
-    pub fn oanda_replace_pending_order(&mut self, order_id: &str, order_type: &str, side: &str, quantity: f64, price: f64, stop_loss: Option<f64>, take_profit: Option<f64>) {
+    pub fn oanda_replace_pending_order(
+        &mut self,
+        order_id: &str,
+        order_type: &str,
+        side: &str,
+        quantity: f64,
+        price: f64,
+        stop_loss: Option<f64>,
+        take_profit: Option<f64>,
+    ) {
         let parsed_type = match order_type {
             "LIMIT" => Some(rchart_broker::BrokerOrderType::Limit),
             "STOP" => Some(rchart_broker::BrokerOrderType::Stop),
@@ -2896,14 +3108,23 @@ impl App {
             _ => None,
         };
         let (Some(order_type), Some(side)) = (parsed_type, parsed_side) else {
-            self.paper_msg = Some(("Only OANDA LIMIT and STOP orders can be modified.".into(), false));
+            self.paper_msg = Some((
+                "Only OANDA LIMIT and STOP orders can be modified.".into(),
+                false,
+            ));
             return;
         };
-        let account = BrokerAccountId { provider: "oanda".into(), account_id: self.broker_account_id.clone() };
+        let account = BrokerAccountId {
+            provider: "oanda".into(),
+            account_id: self.broker_account_id.clone(),
+        };
         let request = rchart_broker::OrderRequest {
             account: account.clone(),
             environment: rchart_broker::ExecutionEnvironment::Demo,
-            symbol: self.broker_pending_orders.iter().find(|order| order.id == order_id)
+            symbol: self
+                .broker_pending_orders
+                .iter()
+                .find(|order| order.id == order_id)
                 .map(|order| order.instrument.replace('_', ""))
                 .unwrap_or_default(),
             side,
@@ -2917,35 +3138,55 @@ impl App {
         };
         let result = request.validate().map_err(|e| e.to_string()).and_then(|_| {
             self.with_oanda_practice_execution().and_then(|mut broker| {
-                broker.replace_pending_order(&account, order_id, request).map(|_| ()).map_err(|e| e.to_string())
+                broker
+                    .replace_pending_order(&account, order_id, request)
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
             })
         });
         match result {
             Ok(()) => {
                 self.paper_msg = Some(("Pending order replaced successfully".into(), true));
                 if let Ok(mut broker) = self.with_oanda_practice_execution() {
-                    if let Ok(orders) = broker.pending_orders() { self.broker_pending_orders = orders; }
-                    if let Ok(history) = broker.history() { self.broker_history = history; }
+                    if let Ok(orders) = broker.pending_orders() {
+                        self.broker_pending_orders = orders;
+                    }
+                    if let Ok(history) = broker.history() {
+                        self.broker_history = history;
+                    }
                 }
             }
-            Err(error) => self.paper_msg = Some((format!("OANDA order modification failed: {error}"), false)),
+            Err(error) => {
+                self.paper_msg = Some((format!("OANDA order modification failed: {error}"), false))
+            }
         }
     }
 
     pub fn oanda_cancel_pending_order(&mut self, order_id: &str) {
         let result = self.with_oanda_practice_execution().and_then(|mut broker| {
-            let account = BrokerAccountId { provider: "oanda".into(), account_id: self.broker_account_id.clone() };
-            broker.cancel_order(&account, order_id).map_err(|e| e.to_string())
+            let account = BrokerAccountId {
+                provider: "oanda".into(),
+                account_id: self.broker_account_id.clone(),
+            };
+            broker
+                .cancel_order(&account, order_id)
+                .map_err(|e| e.to_string())
         });
         match result {
             Ok(()) => {
                 self.paper_msg = Some(("Pending order cancelled".into(), true));
                 if let Ok(mut broker) = self.with_oanda_practice_execution() {
-                    if let Ok(orders) = broker.pending_orders() { self.broker_pending_orders = orders; }
-                    if let Ok(history) = broker.history() { self.broker_history = history; }
+                    if let Ok(orders) = broker.pending_orders() {
+                        self.broker_pending_orders = orders;
+                    }
+                    if let Ok(history) = broker.history() {
+                        self.broker_history = history;
+                    }
                 }
             }
-            Err(error) => self.paper_msg = Some((format!("OANDA order cancellation failed: {error}"), false)),
+            Err(error) => {
+                self.paper_msg = Some((format!("OANDA order cancellation failed: {error}"), false))
+            }
         }
     }
 
@@ -2954,14 +3195,27 @@ impl App {
             Ok(()) => {
                 self.paper_msg = Some((success.into(), true));
                 if let Ok(mut broker) = self.with_oanda_practice_execution() {
-                    if let Ok(trades) = broker.open_trades() { self.broker_open_trades = trades; }
-                    if let Ok(orders) = broker.pending_orders() { self.broker_pending_orders = orders; }
-                    if let Ok(positions) = broker.positions() { self.broker_positions = positions; }
-                    if let Ok(history) = broker.history() { self.broker_history = history; }
-                    if let Ok(account) = broker.account() { self.broker_balance = account.balance; self.broker_equity = account.equity; }
+                    if let Ok(trades) = broker.open_trades() {
+                        self.broker_open_trades = trades;
+                    }
+                    if let Ok(orders) = broker.pending_orders() {
+                        self.broker_pending_orders = orders;
+                    }
+                    if let Ok(positions) = broker.positions() {
+                        self.broker_positions = positions;
+                    }
+                    if let Ok(history) = broker.history() {
+                        self.broker_history = history;
+                    }
+                    if let Ok(account) = broker.account() {
+                        self.broker_balance = account.balance;
+                        self.broker_equity = account.equity;
+                    }
                 }
             }
-            Err(error) => self.paper_msg = Some((format!("OANDA position action failed: {error}"), false)),
+            Err(error) => {
+                self.paper_msg = Some((format!("OANDA position action failed: {error}"), false))
+            }
         }
     }
 
@@ -3011,6 +3265,16 @@ impl App {
         if idx >= self.paper_accounts.len() {
             return;
         }
+        if self.in_backtest() {
+            let linked = self
+                .active_workspace
+                .and_then(|i| self.workspaces.get(i))
+                .and_then(|w| w.account_index);
+            if linked != Some(idx) {
+                self.toast("Accounts are locked while in a backtest");
+                return;
+            }
+        }
         if let Ok(v) = self.stale_threshold_input.parse::<i64>() {
             self.stale_threshold_ms = v;
         }
@@ -3034,6 +3298,10 @@ impl App {
 
     pub fn new_paper_account(&mut self, name: String, balance: f64) {
         if !balance.is_finite() || balance <= 0.0 {
+            return;
+        }
+        if self.in_backtest() {
+            self.toast("Leave the backtest before creating a paper account");
             return;
         }
         if let Ok(v) = self.stale_threshold_input.parse::<i64>() {
@@ -3061,6 +3329,7 @@ impl App {
 
     pub fn create_workspace(&mut self, name: String, kind: WorkspaceKind) {
         self.capture_active_workspace();
+        self.leave_backtest();
         let ws = Workspace {
             id: self.next_workspace_id,
             name,
@@ -3081,6 +3350,7 @@ impl App {
                 .collect(),
             drawings: self.drawings.snapshot(),
             created_at: now_ms(),
+            backtest: None,
         };
         self.next_workspace_id += 1;
         self.workspaces.push(ws);
@@ -3112,8 +3382,10 @@ impl App {
                 }
                 current.symbol = self.symbol.clone();
                 current.timeframe = self.timeframe;
-                current.account_index =
-                    (current.kind == WorkspaceKind::TradingAccount).then_some(self.active_paper);
+                if current.backtest.is_none() {
+                    current.account_index = (current.kind == WorkspaceKind::TradingAccount)
+                        .then_some(self.active_paper);
+                }
                 current.chart_type = Some(self.chart_type);
                 current.indicators = self
                     .indicators
@@ -3138,8 +3410,10 @@ impl App {
                 }
                 current.symbol = self.symbol.clone();
                 current.timeframe = self.timeframe;
-                current.account_index =
-                    (current.kind == WorkspaceKind::TradingAccount).then_some(self.active_paper);
+                if current.backtest.is_none() {
+                    current.account_index = (current.kind == WorkspaceKind::TradingAccount)
+                        .then_some(self.active_paper);
+                }
                 current.chart_type = Some(self.chart_type);
                 current.indicators = self
                     .indicators
@@ -3159,13 +3433,26 @@ impl App {
     /// Activate a workspace, restoring its chart context and linked Paper account.
     /// The outgoing workspace captures the current chart/account before switching.
     pub fn switch_workspace(&mut self, idx: usize) {
+        if idx >= self.workspaces.len() || self.active_workspace == Some(idx) && self.in_backtest()
+        {
+            return;
+        }
+        self.capture_active_workspace_except(idx);
+        self.leave_backtest();
+        self.bt_failed = false;
+        self.switch_workspace_inner(idx);
+        if self.in_backtest() {
+            self.enter_backtest();
+        }
+    }
+
+    fn switch_workspace_inner(&mut self, idx: usize) {
         if idx >= self.workspaces.len() {
             return;
         }
         self.capture_active_workspace_except(idx);
 
         let target = self.workspaces[idx].clone();
-        self.active_workspace = Some(idx);
         match target.kind {
             WorkspaceKind::TradingAccount => {
                 self.right_open = true;
@@ -3195,6 +3482,10 @@ impl App {
         {
             self.apply_symbol(target.symbol.clone(), target.timeframe);
         }
+        // Mark the target active only after applying its chart context:
+        // apply_symbol refuses to change symbol/timeframe once a backtest
+        // workspace is active.
+        self.active_workspace = Some(idx);
         if let Some(chart_type) = target.chart_type {
             self.chart_type = chart_type;
         }
@@ -3252,9 +3543,14 @@ impl App {
         if idx >= self.workspaces.len() {
             return;
         }
-        let removed_active = self.active_workspace == Some(idx);
+        let removed = self.workspaces[idx].clone();
+        let active_before = self.active_workspace;
+        let removed_active = active_before == Some(idx);
+        if removed_active && self.in_backtest() {
+            self.leave_backtest();
+        }
         self.workspaces.remove(idx);
-        self.active_workspace = match self.active_workspace {
+        let next_active = match active_before {
             None => None,
             Some(_) if self.workspaces.is_empty() => None,
             Some(active) if active == idx => Some(idx.min(self.workspaces.len() - 1)),
@@ -3262,7 +3558,42 @@ impl App {
             Some(active) => Some(active),
         };
         if removed_active {
-            if let Some(next_active) = self.active_workspace {
+            // switch_workspace restores chart context and enters the target
+            // workspace's surface; clear the index first so its guard cannot
+            // mistake a freshly indexed backtest workspace for the active one.
+            self.active_workspace = None;
+        } else {
+            self.active_workspace = next_active;
+        }
+        // A backtest workspace owns a dedicated practice account. Remove it
+        // with the workspace unless another workspace still references it.
+        if let (Some(account), Some(session)) = (removed.account_index, removed.backtest.as_ref()) {
+            let still_used = self
+                .workspaces
+                .iter()
+                .any(|w| w.account_index == Some(account));
+            if !still_used && account < self.paper_accounts.len() && self.paper_accounts.len() > 1 {
+                let linked = |a: usize| {
+                    self.workspaces
+                        .iter()
+                        .any(|w| w.backtest.is_some() && w.account_index == Some(a))
+                };
+                let fallback = if session.return_account != account
+                    && session.return_account < self.paper_accounts.len()
+                    && !linked(session.return_account)
+                {
+                    session.return_account
+                } else {
+                    (0..self.paper_accounts.len())
+                        .find(|&a| a != account && !linked(a))
+                        .or_else(|| (0..self.paper_accounts.len()).find(|&a| a != account))
+                        .unwrap_or(0)
+                };
+                self.remove_paper_account_raw(account, fallback);
+            }
+        }
+        if removed_active {
+            if let Some(next_active) = next_active {
                 self.switch_workspace(next_active);
             }
         }
@@ -3273,23 +3604,124 @@ impl App {
         if self.paper_accounts.len() <= 1 || idx >= self.paper_accounts.len() {
             return;
         }
-        self.paper_accounts.remove(idx);
-        self.paper_account_names.remove(idx);
+        if self
+            .workspaces
+            .iter()
+            .any(|w| w.backtest.is_some() && w.account_index == Some(idx))
+        {
+            self.toast("This account belongs to a backtest workspace; delete that workspace first");
+            return;
+        }
+        let linked = |a: usize| {
+            self.workspaces
+                .iter()
+                .any(|w| w.backtest.is_some() && w.account_index == Some(a))
+        };
+        let fallback = (0..self.paper_accounts.len())
+            .find(|&a| a != idx && !linked(a))
+            .or_else(|| (0..self.paper_accounts.len()).find(|&a| a != idx))
+            .unwrap_or(0);
+        self.remove_paper_account_raw(idx, fallback);
+        self.mark_dirty();
+    }
+
+    /// Remove a paper account and reindex all workspace and backtest session
+    /// references. `fallback` is an index in the pre-removal account list (other
+    /// than `idx`) used when the removed account was active or a return target.
+    fn remove_paper_account_raw(&mut self, idx: usize, fallback: usize) {
+        if idx >= self.paper_accounts.len() || self.paper_accounts.len() <= 1 {
+            return;
+        }
+        let old_len = self.paper_accounts.len();
+        let new_len = old_len - 1;
+        let mut fallback = fallback.min(old_len - 1);
+        if fallback == idx {
+            fallback = if idx == 0 { 1 } else { 0 };
+        }
+        let fallback_new = if fallback > idx {
+            fallback - 1
+        } else {
+            fallback
+        };
+        let fallback_new = fallback_new.min(new_len - 1);
         for workspace in &mut self.workspaces {
+            if let Some(session) = workspace.backtest.as_mut() {
+                session.return_account = if session.return_account == idx {
+                    fallback_new
+                } else if session.return_account > idx {
+                    session.return_account - 1
+                } else {
+                    session.return_account.min(new_len - 1)
+                };
+            }
             workspace.account_index = match workspace.account_index {
                 Some(account) if account == idx => None,
                 Some(account) if account > idx => Some(account - 1),
+                Some(account) if account >= new_len => None,
                 other => other,
             };
         }
+        self.paper_accounts.remove(idx);
+        self.paper_account_names.remove(idx);
         if self.active_paper > idx {
             self.active_paper -= 1;
         } else if self.active_paper == idx {
-            self.active_paper = idx.min(self.paper_accounts.len() - 1);
+            self.active_paper = fallback_new;
         }
+        self.active_paper = self.active_paper.min(new_len - 1);
         self.paper = self.paper_accounts[self.active_paper].clone();
         self.paper_balance_input = fmt_balance_input(self.paper.initial_balance);
-        self.mark_dirty();
+    }
+}
+
+/// Validate workspace/account references restored from layout.json.
+fn sanitize_workspace_accounts(
+    workspaces: &mut [Workspace],
+    account_count: usize,
+    active_paper: usize,
+) {
+    if account_count == 0 {
+        for workspace in workspaces {
+            workspace.account_index = None;
+            workspace.backtest = None;
+        }
+        return;
+    }
+    for workspace in workspaces.iter_mut() {
+        workspace.account_index = workspace.account_index.filter(|&idx| idx < account_count);
+    }
+    let mut linked = vec![false; account_count];
+    for workspace in workspaces.iter_mut() {
+        if workspace.backtest.is_some() {
+            match workspace.account_index {
+                Some(account) if !linked[account] => linked[account] = true,
+                _ => workspace.backtest = None,
+            }
+        }
+    }
+    // Live workspaces must never stay bound to a backtest's dedicated account.
+    for workspace in workspaces.iter_mut() {
+        if workspace.backtest.is_none()
+            && workspace
+                .account_index
+                .is_some_and(|account| linked[account])
+        {
+            workspace.account_index = None;
+        }
+    }
+    let live_fallback = if active_paper < account_count && !linked[active_paper] {
+        active_paper
+    } else {
+        (0..account_count)
+            .find(|&account| !linked[account])
+            .unwrap_or(active_paper.min(account_count - 1))
+    };
+    for workspace in workspaces.iter_mut() {
+        if let Some(session) = workspace.backtest.as_mut() {
+            if session.return_account >= account_count || linked[session.return_account] {
+                session.return_account = live_fallback;
+            }
+        }
     }
 }
 
@@ -3501,6 +3933,298 @@ mod tests {
         assert!(tp_ladder_within_order(1.0, &[(110.0, 0.999_999_9)]));
         assert!(!tp_ladder_within_order(1.0, &[(110.0, 0.7), (120.0, 0.5)]));
         assert!(!tp_ladder_within_order(1.0, &[(110.0, f64::NAN)]));
+    }
+
+    fn test_ws(
+        id: u64,
+        kind: WorkspaceKind,
+        symbol: &str,
+        account: Option<usize>,
+        backtest: Option<BtSession>,
+    ) -> Workspace {
+        Workspace {
+            id,
+            name: format!("{symbol} {id}"),
+            kind,
+            symbol: symbol.into(),
+            timeframe: Timeframe::H1,
+            account_index: account,
+            chart_type: None,
+            indicators: Vec::new(),
+            drawings: Vec::new(),
+            created_at: 0,
+            backtest,
+        }
+    }
+
+    fn test_app_with_accounts(count: usize) -> App {
+        let mut app = App::new_inner();
+        app.symbol = "XAUUSD".into();
+        app.timeframe = Timeframe::H1;
+        app.paper_accounts = (0..count)
+            .map(|i| PaperAccount::new(10_000.0 + i as f64))
+            .collect();
+        app.paper_account_names = (0..count).map(|i| format!("Account {i}")).collect();
+        app.paper = app.paper_accounts[0].clone();
+        app.active_paper = 0;
+        app
+    }
+
+    #[test]
+    fn backtest_rejects_symbol_timeframe_replay_and_account_changes() {
+        let mut app = test_app_with_accounts(3);
+        app.workspaces = vec![test_ws(
+            1,
+            WorkspaceKind::Backtesting,
+            "XAUUSD",
+            Some(2),
+            Some(BtSession {
+                start_ts: 0,
+                cursor_ts: 0,
+                return_account: 0,
+            }),
+        )];
+        app.active_workspace = Some(0);
+        app.next_workspace_id = 2;
+        app.active_paper = 2;
+        app.paper = app.paper_accounts[2].clone();
+        app.candles = vec![range_candle(1), range_candle(3600_000)];
+        app.replay.active = true;
+        app.replay.pos = 1;
+        app.bt_max = 1;
+        let seq_before = app.seq;
+
+        app.apply_symbol("EURUSD".into(), Timeframe::H1);
+        assert_eq!(app.symbol, "XAUUSD");
+        assert_eq!(app.timeframe, Timeframe::H1);
+        assert!(app.replay.active);
+        assert_eq!(app.seq, seq_before);
+
+        // Even while history is still loading (replay inactive), reloading the
+        // chart must not replace the fixed backtest symbol/timeframe.
+        app.replay.active = false;
+        app.apply_symbol("EURUSD".into(), Timeframe::H1);
+        assert_eq!(app.symbol, "XAUUSD");
+        app.apply_symbol("XAUUSD".into(), Timeframe::H1);
+        assert_eq!(app.seq, seq_before);
+
+        // The linked backtest account is locked while replaying.
+        app.switch_paper_account(0);
+        assert_eq!(app.active_paper, 2);
+        let accounts_before = app.paper_accounts.len();
+        app.new_paper_account("Sneaky".into(), 5_000.0);
+        assert_eq!(app.paper_accounts.len(), accounts_before);
+        assert_eq!(app.active_paper, 2);
+        // Selecting the linked account itself stays harmless.
+        app.switch_paper_account(2);
+        assert_eq!(app.active_paper, 2);
+    }
+
+    #[test]
+    fn deleting_an_inactive_backtest_workspace_removes_its_dedicated_account() {
+        let mut app = test_app_with_accounts(3);
+        app.workspaces = vec![
+            test_ws(1, WorkspaceKind::Chart, "XAUUSD", Some(0), None),
+            test_ws(
+                2,
+                WorkspaceKind::Backtesting,
+                "XAUUSD",
+                Some(2),
+                Some(BtSession {
+                    start_ts: 0,
+                    cursor_ts: 0,
+                    return_account: 0,
+                }),
+            ),
+            test_ws(3, WorkspaceKind::TradingAccount, "EURUSD", Some(1), None),
+        ];
+        app.active_workspace = Some(0);
+        app.next_workspace_id = 4;
+
+        app.delete_workspace(1);
+        assert_eq!(app.workspaces.len(), 2);
+        assert_eq!(app.workspaces[0].account_index, Some(0));
+        assert_eq!(app.workspaces[1].account_index, Some(1));
+        assert_eq!(app.paper_accounts.len(), 2);
+        assert_eq!(app.paper_account_names.len(), 2);
+        assert_eq!(app.active_paper, 0);
+        assert_eq!(app.active_workspace, Some(0));
+        assert_eq!(app.paper.initial_balance, 10_000.0);
+
+        // Deleting the active live workspace switches to the next workspace
+        // and keeps account references aligned.
+        app.delete_workspace(0);
+        assert_eq!(app.workspaces.len(), 1);
+        assert_eq!(app.active_workspace, Some(0));
+        assert_eq!(app.active_paper, 1);
+        assert_eq!(app.workspaces[0].account_index, Some(1));
+    }
+
+    #[test]
+    fn deleting_return_account_keeps_backtest_returning_to_a_live_account() {
+        let mut app = test_app_with_accounts(3);
+        app.workspaces = vec![test_ws(
+            1,
+            WorkspaceKind::Backtesting,
+            "XAUUSD",
+            Some(1),
+            Some(BtSession {
+                start_ts: 0,
+                cursor_ts: 0,
+                return_account: 0,
+            }),
+        )];
+        app.active_workspace = Some(0);
+        app.active_paper = 0;
+        app.paper = app.paper_accounts[0].clone();
+
+        app.delete_paper_account(0);
+        assert_eq!(app.paper_accounts.len(), 2);
+        assert_eq!(app.paper_account_names, vec!["Account 1", "Account 2"]);
+        assert_eq!(app.workspaces[0].account_index, Some(0));
+        assert_eq!(
+            app.workspaces[0].backtest.as_ref().unwrap().return_account,
+            1,
+            "return target must move to the surviving live account, not the linked backtest account"
+        );
+        assert_eq!(app.active_paper, 1);
+        assert_eq!(app.paper.initial_balance, 10_002.0);
+    }
+
+    #[test]
+    fn restored_layout_sanitizes_invalid_account_links_and_return_targets() {
+        let mut workspaces = vec![
+            test_ws(
+                1,
+                WorkspaceKind::Backtesting,
+                "XAUUSD",
+                Some(1),
+                Some(BtSession {
+                    start_ts: 0,
+                    cursor_ts: 0,
+                    return_account: 1,
+                }),
+            ),
+            test_ws(
+                2,
+                WorkspaceKind::Backtesting,
+                "EURUSD",
+                Some(2),
+                Some(BtSession {
+                    start_ts: 0,
+                    cursor_ts: 0,
+                    return_account: 99,
+                }),
+            ),
+            test_ws(3, WorkspaceKind::Chart, "XAUUSD", Some(7), None),
+            // Missing/invalid or duplicated practice-account links cannot
+            // remain active backtest sessions.
+            test_ws(
+                4,
+                WorkspaceKind::Backtesting,
+                "GBPUSD",
+                None,
+                Some(BtSession {
+                    start_ts: 0,
+                    cursor_ts: 0,
+                    return_account: 0,
+                }),
+            ),
+            test_ws(
+                5,
+                WorkspaceKind::Backtesting,
+                "USDJPY",
+                Some(2),
+                Some(BtSession {
+                    start_ts: 0,
+                    cursor_ts: 0,
+                    return_account: 0,
+                }),
+            ),
+            test_ws(6, WorkspaceKind::Chart, "EURUSD", Some(1), None),
+        ];
+        sanitize_workspace_accounts(&mut workspaces, 3, 1);
+        assert_eq!(workspaces[0].account_index, Some(1));
+        assert_eq!(workspaces[0].backtest.as_ref().unwrap().return_account, 0);
+        assert_eq!(workspaces[1].account_index, Some(2));
+        assert_eq!(workspaces[1].backtest.as_ref().unwrap().return_account, 0);
+        assert_eq!(workspaces[2].account_index, None);
+        assert!(workspaces[3].backtest.is_none());
+        assert!(workspaces[4].backtest.is_none());
+        assert_eq!(workspaces[5].account_index, None);
+    }
+
+    #[test]
+    fn initial_load_enters_restored_active_backtest_workspace() {
+        let mut app = test_app_with_accounts(2);
+        app.symbol = "XAUUSD".into();
+        app.timeframe = Timeframe::H1;
+        app.workspaces = vec![
+            test_ws(1, WorkspaceKind::Chart, "XAUUSD", Some(0), None),
+            test_ws(
+                2,
+                WorkspaceKind::Backtesting,
+                "EURUSD",
+                Some(1),
+                Some(BtSession {
+                    start_ts: 0,
+                    cursor_ts: 0,
+                    return_account: 0,
+                }),
+            ),
+        ];
+        let mut target = app.workspaces[1].clone();
+        target.timeframe = Timeframe::H4;
+        app.workspaces[1] = target;
+        app.active_workspace = Some(1);
+        app.next_workspace_id = 3;
+
+        app.initial_load();
+
+        assert_eq!(app.symbol, "EURUSD");
+        assert_eq!(app.timeframe, Timeframe::H4);
+        assert_eq!(app.active_workspace, Some(1));
+        assert!(app.in_backtest());
+        assert_eq!(app.active_paper, 1);
+        assert!(!app.replay.active);
+        assert!(!app.loading);
+        assert!(app.bt_job.is_some());
+    }
+
+    #[test]
+    fn switching_to_backtest_workspace_applies_symbol_before_lock() {
+        let mut app = test_app_with_accounts(2);
+        app.symbol = "XAUUSD".into();
+        app.timeframe = Timeframe::H1;
+        app.workspaces = vec![
+            test_ws(1, WorkspaceKind::Chart, "XAUUSD", Some(0), None),
+            test_ws(
+                2,
+                WorkspaceKind::Backtesting,
+                "EURUSD",
+                Some(1),
+                Some(BtSession {
+                    start_ts: 0,
+                    cursor_ts: 0,
+                    return_account: 0,
+                }),
+            ),
+        ];
+        let mut target = app.workspaces[1].clone();
+        target.timeframe = Timeframe::H4;
+        app.workspaces[1] = target;
+        app.active_workspace = Some(0);
+        app.next_workspace_id = 3;
+
+        app.switch_workspace(1);
+
+        assert_eq!(app.symbol, "EURUSD");
+        assert_eq!(app.timeframe, Timeframe::H4);
+        assert_eq!(app.active_workspace, Some(1));
+        assert!(app.in_backtest());
+        assert_eq!(app.active_paper, 1);
+        assert!(!app.replay.active);
+        assert!(!app.loading);
     }
 }
 

@@ -2161,3 +2161,38 @@ mod tests {
         assert_eq!(back, a);
     }
 }
+
+/// Price range that appeared since the previous live update. A forming candle's
+/// high/low include trades from before an order existed, so an extreme only
+/// counts when it moved since `prev`.
+pub fn fresh_range(prev: Option<&crate::Candle>, cur: &crate::Candle) -> (f64, f64) {
+    match prev {
+        Some(p) if p.ts == cur.ts => (
+            if cur.high > p.high { cur.high } else { cur.close },
+            if cur.low < p.low { cur.low } else { cur.close },
+        ),
+        Some(p) if cur.ts > p.ts => (cur.high, cur.low),
+        _ => (cur.close, cur.close),
+    }
+}
+
+#[cfg(test)]
+mod fresh_range_tests {
+    use super::fresh_range;
+    use crate::Candle;
+    fn c(ts: i64, high: f64, low: f64, close: f64) -> Candle {
+        Candle { ts, open: close, high, low, close, volume: 1.0 }
+    }
+    #[test]
+    fn old_wick_is_ignored() {
+        let prev = c(1, 110.0, 90.0, 100.0);
+        assert_eq!(fresh_range(Some(&prev), &c(1, 110.0, 90.0, 101.0)), (101.0, 101.0));
+        assert_eq!(fresh_range(None, &c(1, 110.0, 90.0, 100.0)), (100.0, 100.0));
+    }
+    #[test]
+    fn new_wick_is_kept() {
+        let prev = c(1, 110.0, 90.0, 100.0);
+        assert_eq!(fresh_range(Some(&prev), &c(1, 115.0, 85.0, 100.0)), (115.0, 85.0));
+        assert_eq!(fresh_range(Some(&prev), &c(2, 103.0, 97.0, 100.0)), (103.0, 97.0));
+    }
+}

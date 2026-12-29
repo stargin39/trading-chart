@@ -493,9 +493,9 @@ pub fn draw_drawing(
                     pos2(l + 6.0, target_y - 4.0),
                     Align2::LEFT_BOTTOM,
                     format!(
-                        "Target {} (+{})",
+                        "Target {} (+{:.2}%)",
                         fmt_price(target_price, dec),
-                        fmt_pct(reward_pct)
+                        reward_pct.abs()
                     ),
                     font(10.5, false),
                     th.p.up,
@@ -503,7 +503,7 @@ pub fn draw_drawing(
                 p.text(
                     pos2(l + 6.0, stop_y + 4.0),
                     Align2::LEFT_TOP,
-                    format!("Stop {} ({})", fmt_price(p1.price, dec), fmt_pct(-risk_pct)),
+                    format!("Stop {} (-{:.2}%)", fmt_price(p1.price, dec), risk_pct.abs()),
                     font(10.5, false),
                     th.p.down,
                 );

@@ -194,37 +194,40 @@ fn interval_for(tf: Timeframe) -> &'static str {
     }
 }
 
-/// Group daily candles into calendar weeks (Monday open) or months.
+/// Group daily candles into calendar weeks (Monday open) or months using the
+/// same UTC bucket alignment as the rest of the application.
 fn aggregate_calendar(daily: &[Candle], tf: Timeframe) -> Vec<Candle> {
-    let mut out: Vec<Candle> = Vec::new();
-    let mut cur_key: Option<(i64, i64)> = None;
-    for c in daily {
-        let day = c.ts.div_euclid(86_400_000);
-        let key = match tf {
-            Timeframe::W1 => {
-                // 1970-01-01 was a Thursday: Monday = day - ((day + 3) mod 7)
-                let wd = (day + 3).rem_euclid(7);
-                (0, day - wd)
-            }
-            Timeframe::MN1 => {
-                let (y, m, _) = civil_from_days(day);
-                (y, m)
-            }
-            _ => (0, day),
-        };
-        if cur_key == Some(key) {
-            if let Some(last) = out.last_mut() {
-                last.high = last.high.max(c.high);
-                last.low = last.low.min(c.low);
-                last.close = c.close;
-                last.volume += c.volume;
-            }
-        } else {
-            cur_key = Some(key);
-            out.push(*c);
-        }
+    if matches!(tf, Timeframe::W1 | Timeframe::MN1) {
+        rchart_core::candles::aggregate(daily, tf)
+    } else {
+        let mut out = daily.to_vec();
+        out.sort_by_key(|c| c.ts);
+        out.dedup_by_key(|c| c.ts);
+        out
     }
-    out
+}
+
+/// Select bars in `[start_ms, end_ms)`, expanding the query start to the
+/// containing bucket for weekly/monthly aggregation and dropping any trailing
+/// bucket cut by the exclusive right edge.
+fn select_range_bars(bars: &[Candle], tf: Timeframe, start_ms: i64, end_ms: i64) -> Vec<Candle> {
+    let query_start_ms = if matches!(tf, Timeframe::W1 | Timeframe::MN1) {
+        rchart_core::align_ts(start_ms, tf)
+    } else {
+        start_ms
+    };
+    let mut candles: Vec<Candle> = bars
+        .iter()
+        .copied()
+        .filter(|c| c.ts >= query_start_ms && c.ts < end_ms)
+        .collect();
+    candles.sort_by_key(|c| c.ts);
+    candles.dedup_by_key(|c| c.ts);
+    if matches!(tf, Timeframe::W1 | Timeframe::MN1) {
+        candles = aggregate_calendar(&candles, tf);
+    }
+    candles.retain(|c| crate::evtradelabs::aggregated_bucket_is_complete(c, tf, end_ms));
+    candles
 }
 
 fn trim_tail(mut v: Vec<Candle>, limit: usize) -> Vec<Candle> {
@@ -288,6 +291,82 @@ fn parse_latest_ticker(symbol: &str, v: &Value) -> Option<Ticker> {
         volume: num(v.get("volume")).unwrap_or(0.0),
         quote_volume: num(v.get("tickVolume")).unwrap_or(0.0),
     })
+}
+
+/// Convert a Unix-millisecond timestamp to an ISO-8601 UTC timestamp accepted by Biquote.
+fn format_iso_ms(ts: i64) -> String {
+    let days = ts.div_euclid(86_400_000);
+    let day_ms = ts.rem_euclid(86_400_000);
+    let (year, month, day) = civil_from_days(days);
+    let hour = day_ms / 3_600_000;
+    let minute = (day_ms % 3_600_000) / 60_000;
+    let second = (day_ms % 60_000) / 1_000;
+    let millis = day_ms % 1_000;
+    if millis == 0 {
+        format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
+    } else {
+        format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{millis:03}Z")
+    }
+}
+
+/// Fetch a bounded UTC date range from Biquote's public OHLC endpoint.
+///
+/// Biquote documents `from` and `to`, but retains only a rolling window per
+/// timeframe. This function therefore returns only candles the provider actually
+/// supplies and reports an explicit error when the requested range has no data.
+pub fn fetch_klines_range(
+    symbol: &str,
+    tf: Timeframe,
+    start_ms: i64,
+    end_ms: i64,
+    max_candles: usize,
+) -> Result<Vec<Candle>, String> {
+    if start_ms < 0 || end_ms <= start_ms || max_candles == 0 {
+        return Err(
+            "Invalid historical range: end must be after start and limit must be positive".into(),
+        );
+    }
+
+    // Weekly and monthly candles are aggregated from daily bars, as in fetch_klines.
+    let interval = match tf {
+        Timeframe::W1 | Timeframe::MN1 => "1d",
+        _ => interval_for(tf),
+    };
+    let multiplier = match tf {
+        Timeframe::W1 => 7,
+        Timeframe::MN1 => 31,
+        _ => 1,
+    };
+    let limit = max_candles.saturating_mul(multiplier).clamp(1, 1000);
+    let sym = symbol.to_ascii_uppercase();
+    // Start fetching daily bars from the beginning of the containing bucket for
+    // aggregated timeframes so the first weekly/monthly candle is complete.
+    // The right edge is exclusive, matching the other range providers.
+    let query_start_ms = if matches!(tf, Timeframe::W1 | Timeframe::MN1) {
+        rchart_core::align_ts(start_ms, tf)
+    } else {
+        start_ms
+    };
+    let from = format_iso_ms(query_start_ms);
+    let to = format_iso_ms(end_ms);
+    let path = format!("/api/{sym}/ohlc?interval={interval}&limit={limit}&from={from}&to={to}");
+    let value = get_json(&path)?;
+    let bars = value.get("bars").and_then(Value::as_array).ok_or_else(|| {
+        value
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("unexpected historical OHLC response")
+            .to_string()
+    })?;
+
+    let parsed: Vec<Candle> = bars.iter().filter_map(parse_bar).collect();
+    let candles = select_range_bars(&parsed, tf, start_ms, end_ms);
+    if candles.is_empty() {
+        return Err(format!(
+            "Biquote returned no {interval} candles for {sym} between {from} and {to}. Its public OHLC history is a limited rolling window; older dates require another historical-data provider."
+        ));
+    }
+    Ok(trim_tail(candles, max_candles))
 }
 
 /// Fetch the previous completed daily close. It remains stable between sessions.
@@ -598,6 +677,75 @@ mod tests {
     }
 
     #[test]
+    fn range_selection_uses_exclusive_end_and_aligned_calendar_buckets() {
+        let day = 86_400_000i64;
+        let monday = parse_iso_ms("2026-12-21T00:00:00Z").unwrap();
+        let mk = |d: i64, close: f64| Candle {
+            ts: monday + d * day,
+            open: close,
+            high: close,
+            low: close,
+            close,
+            volume: 1.0,
+        };
+        // Mon 21 .. Fri 25, Mon 28, Tue 29, Wed 30 (at the exclusive end).
+        let daily = vec![
+            mk(0, 10.0),
+            mk(1, 11.0),
+            mk(4, 12.0),
+            mk(7, 13.0),
+            mk(8, 14.0),
+            mk(9, 15.0),
+        ];
+        // Starting mid-week still builds the complete containing week.
+        let weekly = select_range_bars(&daily, Timeframe::W1, monday + 2 * day, monday + 14 * day);
+        assert_eq!(weekly.len(), 2);
+        assert_eq!(weekly[0].ts, monday);
+        assert_eq!(weekly[0].open, 10.0);
+        assert_eq!(weekly[0].close, 12.0);
+        assert_eq!(weekly[1].ts, monday + 7 * day);
+        assert_eq!(weekly[1].close, 15.0);
+        // A right edge in the middle of a week drops that partial bucket.
+        let partial_week =
+            select_range_bars(&daily, Timeframe::W1, monday + 2 * day, monday + 9 * day);
+        assert_eq!(partial_week.len(), 1);
+        assert_eq!(partial_week[0].ts, monday);
+        // Mid-month start aligns to the first of the month for MN1.
+        let jan1 = parse_iso_ms("2026-01-01T00:00:00Z").unwrap();
+        let feb1 = parse_iso_ms("2026-02-01T00:00:00Z").unwrap();
+        let mar1 = parse_iso_ms("2026-03-01T00:00:00Z").unwrap();
+        let apr1 = parse_iso_ms("2026-04-01T00:00:00Z").unwrap();
+        let monthly_bars = vec![
+            Candle {
+                ts: jan1,
+                ..mk(0, 1.0)
+            },
+            Candle {
+                ts: feb1,
+                ..mk(0, 2.0)
+            },
+            Candle {
+                ts: mar1,
+                ..mk(0, 3.0)
+            },
+            Candle {
+                ts: apr1,
+                ..mk(0, 4.0)
+            },
+        ];
+        let monthly = select_range_bars(&monthly_bars, Timeframe::MN1, feb1 + 10 * day, apr1);
+        assert_eq!(
+            monthly.iter().map(|c| c.ts).collect::<Vec<_>>(),
+            vec![feb1, mar1]
+        );
+        // Intraday end is exclusive.
+        let intraday = vec![mk(0, 1.0), mk(1, 2.0), mk(2, 3.0)];
+        let h4 = select_range_bars(&intraday, Timeframe::H4, monday, monday + day);
+        assert_eq!(h4.len(), 1);
+        assert_eq!(h4[0].ts, monday);
+    }
+
+    #[test]
     #[ignore]
     fn live_fetch_smoke() {
         let c = fetch_klines("EURUSD", Timeframe::D1, 5).unwrap();
@@ -609,6 +757,19 @@ mod tests {
         for x in &t {
             assert!(x.last > 0.0 && x.change_pct.is_finite(), "{x:?}");
         }
+    }
+
+    #[test]
+    fn formats_unix_milliseconds_as_utc_iso() {
+        assert_eq!(format_iso_ms(0), "1970-01-01T00:00:00Z");
+        assert_eq!(
+            format_iso_ms(parse_iso_ms("2026-12-24T21:00:00.250Z").unwrap()),
+            "2026-12-24T21:00:00.250Z"
+        );
+        assert_eq!(
+            format_iso_ms(parse_iso_ms("2024-02-29T23:59:59Z").unwrap()),
+            "2024-02-29T23:59:59Z"
+        );
     }
 
     #[test]

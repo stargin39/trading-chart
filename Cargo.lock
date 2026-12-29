@@ -2584,6 +2584,7 @@ name = "rchart-data"
 version = "0.1.0"
 dependencies = [
  "rchart-core",
+ "flate2",
  "serde",
  "serde_json",
  "tungstenite",

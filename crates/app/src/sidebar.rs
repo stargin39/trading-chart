@@ -137,6 +137,10 @@ fn fmt_or_dash(v: f64, dec: usize, valid: bool) -> String {
 }
 
 fn details_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
+    if app.in_backtest() {
+        ui.label("Live quotes are hidden during a backtest.");
+        return;
+    }
     let info = symbol_info(&app.symbol);
     let dec = info.price_decimals();
     let ticker = app.tickers.get(&app.symbol).cloned();
@@ -1340,7 +1344,7 @@ pub fn paper_order_ticket(ui: &mut Ui, app: &mut App, th: &Theme) {
         } else {
             label(
                 ui,
-                "Market orders use the current live price.",
+                if app.in_backtest() { "Market orders fill at the latest replay bar." } else { "Market orders use the current live price." },
                 10.0,
                 false,
                 th.p.text_faint,
@@ -1559,7 +1563,7 @@ pub fn paper_order_ticket(ui: &mut Ui, app: &mut App, th: &Theme) {
         )
     };
     if btn_primary(ui, &btn_txt, btn_col, btn_fg, w, 32.0, true).clicked() {
-        if app.broker_order_route { app.submit_oanda_practice_order(); } else { app.place_paper_order(); }
+        if app.broker_order_route && !app.in_backtest() { app.submit_oanda_practice_order(); } else { app.place_paper_order(); }
     }
     if let Some((msg, ok)) = &app.paper_msg {
         ui.add_space(4.0);
@@ -1695,7 +1699,7 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
                 ui.close();
             }
             if ui.button("Move stop to break-even").clicked() {
-                if app.paper.move_stop_to_breakeven(pos.id, price, crate::state::now_ms()) {
+                if app.paper.move_stop_to_breakeven(pos.id, price, app.clock_ms()) {
                     app.mark_dirty();
                     app.toast("Stop moved to break-even");
                 } else {

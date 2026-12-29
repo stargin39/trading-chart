@@ -1,17 +1,22 @@
 //! Market data layer for RustChart.
-//! Free public providers only:
+//! Public market-data providers:
 //!   * Binance Spot REST + WebSocket for crypto (no API key required)
-//!   * Biquote REST + polling for forex, indices, commodities and stocks (no API key)
-//! Clean-room implementation; no code or assets from any commercial terminal.
+//!   * EV Trading Labs yearly UTC OHLC archives for closed-year FX/metals/index data
+//!   * ForexSB's public Dukascopy-backed gzip archives for M1 and recent history
+//!   * Biquote REST + polling as a recent rolling-feed fallback
+//! All historical sources used here are public and independent of broker credentials.
 
 use rchart_core::{Candle, Timeframe};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 use std::sync::OnceLock;
 
 pub mod binance;
 pub mod biquote;
+pub mod evtradelabs;
+pub mod forexsb;
 pub use binance::StreamEvent;
 
 /// Raw catalog embedded at compile time (symbol, ticker, names, tick size, provider…).
@@ -367,10 +372,12 @@ pub fn fetch_klines_cached(
     } else {
         // Biquote currently exposes only a latest-bars endpoint, not start/end
         // pagination. Refresh the tail and preserve the older cached candles.
-        match fetch_klines(symbol, tf, 3) {
+        match fetch_klines(symbol, tf, limit) {
             Ok(candles) => candles,
             Err(error) => {
-                eprintln!("Using cached {symbol} candles after market-data refresh failed: {error}");
+                eprintln!(
+                    "Using cached {symbol} candles after market-data refresh failed: {error}"
+                );
                 Vec::new()
             }
         }
@@ -378,7 +385,6 @@ pub fn fetch_klines_cached(
 
     Ok(merge_candle_cache(fresh, cached, limit))
 }
-
 
 /// Whether a recent cached candle tail can be reused without a REST refresh.
 /// Only crypto has a live kline stream; other providers stream ticks only.
@@ -581,9 +587,9 @@ pub fn fetch_klines(symbol: &str, tf: Timeframe, limit: usize) -> Result<Vec<Can
 }
 
 /// Fetch candles for an explicit UTC-millisecond range.
-/// Binance supports true date pagination. Biquote's public OHLC endpoint currently
-/// exposes only a latest-bars limit, so this function refuses to misrepresent it
-/// as an arbitrary historical-range query.
+/// Crypto uses Binance date pagination. FX/metals/indices prefer the public
+/// closed-year archive, then public Dukascopy-backed recent history, then Biquote.
+/// Every source is independent of broker execution credentials.
 pub fn fetch_klines_range(
     symbol: &str,
     tf: Timeframe,
@@ -600,7 +606,170 @@ pub fn fetch_klines_range(
     if info.is_crypto() {
         binance::fetch_klines_range(symbol, tf, start_ms, end_ms, max_candles)
     } else {
-        Err("Historical date-range downloads are not supported by the current Biquote feed; it only provides the latest limited bars.".into())
+        fetch_public_market_range(symbol, tf, start_ms, end_ms, max_candles)
+    }
+}
+
+const ARCHIVE_GAP_TOLERANCE_MS: i64 = 8 * 86_400_000;
+
+/// Recent feeds return only complete buckets, so the newest weekly/monthly
+/// candle is the start of the last closed bucket. That start can be up to one
+/// bucket width plus the forming bucket's age before the requested end.
+fn recent_tail_tolerance(tf: Timeframe) -> i64 {
+    match tf {
+        Timeframe::MN1 => 62 * 86_400_000,
+        Timeframe::W1 => 14 * 86_400_000,
+        _ => 3 * 86_400_000,
+    }
+}
+
+fn validate_recent_tail(candles: &[Candle], end_ms: i64, tf: Timeframe) -> Result<(), String> {
+    let last = candles
+        .last()
+        .map(|c| c.ts)
+        .ok_or("Recent provider returned no candles")?;
+    if end_ms.saturating_sub(last) > recent_tail_tolerance(tf) {
+        return Err(format!(
+            "Recent feed ends at {}, too far before the requested end",
+            rchart_core::fmt_utc_date(last)
+        ));
+    }
+    Ok(())
+}
+
+fn validate_recent_start(candles: &[Candle], start_ms: i64, tf: Timeframe) -> Result<(), String> {
+    let first = candles
+        .first()
+        .map(|c| c.ts)
+        .ok_or("Recent provider returned no candles")?;
+    let limit = match tf {
+        Timeframe::W1 | Timeframe::MN1 => start_ms,
+        Timeframe::D1 => start_ms + 5 * 86_400_000,
+        _ => start_ms + 3 * 86_400_000,
+    };
+    if first > limit {
+        return Err(format!(
+            "Recent feed starts at {}, leaving a gap after the requested start",
+            rchart_core::fmt_utc_date(first)
+        ));
+    }
+    Ok(())
+}
+
+/// Combine historical and recent segments in timestamp order. A bucket present
+/// in both segments is taken from the recent feed, which is built from the
+/// currently complete source data rather than an archive snapshot.
+fn merge_history_with_recent(historical: Vec<Candle>, recent: Vec<Candle>) -> Vec<Candle> {
+    let mut by_ts: BTreeMap<i64, Candle> = BTreeMap::new();
+    for candle in historical {
+        by_ts.insert(candle.ts, candle);
+    }
+    for candle in recent {
+        by_ts.insert(candle.ts, candle);
+    }
+    by_ts.into_values().collect()
+}
+
+fn validate_recent_segment(
+    candles: &[Candle],
+    cutoff_ms: i64,
+    end_ms: i64,
+    tf: Timeframe,
+) -> Result<(), String> {
+    let first = candles
+        .first()
+        .map(|c| c.ts)
+        .ok_or("Recent provider returned no candles")?;
+    if first > cutoff_ms + ARCHIVE_GAP_TOLERANCE_MS {
+        return Err(format!(
+            "Recent feed starts at {}, leaving a gap after the closed-year archive",
+            rchart_core::fmt_utc_date(first)
+        ));
+    }
+    validate_recent_tail(candles, end_ms, tf)
+}
+
+fn fetch_public_market_range(
+    symbol: &str,
+    tf: Timeframe,
+    start_ms: i64,
+    end_ms: i64,
+    max_candles: usize,
+) -> Result<Vec<Candle>, String> {
+    let cutoff_ms = evtradelabs::archive_end_exclusive_ms();
+
+    // A range wholly inside a closed year prefers the deep UTC archive. M1 is
+    // account-only at that provider, so ForexSB is tried next for recent M1.
+    if end_ms <= cutoff_ms {
+        return evtradelabs::fetch_klines_range(symbol, tf, start_ms, end_ms, max_candles)
+            .or_else(|archive_error| {
+                forexsb::fetch_klines_range(symbol, tf, start_ms, end_ms, max_candles)
+                    .map_err(|recent_error| format!(
+                        "Historical archive: {archive_error}. Dukascopy recent archive: {recent_error}"
+                    ))
+            });
+    }
+
+    // Current-year-only ranges use the public Dukascopy file, then Biquote's
+    // rolling feed if the requested dates are outside that file's retention.
+    if start_ms >= cutoff_ms {
+        let candles = forexsb::fetch_klines_range(symbol, tf, start_ms, end_ms, max_candles)
+            .or_else(|archive_error| {
+                biquote::fetch_klines_range(symbol, tf, start_ms, end_ms, max_candles).map_err(
+                    |rolling_error| {
+                        format!(
+                        "Dukascopy archive: {archive_error}. Biquote rolling feed: {rolling_error}"
+                    )
+                    },
+                )
+            })?;
+        validate_recent_start(&candles, start_ms, tf)?;
+        validate_recent_tail(&candles, end_ms, tf)?;
+        return Ok(candles);
+    }
+
+    // Cross-year ranges combine the public closed-year archive with the current
+    // no-login Dukascopy feed. This avoids silently omitting the current year.
+    match evtradelabs::fetch_klines_range(symbol, tf, start_ms, cutoff_ms, max_candles) {
+        Ok(historical) => {
+            if historical.len() >= max_candles {
+                return Err(format!(
+                    "Closed-year archive already exceeds the backtest candle limit ({max_candles}); shorten the range or use a higher timeframe."
+                ));
+            }
+            let remaining = max_candles - historical.len();
+            let recent = forexsb::fetch_klines_range(
+                symbol, tf, cutoff_ms, end_ms, remaining
+            )
+            .or_else(|archive_error| {
+                biquote::fetch_klines_range(symbol, tf, cutoff_ms, end_ms, remaining)
+                    .map_err(|rolling_error| format!(
+                        "Dukascopy current-year archive: {archive_error}. Biquote rolling feed: {rolling_error}"
+                    ))
+            })?;
+            validate_recent_segment(&recent, cutoff_ms, end_ms, tf)?;
+            let historical = merge_history_with_recent(historical, recent);
+            if historical.len() > max_candles {
+                return Err(format!(
+                    "Combined historical range exceeds the backtest candle limit of {max_candles}"
+                ));
+            }
+            Ok(historical)
+        }
+        Err(archive_error) => {
+            // The archive may not carry this symbol/timeframe as far back as
+            // requested. A single Dukascopy file can still cover the whole range.
+            let candles = forexsb::fetch_klines_range(symbol, tf, start_ms, end_ms, max_candles)
+                .or_else(|recent_error| {
+                    biquote::fetch_klines_range(symbol, tf, start_ms, end_ms, max_candles)
+                        .map_err(|rolling_error| format!(
+                            "Public historical archive: {archive_error}. Dukascopy archive: {recent_error}. Biquote: {rolling_error}"
+                        ))
+                })?;
+            validate_recent_start(&candles, start_ms, tf)?;
+            validate_recent_tail(&candles, end_ms, tf)?;
+            Ok(candles)
+        }
     }
 }
 
@@ -731,9 +900,15 @@ mod tests {
 
     #[test]
     fn only_crypto_with_live_klines_skips_a_recent_rest_refresh() {
-        assert!(cached_crypto_tail_is_fresh(true, 1_000_000, 970_000, 60_000));
-        assert!(!cached_crypto_tail_is_fresh(false, 1_000_000, 970_000, 60_000));
-        assert!(!cached_crypto_tail_is_fresh(true, 1_000_000, 900_000, 60_000));
+        assert!(cached_crypto_tail_is_fresh(
+            true, 1_000_000, 970_000, 60_000
+        ));
+        assert!(!cached_crypto_tail_is_fresh(
+            false, 1_000_000, 970_000, 60_000
+        ));
+        assert!(!cached_crypto_tail_is_fresh(
+            true, 1_000_000, 900_000, 60_000
+        ));
     }
 
     fn candle(ts: i64, close: f64) -> Candle {
@@ -760,6 +935,52 @@ mod tests {
             merged[0].close, 1.2,
             "fresh candle must win on duplicate ts"
         );
+    }
+
+    #[test]
+    fn recent_tail_validation_accepts_last_closed_bucket_and_rejects_stale_feed() {
+        let candle_at = |y, m, d| Candle {
+            ts: rchart_core::ymd_to_ts(y, m, d),
+            ..candle(0, 1.0)
+        };
+        // Weekly: end Tuesday 29 Dec 2026. The week of 28 Dec is still
+        // forming, so 21 Dec is the newest complete weekly candle.
+        let end = rchart_core::ymd_to_ts(2026, 12, 30);
+        assert!(validate_recent_tail(&[candle_at(2026, 12, 21)], end, Timeframe::W1).is_ok());
+        assert!(validate_recent_tail(&[candle_at(2026, 12, 14)], end, Timeframe::W1).is_err());
+        // Monthly: November 2026 is the newest complete month on 29 Dec.
+        assert!(validate_recent_tail(&[candle_at(2026, 11, 1)], end, Timeframe::MN1).is_ok());
+        assert!(validate_recent_tail(&[candle_at(2026, 10, 1)], end, Timeframe::MN1).is_err());
+        // Worst case for a complete-only monthly feed: just before the next
+        // month boundary, the newest closed bucket is two calendar starts back.
+        let almost_sep = rchart_core::ymd_to_ts(2026, 9, 1) - 2;
+        assert!(validate_recent_tail(&[candle_at(2026, 7, 1)], almost_sep, Timeframe::MN1).is_ok());
+        assert!(
+            validate_recent_tail(&[candle_at(2026, 6, 1)], almost_sep, Timeframe::MN1).is_err()
+        );
+        // Snapshot staleness for intraday feeds is still rejected quickly.
+        let now = rchart_core::ymd_to_ts(2026, 12, 29) + 12 * 3_600_000;
+        assert!(validate_recent_tail(
+            &[Candle {
+                ts: now - 4 * 86_400_000,
+                ..candle(0, 1.0)
+            }],
+            now,
+            Timeframe::H1
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn recent_segment_wins_on_duplicate_boundary_buckets() {
+        let historical = vec![candle(100, 1.0), candle(200, 2.0)];
+        let recent = vec![candle(200, 9.0), candle(300, 3.0)];
+        let merged = merge_history_with_recent(historical, recent);
+        assert_eq!(
+            merged.iter().map(|c| c.ts).collect::<Vec<_>>(),
+            vec![100, 200, 300]
+        );
+        assert_eq!(merged[1].close, 9.0);
     }
 
     #[test]

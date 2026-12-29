@@ -1954,10 +1954,12 @@ fn workspace_dialog(ctx: &egui::Context, app: &mut crate::state::App) {
                         // create_workspace opens the dialog matching the new
                         // workspace kind (Backtest, Strategy Lab, ...) — do
                         // not override it here.
-                        app.create_workspace(
-                            app.new_workspace_name.trim().to_string(),
-                            app.new_workspace_kind,
-                        );
+                        let name = app.new_workspace_name.trim().to_string();
+                        if app.new_workspace_kind == crate::state::WorkspaceKind::Backtesting {
+                            app.open_bt_wizard(name);
+                        } else {
+                            app.create_workspace(name, app.new_workspace_kind);
+                        }
                     }
                     if btn_small(ui, "Cancel", false, true, &th).clicked() {
                         close = true;
