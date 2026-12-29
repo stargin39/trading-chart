@@ -17,6 +17,17 @@ fn warmup_bars(tf: Timeframe) -> i64 {
     }
 }
 
+/// Compute a conservative lookback that guarantees the requested number of
+/// monthly candles despite calendar months being longer than the nominal 30d.
+fn warmup_start_ms(start_ms: i64, tf: Timeframe) -> i64 {
+    let bar_ms = if tf == Timeframe::MN1 {
+        31 * 86_400_000
+    } else {
+        tf.as_secs().saturating_mul(1000)
+    };
+    start_ms.saturating_sub(warmup_bars(tf).saturating_mul(bar_ms)).max(0)
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BtSession {
     pub start_ts: i64,
@@ -159,7 +170,7 @@ impl App {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let warmup = warmup_bars(tf);
-            let from = (start_ms - warmup * tf.as_secs() * 1000).max(0);
+            let from = warmup_start_ms(start_ms, tf);
             let end = now_ms();
             let result = fetch_klines_range(&symbol, tf, from, end, 100_000)
                 .and_then(|candles| {
@@ -524,6 +535,17 @@ fn fmt_day(ms: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn monthly_warmup_uses_conservative_calendar_span() {
+        let start = rchart_core::ymd_to_ts(2026, 12, 29);
+        let from = warmup_start_ms(start, Timeframe::MN1);
+        assert_eq!(start - from, 100 * 31 * 86_400_000);
+        assert_eq!(
+            warmup_start_ms(start, Timeframe::H1),
+            start - 300 * 3_600_000
+        );
+    }
+
     #[test]
     fn monthly_backtests_use_archive_compatible_warmup() {
         assert_eq!(warmup_bars(Timeframe::MN1), 100);
