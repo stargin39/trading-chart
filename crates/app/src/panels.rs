@@ -1743,6 +1743,25 @@ pub fn status_bar(ctx: &Context, app: &mut App) {
 
                     label(ui, &txt, 11.0, true, col);
 
+                    divider(ui, &th, 24.0, 9.0);
+
+                    label(
+                        ui,
+                        &format!("{} bars", app.effective_candles_slice().len()),
+                        11.0,
+                        false,
+                        th.p.text_muted,
+                    );
+
+                    divider(ui, &th, 24.0, 9.0);
+
+                    let desc = if app.replay.active {
+                        "REPLAY".to_string()
+                    } else {
+                        app.chart_type.label().to_string()
+                    };
+
+                    label(ui, &desc, 11.0, false, th.p.text_faint);
                 });
             });
         });
