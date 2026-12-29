@@ -84,6 +84,14 @@ pub fn compute_range(app: &App, data: &[Candle], i0: usize, i1: usize) -> (f64, 
 }
 
 
+fn effective_divider_height(total_h: f32, count: usize, requested: f32) -> f32 {
+    if count <= 1 {
+        return requested.max(0.0);
+    }
+    let available = (total_h - 50.0).max(0.0) / (count - 1) as f32;
+    requested.max(0.0).min(available)
+}
+
 /// Fit saved/automatic indicator pane heights into the available chart viewport.
 /// The main pane keeps at least 50px whenever the viewport can accommodate it;
 /// sub-panes keep a 40px minimum whenever the remaining space permits.
@@ -115,9 +123,9 @@ fn normalized_sub_pane_heights(
         vec![auto; count]
     };
 
-    let desired_total: f32 = desired.iter().sum();
+    let desired_total: f64 = desired.iter().map(|h| *h as f64).sum();
     let min_total = 40.0 * count as f32;
-    if desired_total <= available && desired.iter().all(|h| *h >= 40.0) {
+    if desired_total <= available as f64 && desired.iter().all(|h| *h >= 40.0) {
         return desired;
     }
     if available < min_total {
@@ -125,14 +133,14 @@ fn normalized_sub_pane_heights(
     }
 
     let extra_available = available - min_total;
-    let weights: Vec<f32> = desired.iter().map(|h| (*h - 40.0).max(0.0)).collect();
-    let weight_total: f32 = weights.iter().sum();
-    if weight_total <= f32::EPSILON {
+    let weights: Vec<f64> = desired.iter().map(|h| (*h as f64 - 40.0).max(0.0)).collect();
+    let weight_total: f64 = weights.iter().sum();
+    if weight_total <= f64::EPSILON {
         return vec![40.0 + extra_available / count as f32; count];
     }
     weights
         .iter()
-        .map(|w| 40.0 + extra_available * (*w / weight_total))
+        .map(|w| 40.0 + extra_available * (*w / weight_total) as f32)
         .collect()
 }
 
@@ -155,7 +163,8 @@ pub fn build_geom(app: &mut App, area: Rect, data: &[Candle]) -> Geom {
         .collect();
     let m = sub_indices.len();
     let total_h = content.height().max(1.0);
-    let divider = 4.0; // drag handle thickness between panes
+    // Keep divider rectangles inside the viewport even with many sub-panes.
+    let divider = effective_divider_height(total_h, m, 4.0);
     let dividers_total = divider * (m as f32 - 1.0).max(0.0);
     let sub_h = normalized_sub_pane_heights(
         total_h,
@@ -587,6 +596,20 @@ pub fn show(ui: &mut Ui, app: &mut App) {
 #[cfg(test)]
 mod sub_pane_layout_tests {
     use super::*;
+
+    #[test]
+    fn huge_saved_heights_are_normalized_without_nan_or_infinity() {
+        let heights = normalized_sub_pane_heights(500.0, 2, &[f32::MAX, f32::MAX], 4.0);
+        assert!(heights.iter().all(|h| h.is_finite() && *h >= 40.0));
+        assert!((heights.iter().sum::<f32>() - 446.0).abs() < 1e-2);
+    }
+
+    #[test]
+    fn many_dividers_are_clamped_to_the_available_viewport() {
+        let divider = effective_divider_height(154.0, 30, 4.0);
+        assert!(divider >= 0.0);
+        assert!(divider * 29.0 <= 104.0 + 1e-4);
+    }
 
     #[test]
     fn auto_heights_are_available_to_resize_before_first_manual_drag() {
