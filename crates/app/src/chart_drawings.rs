@@ -65,6 +65,11 @@ fn point_in_triangle(point: Pos2, a: Pos2, b: Pos2, c: Pos2) -> bool {
     let cross = |p1: Pos2, p2: Pos2, p3: Pos2| {
         (p2.x - p1.x) * (p3.y - p1.y) - (p2.y - p1.y) * (p3.x - p1.x)
     };
+    let area = cross(a, b, c);
+    if !area.is_finite() || area.abs() <= 1e-4 {
+        return false;
+    }
+
     let d1 = cross(a, b, point);
     let d2 = cross(b, c, point);
     let d3 = cross(c, a, point);
@@ -673,12 +678,7 @@ pub fn hit_drawing(
                     let edge = point_seg_dist(p, a, b) <= 7.0
                         || point_seg_dist(p, b, c) <= 7.0
                         || point_seg_dist(p, c, a) <= 7.0;
-                    let s1 = (p.x - b.x) * (a.y - b.y) - (a.x - b.x) * (p.y - b.y);
-                    let s2 = (p.x - c.x) * (b.y - c.y) - (b.x - c.x) * (p.y - c.y);
-                    let s3 = (p.x - a.x) * (c.y - a.y) - (c.x - a.x) * (p.y - a.y);
-                    let inside = (s1 >= 0.0 && s2 >= 0.0 && s3 >= 0.0)
-                        || (s1 <= 0.0 && s2 <= 0.0 && s3 <= 0.0);
-                    edge || inside
+                    edge || point_in_triangle(p, a, b, c)
                 } else {
                     false
                 }
@@ -827,6 +827,21 @@ pub fn hit_drawing(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn triangle_hit_test_rejects_degenerate_filled_areas() {
+        let a = pos2(20.0, 20.0);
+        let b = pos2(80.0, 80.0);
+        let c = pos2(140.0, 140.0);
+        assert!(!point_in_triangle(pos2(80.0, 20.0), a, b, c));
+        assert!(!point_in_triangle(pos2(80.0, 80.0), a, a, a));
+        assert!(point_in_triangle(
+            pos2(80.0, 60.0),
+            pos2(20.0, 100.0),
+            pos2(140.0, 100.0),
+            pos2(80.0, 20.0),
+        ));
+    }
 
     #[test]
     fn quad_hit_test_tracks_fibonacci_channel_band_in_both_directions() {
