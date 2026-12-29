@@ -1954,6 +1954,7 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
             label(ui, "No OANDA working orders.", 9.5, false, th.p.text_muted);
         }
         let mut cancel_broker_order: Option<String> = None;
+        let mut edit_broker_order: Option<rchart_broker::BrokerPendingOrder> = None;
         for order in app.broker_pending_orders.clone() {
             let width = ui.available_width();
             let (rect, response) = ui.allocate_exact_size(vec2(width, 27.0), Sense::click());
@@ -1966,14 +1967,67 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
             ui.painter().text(pos2(rect.right() - 5.0, rect.center().y), Align2::RIGHT_CENTER,
                 order.price.map(fmt_price_auto).unwrap_or_else(|| "—".into()), font(9.5, true), th.p.text);
             ui.painter().line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0, th.p.border));
-            response.on_hover_text(format!("OANDA order #{} · right-click to cancel", order.id)).context_menu(|ui| {
+            response.on_hover_text(format!("OANDA order #{} · right-click to manage", order.id)).context_menu(|ui| {
                 label(ui, &format!("{} · #{}", order.instrument, order.id), 10.0, true, th.p.text);
                 ui.separator();
+                if matches!(order.order_type.as_str(), "LIMIT" | "STOP") && ui.button("Modify pending order…").clicked() {
+                    edit_broker_order = Some(order.clone());
+                    ui.close();
+                }
                 if ui.button("Cancel pending order").clicked() {
                     cancel_broker_order = Some(order.id.clone());
                     ui.close();
                 }
             });
+        }
+        if let Some(order) = edit_broker_order {
+            let dialog_id = Id::new(("oanda_edit_pending_order", order.id.clone()));
+            let mut quantity = ui.ctx().data(|d| d.get_temp::<String>(dialog_id.with("quantity")))
+                .unwrap_or_else(|| fmt_qty(order.quantity));
+            let mut price = ui.ctx().data(|d| d.get_temp::<String>(dialog_id.with("price")))
+                .unwrap_or_else(|| order.price.map(fmt_price_auto).unwrap_or_default());
+            let mut open = true;
+            let mut apply = false;
+            egui::Window::new(format!("Modify OANDA order · #{}", order.id))
+                .id(dialog_id)
+                .open(&mut open)
+                .resizable(false)
+                .default_width(330.0)
+                .show(ui.ctx(), |ui| {
+                    label(ui, &format!("{} · {} {}", order.instrument.replace('_', ""), order.side, order.order_type), 10.0, true, th.p.text_muted);
+                    ui.add_space(6.0);
+                    label(ui, "QUANTITY (BROKER UNITS)", 9.0, true, th.p.text_faint);
+                    ui.text_edit_singleline(&mut quantity);
+                    label(ui, "ENTRY PRICE", 9.0, true, th.p.text_faint);
+                    ui.text_edit_singleline(&mut price);
+                    ui.add_space(7.0);
+                    ui.horizontal(|ui| {
+                        apply = btn_primary(ui, "Replace order", th.p.accent, Color32::WHITE, 125.0, 28.0, true).clicked();
+                        if btn_small(ui, "Cancel", false, true, th).clicked() { open = false; }
+                    });
+                });
+            ui.ctx().data_mut(|d| {
+                d.insert_temp(dialog_id.with("quantity"), quantity.clone());
+                d.insert_temp(dialog_id.with("price"), price.clone());
+            });
+            if apply {
+                match (crate::state::parse_num(&quantity), crate::state::parse_num(&price)) {
+                    (Some(qty), Some(entry)) if qty.is_finite() && qty > 0.0 && entry.is_finite() && entry > 0.0 => {
+                        app.oanda_replace_pending_order(&order.id, &order.order_type, &order.side, qty, entry);
+                        ui.ctx().data_mut(|d| {
+                            d.remove::<String>(dialog_id.with("quantity"));
+                            d.remove::<String>(dialog_id.with("price"));
+                        });
+                    }
+                    _ => app.paper_msg = Some(("Enter a positive finite quantity and price.".into(), false)),
+                }
+            }
+            if !open {
+                ui.ctx().data_mut(|d| {
+                    d.remove::<String>(dialog_id.with("quantity"));
+                    d.remove::<String>(dialog_id.with("price"));
+                });
+            }
         }
         if let Some(id) = cancel_broker_order { app.oanda_cancel_pending_order(&id); }
     }
