@@ -336,32 +336,9 @@ impl OandaBroker {
                 "could not load OANDA trading specifications for {symbol}; order was not sent"
             ))
         })?;
-        let spec = info.contract.ok_or_else(|| {
-            BrokerError::Unsupported(format!(
-                "OANDA trading specifications are incomplete for {symbol}; order was not sent"
-            ))
-        })?;
-        if quantity + 1e-12 < spec.min_qty {
-            return Err(BrokerError::Unsupported(format!(
-                "quantity {quantity} is below OANDA minimum {} for {symbol}",
-                spec.min_qty
-            )));
-        }
-        let step = info.step_size;
-        if !step.is_finite() || step <= 0.0 {
-            return Err(BrokerError::Unsupported(format!(
-                "OANDA quantity precision is invalid for {symbol}; order was not sent"
-            )));
-        }
-        let steps = (quantity / step).round();
-        let normalized = steps * step;
-        let tolerance = (step.abs() * 1e-8).max(1e-12);
-        if (quantity - normalized).abs() > tolerance {
-            return Err(BrokerError::Unsupported(format!(
-                "quantity {quantity} does not match OANDA unit step {step} for {symbol}"
-            )));
-        }
-        Ok(())
+        validate_oanda_quantity(&info, quantity).map_err(|message| {
+            BrokerError::Unsupported(format!("{message} for {symbol}; order was not sent"))
+        })
     }
 
     fn decimal(value: f64) -> String {
@@ -414,6 +391,29 @@ fn symbol_info_from_oanda_instrument(symbol: &str, item: &Value) -> Option<Symbo
             source: "OANDA v20 instrument metadata".into(),
         }),
     })
+}
+
+/// Validate a requested quantity against the minimum and unit precision supplied
+/// by OANDA. This is intentionally separate from the network lookup for testing.
+fn validate_oanda_quantity(info: &SymbolInfo, quantity: f64) -> Result<(), String> {
+    let spec = info.contract.as_ref()
+        .ok_or_else(|| "OANDA trading specifications are incomplete".to_string())?;
+    if !quantity.is_finite() || quantity <= 0.0 {
+        return Err("quantity must be finite and positive".into());
+    }
+    if quantity + 1e-12 < spec.min_qty {
+        return Err(format!("quantity {quantity} is below OANDA minimum {}", spec.min_qty));
+    }
+    let step = info.step_size;
+    if !step.is_finite() || step <= 0.0 {
+        return Err("OANDA quantity precision is invalid".into());
+    }
+    let normalized = (quantity / step).round() * step;
+    let tolerance = (step.abs() * 1e-8).max(1e-12);
+    if (quantity - normalized).abs() > tolerance {
+        return Err(format!("quantity {quantity} does not match OANDA unit step {step}"));
+    }
+    Ok(())
 }
 
 fn oanda_receipt(value: Value) -> Result<OrderReceipt, BrokerError> {
@@ -698,6 +698,23 @@ mod execution_tests {
             "tradeUnitsPrecision": 99,
             "minimumTradeSize": "1"
         })).is_none());
+    }
+
+    #[test]
+    fn oanda_quantity_validation_enforces_minimum_and_unit_step() {
+        let item = json!({
+            "name": "EUR_USD",
+            "pipLocation": -4,
+            "displayPrecision": 5,
+            "tradeUnitsPrecision": 2,
+            "minimumTradeSize": "0.01"
+        });
+        let info = symbol_info_from_oanda_instrument("EURUSD", &item).unwrap();
+        assert!(validate_oanda_quantity(&info, 0.01).is_ok());
+        assert!(validate_oanda_quantity(&info, 1.23).is_ok());
+        assert!(validate_oanda_quantity(&info, 0.001).is_err());
+        assert!(validate_oanda_quantity(&info, 1.234).is_err());
+        assert!(validate_oanda_quantity(&info, f64::NAN).is_err());
     }
 
     #[test]
