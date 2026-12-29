@@ -1,8 +1,10 @@
 //! Market data layer for RustChart.
-//! Free public providers only:
+//! Public market-data providers:
 //!   * Binance Spot REST + WebSocket for crypto (no API key required)
-//!   * Biquote REST + polling for forex, indices, commodities and stocks (no API key)
-//! Clean-room implementation; no code or assets from any commercial terminal.
+//!   * EV Trading Labs yearly UTC OHLC archives for closed-year FX/metals/index data
+//!   * ForexSB's public Dukascopy-backed gzip archives for M1 and recent history
+//!   * Biquote REST + polling as a recent rolling-feed fallback
+//! All historical sources used here are public and independent of broker credentials.
 
 use rchart_core::{Candle, Timeframe};
 use serde::{Deserialize, Serialize};
@@ -583,8 +585,9 @@ pub fn fetch_klines(symbol: &str, tf: Timeframe, limit: usize) -> Result<Vec<Can
 }
 
 /// Fetch candles for an explicit UTC-millisecond range.
-/// Binance supports date pagination; Biquote accepts from/to but only within its
-/// provider-side rolling OHLC retention window.
+/// Crypto uses Binance date pagination. FX/metals/indices prefer the public
+/// closed-year archive, then public Dukascopy-backed recent history, then Biquote.
+/// Every source is independent of broker execution credentials.
 pub fn fetch_klines_range(
     symbol: &str,
     tf: Timeframe,
