@@ -311,6 +311,27 @@ mod tests {
     }
 
     #[test]
+    fn parses_xauusd_using_metadata_price_scale() {
+        let mut bytes = Vec::new();
+        // XAUUSD is published with priceScale=1000 and volumeScale=1.
+        for value in [10_000, 4_321_000, 4_322_000, 4_320_000, 4_321_500, 250, 20] {
+            push_i32(&mut bytes, value);
+        }
+        let bars = parse_records(
+            &bytes,
+            SymbolMeta { price_scale: 1_000.0, volume_scale: 1.0 },
+        )
+        .unwrap();
+        assert_eq!(bars.len(), 1);
+        assert_eq!(bars[0].ts, EPOCH_2000_MS + 10_000 * MINUTE_MS);
+        assert!((bars[0].open - 4_321.01).abs() < 1e-10);
+        assert!((bars[0].high - 4_322.01).abs() < 1e-10);
+        assert!((bars[0].low - 4_320.01).abs() < 1e-10);
+        assert!((bars[0].close - 4_321.51).abs() < 1e-10);
+        assert_eq!(bars[0].volume, 250.0);
+    }
+
+    #[test]
     fn parses_legacy_24_byte_records_without_spread() {
         let mut bytes = Vec::new();
         for value in [1, 2000, 2100, 1900, 2050, 50] {
