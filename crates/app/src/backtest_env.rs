@@ -309,6 +309,12 @@ impl App {
             .show(ctx, |ui| {
                 ui.set_width(340.0);
                 ui.label(label);
+                if !symbol_info(&self.symbol).is_crypto() {
+                    ui.small(format!(
+                        "Public UTC archive covers complete years through {}. Current-year history depends on the recent rolling feed.",
+                        rchart_data::evtradelabs::latest_closed_year()
+                    ));
+                }
                 ui.add_space(8.0);
                 if loading {
                     ui.horizontal(|ui| {
