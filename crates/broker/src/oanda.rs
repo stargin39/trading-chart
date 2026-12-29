@@ -193,34 +193,23 @@ impl BrokerAdapter for OandaBroker {
         Ok(out)
     }
     fn contract_spec(&self, symbol: &str) -> Option<SymbolInfo> {
-        // OANDA instrument names use underscore (EUR_USD); map from our symbol.
-        let inst = if symbol.len() == 6 {
-            format!("{}_{}", &symbol[..3], &symbol[3..])
-        } else {
-            symbol.to_string()
-        };
-        let path = format!("/v3/instruments/{}", inst);
-        let v = self.get(&path).ok()?;
-        let inst_obj = v.get("instrument")?;
-        let pip = inst_obj
-            .get("pipLocation")
-            .and_then(|x| x.as_i64())
-            .unwrap_or(-4);
-        let tick_size = 10f64.powi(pip as i32);
-        Some(SymbolInfo {
-            symbol: symbol.to_string(),
-            ticker: symbol.to_string(),
-            base: symbol[..3].to_string(),
-            quote: symbol[3..].to_string(),
-            display: symbol.to_string(),
-            description: symbol.to_string(),
-            tick_size,
-            step_size: tick_size,
-            provider: "oanda".into(),
-            class: "forex".into(),
-            exchange: "OANDA".into(),
-            contract: None,
-        })
+        if symbol.len() != 6 || !symbol.is_ascii() {
+            return None;
+        }
+        let instrument = Self::instrument_name(symbol);
+        // OANDA v20 exposes instrument metadata through the account-scoped
+        // instruments endpoint, not /v3/instruments/{name}.
+        let path = format!(
+            "/v3/accounts/{}/instruments?instruments={}",
+            self.account_id, instrument
+        );
+        let value = self.get(&path).ok()?;
+        let item = value
+            .get("instruments")?
+            .as_array()?
+            .iter()
+            .find(|item| item.get("name").and_then(Value::as_str) == Some(instrument.as_str()))?;
+        symbol_info_from_oanda_instrument(symbol, item)
     }
     fn last_price(&self, symbol: &str) -> Option<f64> {
         let inst = if symbol.len() == 6 {
@@ -339,6 +328,19 @@ impl OandaBroker {
         }
     }
 
+    /// Fail closed when OANDA instrument metadata is unavailable or the requested
+    /// units do not satisfy the broker's minimum size and precision.
+    fn validate_instrument_quantity(&self, symbol: &str, quantity: f64) -> Result<(), BrokerError> {
+        let info = <Self as BrokerAdapter>::contract_spec(self, symbol).ok_or_else(|| {
+            BrokerError::Unsupported(format!(
+                "could not load OANDA trading specifications for {symbol}; order was not sent"
+            ))
+        })?;
+        validate_oanda_quantity(&info, quantity).map_err(|message| {
+            BrokerError::Unsupported(format!("{message} for {symbol}; order was not sent"))
+        })
+    }
+
     fn decimal(value: f64) -> String {
         let mut s = format!("{value:.8}");
         while s.contains('.') && s.ends_with('0') {
@@ -349,6 +351,68 @@ impl OandaBroker {
         }
         s
     }
+}
+
+/// Convert the account-scoped OANDA v20 instrument payload into app metadata.
+/// Price precision and unit precision are independent fields at OANDA.
+fn symbol_info_from_oanda_instrument(symbol: &str, item: &Value) -> Option<SymbolInfo> {
+    if symbol.len() != 6 || !symbol.is_ascii() {
+        return None;
+    }
+    let display_precision = item.get("displayPrecision").and_then(Value::as_u64)?;
+    let units_precision = item.get("tradeUnitsPrecision").and_then(Value::as_u64)?;
+    let min_qty = item
+        .get("minimumTradeSize")
+        .and_then(|v| v.as_str().and_then(|s| s.parse::<f64>().ok()).or_else(|| v.as_f64()))?;
+    if display_precision > 10 || units_precision > 10 || !min_qty.is_finite() || min_qty <= 0.0 {
+        return None;
+    }
+    let tick_size = 10_f64.powi(-(display_precision as i32));
+    let step_size = 10_f64.powi(-(units_precision as i32));
+    let display = item.get("displayName").and_then(Value::as_str).unwrap_or(symbol).to_string();
+    Some(SymbolInfo {
+        symbol: symbol.to_string(),
+        ticker: symbol.to_string(),
+        base: symbol[..3].to_string(),
+        quote: symbol[3..].to_string(),
+        display: display.clone(),
+        description: display,
+        tick_size,
+        step_size,
+        provider: "oanda".into(),
+        class: "forex".into(),
+        exchange: "OANDA".into(),
+        contract: Some(rchart_data::ContractSpec {
+            contract_size: 1.0,
+            // One tradable price tick for one base unit, expressed in quote currency.
+            tick_value: tick_size,
+            min_qty,
+            source: "OANDA v20 instrument metadata".into(),
+        }),
+    })
+}
+
+/// Validate a requested quantity against the minimum and unit precision supplied
+/// by OANDA. This is intentionally separate from the network lookup for testing.
+fn validate_oanda_quantity(info: &SymbolInfo, quantity: f64) -> Result<(), String> {
+    let spec = info.contract.as_ref()
+        .ok_or_else(|| "OANDA trading specifications are incomplete".to_string())?;
+    if !quantity.is_finite() || quantity <= 0.0 {
+        return Err("quantity must be finite and positive".into());
+    }
+    if quantity + 1e-12 < spec.min_qty {
+        return Err(format!("quantity {quantity} is below OANDA minimum {}", spec.min_qty));
+    }
+    let step = info.step_size;
+    if !step.is_finite() || step <= 0.0 {
+        return Err("OANDA quantity precision is invalid".into());
+    }
+    let normalized = (quantity / step).round() * step;
+    let tolerance = (step.abs() * 1e-8).max(1e-12);
+    if (quantity - normalized).abs() > tolerance {
+        return Err(format!("quantity {quantity} does not match OANDA unit step {step}"));
+    }
+    Ok(())
 }
 
 fn oanda_receipt(value: Value) -> Result<OrderReceipt, BrokerError> {
@@ -410,6 +474,7 @@ impl BrokerExecution for OandaBroker {
     fn submit_order(&mut self, request: OrderRequest) -> Result<OrderReceipt, BrokerError> {
         request.validate()?;
         self.ensure_demo_execution(&request.account, request.environment)?;
+        self.validate_instrument_quantity(&request.symbol, request.quantity)?;
 
         let order_type = match request.order_type {
             BrokerOrderType::Market => "MARKET",
@@ -544,6 +609,7 @@ impl BrokerExecution for OandaBroker {
         if request.order_type == BrokerOrderType::Market {
             return Err(BrokerError::Unsupported("a pending order can only be replaced by a limit or stop order".into()));
         }
+        self.validate_instrument_quantity(&request.symbol, request.quantity)?;
         let order_type = match request.order_type {
             BrokerOrderType::Limit => "LIMIT",
             BrokerOrderType::Stop => "STOP",
@@ -594,6 +660,61 @@ impl BrokerExecution for OandaBroker {
 #[cfg(test)]
 mod execution_tests {
     use super::*;
+
+    #[test]
+    fn oanda_instrument_uses_independent_price_and_unit_precision() {
+        let item = json!({
+            "name": "EUR_USD",
+            "displayName": "EUR/USD",
+            "pipLocation": -4,
+            "displayPrecision": 5,
+            "tradeUnitsPrecision": 0,
+            "minimumTradeSize": "1"
+        });
+        let info = symbol_info_from_oanda_instrument("EURUSD", &item).unwrap();
+        assert_eq!(info.tick_size, 0.00001);
+        assert_eq!(info.step_size, 1.0);
+        let spec = info.contract.unwrap();
+        assert_eq!(spec.min_qty, 1.0);
+        assert_eq!(spec.tick_value, 0.00001);
+    }
+
+    #[test]
+    fn oanda_instrument_supports_fractional_units_and_rejects_bad_metadata() {
+        let item = json!({
+            "name": "ABC_DEF",
+            "pipLocation": -2,
+            "displayPrecision": 3,
+            "tradeUnitsPrecision": 2,
+            "minimumTradeSize": "0.01"
+        });
+        let info = symbol_info_from_oanda_instrument("ABCDEF", &item).unwrap();
+        assert_eq!(info.tick_size, 0.001);
+        assert_eq!(info.step_size, 0.01);
+        assert!(symbol_info_from_oanda_instrument("EURUSD", &json!({
+            "pipLocation": -4,
+            "displayPrecision": 5,
+            "tradeUnitsPrecision": 99,
+            "minimumTradeSize": "1"
+        })).is_none());
+    }
+
+    #[test]
+    fn oanda_quantity_validation_enforces_minimum_and_unit_step() {
+        let item = json!({
+            "name": "EUR_USD",
+            "pipLocation": -4,
+            "displayPrecision": 5,
+            "tradeUnitsPrecision": 2,
+            "minimumTradeSize": "0.01"
+        });
+        let info = symbol_info_from_oanda_instrument("EURUSD", &item).unwrap();
+        assert!(validate_oanda_quantity(&info, 0.01).is_ok());
+        assert!(validate_oanda_quantity(&info, 1.23).is_ok());
+        assert!(validate_oanda_quantity(&info, 0.001).is_err());
+        assert!(validate_oanda_quantity(&info, 1.234).is_err());
+        assert!(validate_oanda_quantity(&info, f64::NAN).is_err());
+    }
 
     #[test]
     fn decimal_format_is_plain_and_trimmed() {
