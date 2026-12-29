@@ -119,12 +119,12 @@ fn order_ticket_dialog(ctx: &egui::Context, app: &mut App) {
         .title_bar(false)
         .collapsible(false)
         .resizable(true)
-        .default_size([430.0, 720.0])
-        .min_size([360.0, 420.0])
+        .default_size([520.0, 760.0])
+        .min_size([420.0, 480.0])
         .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
         .frame(window_frame(&th))
         .show(ctx, |ui| {
-            header(ui, "Order Ticket · Paper Trading", &th, &mut close);
+            header(ui, "New Order · Paper Account", &th, &mut close);
             ui.label(
                 RichText::new("This ticket sends simulated orders to the selected Paper account.")
                     .size(10.5)
