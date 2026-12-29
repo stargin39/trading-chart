@@ -1623,7 +1623,9 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
             if apply_volume {
                 if let Some(qty) = crate::state::parse_num(&volume) {
                     app.resize_paper_position(pos.id, qty);
-                    ui.ctx().data_mut(|d| d.insert_temp(Id::new(("position_volume_open", pos.id)), false));
+                    if app.paper_msg.as_ref().is_some_and(|(_, ok)| *ok) {
+                        ui.ctx().data_mut(|d| d.insert_temp(Id::new(("position_volume_open", pos.id)), false));
+                    }
                 } else {
                     app.paper_msg = Some(("Enter a valid positive volume".into(), false));
                 }
