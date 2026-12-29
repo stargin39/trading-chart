@@ -197,7 +197,9 @@ fn parse_archive_value(value: &Value) -> Result<Vec<Candle>, String> {
         if !valid_ohlc(open, high, low, close) {
             continue;
         }
-        let volume = number(row.get("v")).unwrap_or(0.0);
+        let Some(volume) = number(row.get("v")) else {
+            continue;
+        };
         if volume < 0.0 {
             continue;
         }
@@ -230,17 +232,29 @@ fn decode_gzip(bytes: &[u8]) -> Result<Vec<Candle>, String> {
     parse_archive_value(&value)
 }
 
+fn validate_year(candles: &[Candle], year: i32) -> Result<(), String> {
+    let start = rchart_core::ymd_to_ts(year, 1, 1);
+    let end = rchart_core::ymd_to_ts(year + 1, 1, 1);
+    if candles.is_empty() || candles.iter().any(|c| c.ts < start || c.ts >= end) {
+        return Err(format!("EV archive returned candles outside calendar year {year}"));
+    }
+    Ok(())
+}
+
 fn load_year(symbol: &str, timeframe: &str, year: i32) -> Result<Vec<Candle>, String> {
     let path = cache_path(symbol, timeframe, year);
     if let Ok(bytes) = std::fs::read(&path) {
         if let Ok(candles) = decode_gzip(&bytes) {
-            return Ok(candles);
+            if validate_year(&candles, year).is_ok() {
+                return Ok(candles);
+            }
         }
         let _ = std::fs::remove_file(&path);
     }
 
     let bytes = download_year(symbol, timeframe, year)?;
     let candles = decode_gzip(&bytes)?;
+    validate_year(&candles, year)?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("EV archive cache directory failed: {e}"))?;
@@ -348,6 +362,20 @@ mod tests {
         assert!((bars[0].low - 1.0991).abs() < 1e-10);
         assert!((bars[0].close - 1.1006).abs() < 1e-10);
         assert_eq!(bars[0].volume, 123.0);
+    }
+
+    #[test]
+    fn rejects_archive_rows_outside_the_requested_calendar_year() {
+        let bars = vec![Candle {
+            ts: rchart_core::ymd_to_ts(2024, 12, 31),
+            open: 1.0,
+            high: 1.0,
+            low: 1.0,
+            close: 1.0,
+            volume: 1.0,
+        }];
+        assert!(validate_year(&bars, 2024).is_ok());
+        assert!(validate_year(&bars, 2025).is_err());
     }
 
     #[test]
