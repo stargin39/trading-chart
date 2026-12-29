@@ -706,8 +706,8 @@ fn paper_history_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
             }
         });
         let needle = filter.trim().to_ascii_lowercase();
-        let matching: Vec<&String> = app.broker_history.iter()
-            .filter(|item| needle.is_empty() || item.to_ascii_lowercase().contains(&needle))
+        let matching: Vec<&rchart_broker::BrokerTransaction> = app.broker_history.iter()
+            .filter(|item| item.matches_filter(&needle))
             .collect();
         label(ui, &format!("{} matching transactions", matching.len()), 9.0, false, th.p.text_faint);
         for item in matching.iter().take(100) {
@@ -719,7 +719,7 @@ fn paper_history_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
             ui.painter().text(
                 pos2(rect.left() + 5.0, rect.center().y),
                 Align2::LEFT_CENTER,
-                item.as_str(),
+                &item.summary(),
                 font(9.0, false),
                 th.p.text,
             );
@@ -2227,7 +2227,7 @@ fn broker_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
                             label(ui, "No transaction history returned.", 9.5, false, th.p.text_muted);
                         } else {
                             for item in app.broker_history.iter().take(12) {
-                                label(ui, item, 9.0, false, th.p.text_muted);
+                                label(ui, &item.summary(), 9.0, false, th.p.text_muted);
                                 hsep(ui, th);
                             }
                         }
