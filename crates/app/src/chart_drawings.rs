@@ -537,9 +537,35 @@ pub fn draw_drawing(
 
     if selected {
         let handle_fill = Color32::from_rgb(255, 255, 255);
-        for q in &sp {
+        let is_position = matches!(
+            d.kind,
+            DrawingKind::LongPosition | DrawingKind::ShortPosition
+        );
+        let handle_count = if is_position { sp.len().min(3) } else { sp.len() };
+        for q in sp.iter().take(handle_count) {
             p.circle_filled(*q, 4.6, handle_fill);
             p.circle_stroke(*q, 4.6, Stroke::new(1.6, color));
+        }
+        if is_position && sp.len() >= 2 {
+            let left = sp[0].x.min(sp[1].x);
+            let right0 = sp[0].x.max(sp[1].x);
+            let right = if right0 - left < 24.0 {
+                (left + 130.0).min(plot.right())
+            } else {
+                right0.min(plot.right())
+            };
+            let q = pos2(right, sp[0].y);
+            p.rect_filled(
+                Rect::from_center_size(q, vec2(9.0, 9.0)),
+                CornerRadius::same(1),
+                handle_fill,
+            );
+            p.rect_stroke(
+                Rect::from_center_size(q, vec2(9.0, 9.0)),
+                CornerRadius::same(1),
+                Stroke::new(1.6, color),
+                StrokeKind::Inside,
+            );
         }
     }
 }
@@ -565,9 +591,26 @@ pub fn hit_drawing(
             .find(|d| d.id == sel && d.visible && !d.locked)
         {
             let sp = screen_pts(geom, data, tf, d);
-            for (i, q) in sp.iter().enumerate() {
+            let is_position = matches!(
+                d.kind,
+                DrawingKind::LongPosition | DrawingKind::ShortPosition
+            );
+            let handle_count = if is_position { sp.len().min(3) } else { sp.len() };
+            for (i, q) in sp.iter().take(handle_count).enumerate() {
                 if (p - *q).length() <= 8.0 {
                     return Some((d.id, Some(i)));
+                }
+            }
+            if is_position && sp.len() >= 2 {
+                let left = sp[0].x.min(sp[1].x);
+                let right0 = sp[0].x.max(sp[1].x);
+                let right = if right0 - left < 24.0 {
+                    (left + 130.0).min(geom.plot.right())
+                } else {
+                    right0.min(geom.plot.right())
+                };
+                if (p - pos2(right, sp[0].y)).length() <= 9.0 {
+                    return Some((d.id, Some(3)));
                 }
             }
         }
