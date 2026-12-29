@@ -3,7 +3,7 @@
 use crate::dialogs::Dialog;
 use crate::theme::{Theme, ThemeMode};
 use crate::tools::{Tool, ToolGroup};
-use rchart_broker::{BrokerAdapter, CredentialStore, OandaBroker};
+use rchart_broker::{BrokerAdapter, BrokerTransaction, CredentialStore, OandaBroker};
 use rchart_core::{
     evaluate_alerts, fmt_price, fmt_price_auto, fmt_qty, merge_live_candle, Alert, AlertCondition,
     BacktestReport, Candle, ChartPoint, Drawing, DrawingKind, DrawingStore, Fill, IndicatorDef,
@@ -779,7 +779,7 @@ pub struct App {
     pub broker_balance: f64,
     pub broker_equity: f64,
     pub broker_positions: Vec<String>,
-    pub broker_history: Vec<String>,
+    pub broker_history: Vec<BrokerTransaction>,
     // risk settings
     pub stale_threshold_ms: i64,
     pub max_risk_per_trade: f64,
