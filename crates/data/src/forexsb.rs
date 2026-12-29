@@ -63,35 +63,33 @@ fn is_fresh(path: &PathBuf, ttl: Duration) -> bool {
         .unwrap_or(false)
 }
 
-fn cached_download(url: &str, path: PathBuf, ttl: Duration) -> Result<Vec<u8>, String> {
-    if is_fresh(&path, ttl) {
-        if let Ok(bytes) = std::fs::read(&path) {
-            if !bytes.is_empty() {
-                return Ok(bytes);
-            }
-        }
+fn decode_payload(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    if bytes.is_empty() {
+        return Err("ForexSB returned an empty payload".into());
     }
-
-    let bytes = download(url)?;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("ForexSB cache directory failed: {e}"))?;
+    // Depending on how the HTTP layer handles `Content-Encoding: gzip`, the
+    // response body may arrive still gzip-framed or already decompressed.
+    // Accept both so a valid .lb.gz / JSON payload is never decoded twice.
+    if !bytes.starts_with(&[0x1f, 0x8b]) {
+        return Ok(bytes.to_vec());
     }
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, &bytes)
-        .map_err(|e| format!("ForexSB cache write failed: {e}"))?;
-    std::fs::rename(&tmp, &path)
-        .map_err(|e| format!("ForexSB cache commit failed: {e}"))?;
-    Ok(bytes)
-}
-
-fn decode_gzip(bytes: &[u8]) -> Result<Vec<u8>, String> {
     let mut decoder = GzDecoder::new(Cursor::new(bytes));
     let mut decoded = Vec::new();
     decoder
         .read_to_end(&mut decoded)
         .map_err(|e| format!("ForexSB gzip decode failed: {e}"))?;
     Ok(decoded)
+}
+
+fn write_cache(path: &PathBuf, bytes: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("ForexSB cache directory failed: {e}"))?;
+    }
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, bytes).map_err(|e| format!("ForexSB cache write failed: {e}"))?;
+    std::fs::rename(&tmp, path).map_err(|e| format!("ForexSB cache commit failed: {e}"))?;
+    Ok(())
 }
 
 fn number(value: Option<&Value>) -> Option<f64> {
@@ -109,14 +107,8 @@ struct SymbolMeta {
     volume_scale: f64,
 }
 
-fn load_symbol_meta(symbol: &str) -> Result<SymbolMeta, String> {
-    let path = crate::cache_dir().join("forexsb").join("premium.json.gz");
-    let bytes = cached_download(
-        META_URL,
-        path,
-        Duration::from_secs(7 * 24 * 60 * 60),
-    )?;
-    let json = decode_gzip(&bytes)?;
+fn parse_symbol_meta(bytes: &[u8], symbol: &str) -> Result<SymbolMeta, String> {
+    let json = decode_payload(bytes)?;
     let value: Value = serde_json::from_slice(&json)
         .map_err(|e| format!("ForexSB metadata JSON decode failed: {e}"))?;
     let item = value
@@ -128,7 +120,27 @@ fn load_symbol_meta(symbol: &str) -> Result<SymbolMeta, String> {
     let volume_scale = number(item.get("volumeScale"))
         .filter(|v| *v > 0.0)
         .unwrap_or(1.0);
-    Ok(SymbolMeta { price_scale, volume_scale })
+    Ok(SymbolMeta {
+        price_scale,
+        volume_scale,
+    })
+}
+
+fn load_symbol_meta(symbol: &str) -> Result<SymbolMeta, String> {
+    let path = crate::cache_dir().join("forexsb").join("premium.json.gz");
+    let ttl = Duration::from_secs(7 * 24 * 60 * 60);
+    if is_fresh(&path, ttl) {
+        if let Ok(bytes) = std::fs::read(&path) {
+            if let Ok(meta) = parse_symbol_meta(&bytes, symbol) {
+                return Ok(meta);
+            }
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+    let bytes = download(META_URL)?;
+    let meta = parse_symbol_meta(&bytes, symbol)?;
+    write_cache(&path, &bytes)?;
+    Ok(meta)
 }
 
 fn period_for(tf: Timeframe) -> (u8, bool) {
@@ -149,20 +161,42 @@ fn data_path(symbol: &str, period: u8) -> PathBuf {
         .join(format!("{symbol}{period}.lb.gz"))
 }
 
-fn load_bars(symbol: &str, period: u8, meta: SymbolMeta) -> Result<Vec<Candle>, String> {
-    let url = format!("{DATA_URL}/{symbol}{period}.lb.gz");
-    let path = data_path(symbol, period);
-    let bytes = cached_download(&url, path, Duration::from_secs(12 * 60 * 60))?;
-    let raw = decode_gzip(&bytes)?;
+/// Decode and validate a cached or freshly downloaded bar payload.
+fn decode_bars(bytes: &[u8], meta: SymbolMeta) -> Result<Vec<Candle>, String> {
+    let raw = decode_payload(bytes)?;
     parse_records(&raw, meta)
 }
 
+fn load_bars(symbol: &str, period: u8, meta: SymbolMeta) -> Result<Vec<Candle>, String> {
+    let url = format!("{DATA_URL}/{symbol}{period}.lb.gz");
+    let path = data_path(symbol, period);
+    let ttl = Duration::from_secs(12 * 60 * 60);
+    if is_fresh(&path, ttl) {
+        if let Ok(bytes) = std::fs::read(&path) {
+            if let Ok(candles) = decode_bars(&bytes, meta) {
+                return Ok(candles);
+            }
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+    let bytes = download(&url)?;
+    let candles = decode_bars(&bytes, meta)?;
+    write_cache(&path, &bytes)?;
+    Ok(candles)
+}
+
 fn read_i32(bytes: &[u8], offset: usize) -> i32 {
-    i32::from_le_bytes(bytes[offset..offset + 4].try_into().expect("four-byte field"))
+    i32::from_le_bytes(
+        bytes[offset..offset + 4]
+            .try_into()
+            .expect("four-byte field"),
+    )
 }
 
 fn valid_ohlc(open: f64, high: f64, low: f64, close: f64) -> bool {
-    [open, high, low, close].iter().all(|p| p.is_finite() && *p > 0.0)
+    [open, high, low, close]
+        .iter()
+        .all(|p| p.is_finite() && *p > 0.0)
         && high >= open.max(close)
         && low <= open.min(close)
         && high >= low
@@ -210,7 +244,14 @@ fn parse_with_record_size(
             return None;
         }
         let volume = volume_raw as f64 / meta.volume_scale;
-        out.push(Candle { ts, open, high, low, close, volume });
+        out.push(Candle {
+            ts,
+            open,
+            high,
+            low,
+            close,
+            volume,
+        });
         previous_ts = Some(ts);
     }
     Some(out)
@@ -249,29 +290,48 @@ pub fn fetch_klines_range(
     let symbol = symbol.to_ascii_uppercase();
     let meta = load_symbol_meta(&symbol)?;
     let (period, needs_aggregation) = period_for(tf);
-    let mut candles = load_bars(&symbol, period, meta)?;
-
-    if needs_aggregation {
-        candles = rchart_core::candles::aggregate(&candles, tf);
-    }
-    let earliest = candles.first().map(|c| c.ts).unwrap_or(0);
-    let latest = candles.last().map(|c| c.ts).unwrap_or(0);
-    if start_ms < earliest {
+    let source = load_bars(&symbol, period, meta)?;
+    let earliest = source.first().map(|c| c.ts).unwrap_or(0);
+    let latest = source.last().map(|c| c.ts).unwrap_or(0);
+    // For aggregated candles, start from the beginning of the target bucket so
+    // the first weekly/monthly/hourly candle is built from the whole bucket
+    // instead of only the tail after `start_ms`.
+    let range_start = if needs_aggregation {
+        rchart_core::align_ts(start_ms, tf)
+    } else {
+        start_ms
+    };
+    if range_start < earliest {
         return Err(format!(
             "ForexSB {symbol} {tf:?} history starts at UTC {}; requested start is earlier",
             rchart_core::fmt::fmt_utc_date(earliest)
         ));
     }
-    let selected: Vec<Candle> = candles
+    let bars: Vec<Candle> = source
         .into_iter()
-        .filter(|c| c.ts >= start_ms && c.ts < end_ms)
+        .filter(|c| c.ts >= range_start && c.ts < end_ms)
         .collect();
-    if selected.is_empty() {
+    if bars.is_empty() {
         return Err(format!(
-            "ForexSB returned no {tf:?} candles for {symbol}; available UTC range ends at {}",
+            "ForexSB returned no {tf:?} candles for {symbol} in the requested UTC range; available history is {} to {}",
+            rchart_core::fmt::fmt_utc_date(earliest),
             rchart_core::fmt::fmt_utc_date(latest)
         ));
     }
+    let mut selected = if needs_aggregation {
+        rchart_core::candles::aggregate(&bars, tf)
+    } else {
+        bars
+    };
+    // Never hand back a candle that is still forming at the requested right
+    // edge (including the current bucket of a rolling feed).
+    selected.retain(|c| crate::evtradelabs::aggregated_bucket_is_complete(c, tf, end_ms));
+    if selected.is_empty() {
+        return Err(format!(
+            "ForexSB returned no {tf:?} candles for {symbol} in the requested UTC range"
+        ));
+    }
+    selected.sort_by_key(|c| c.ts);
     if selected.len() > max_candles {
         return Err(format!(
             "ForexSB range contains {} candles, above the backtest limit of {max_candles}",
@@ -298,7 +358,10 @@ mod tests {
         }
         let bars = parse_records(
             &bytes,
-            SymbolMeta { price_scale: 100_000.0, volume_scale: 1.0 },
+            SymbolMeta {
+                price_scale: 100_000.0,
+                volume_scale: 1.0,
+            },
         )
         .unwrap();
         assert_eq!(bars.len(), 1);
@@ -319,7 +382,10 @@ mod tests {
         }
         let bars = parse_records(
             &bytes,
-            SymbolMeta { price_scale: 1_000.0, volume_scale: 1.0 },
+            SymbolMeta {
+                price_scale: 1_000.0,
+                volume_scale: 1.0,
+            },
         )
         .unwrap();
         assert_eq!(bars.len(), 1);
@@ -339,13 +405,76 @@ mod tests {
         }
         let bars = parse_records(
             &bytes,
-            SymbolMeta { price_scale: 1000.0, volume_scale: 1.0 },
+            SymbolMeta {
+                price_scale: 1000.0,
+                volume_scale: 1.0,
+            },
         )
         .unwrap();
         assert_eq!(bars.len(), 1);
         assert_eq!(bars[0].ts, EPOCH_2000_MS + MINUTE_MS);
         assert_eq!(bars[0].open, 2.0);
         assert_eq!(bars[0].volume, 50.0);
+    }
+
+    #[test]
+    fn corrupt_cached_metadata_and_bar_payloads_are_rejected() {
+        assert!(parse_symbol_meta(b"not json", "XAUUSD").is_err());
+        assert!(parse_symbol_meta(br#"{"XAUUSD":{"priceScale":0}}"#, "XAUUSD").is_err());
+        assert!(parse_symbol_meta(br#"{"EURUSD":{"priceScale":100000}}"#, "XAUUSD").is_err());
+        let meta = SymbolMeta {
+            price_scale: 1000.0,
+            volume_scale: 1.0,
+        };
+        // Truncated / garbage cache files fail instead of yielding bars.
+        assert!(decode_bars(b"garbage", meta).is_err());
+        assert!(decode_bars(&[0x1f, 0x8b, 0x00], meta).is_err());
+        // Valid record with broken OHLC ordering is rejected.
+        let mut bad = Vec::new();
+        for value in [1i32, 1000, 900, 1100, 1000, 10, 0] {
+            bad.extend_from_slice(&value.to_le_bytes());
+        }
+        assert!(decode_bars(&bad, meta).is_err());
+        // Timestamp regression/duplicate within a cached payload is rejected.
+        let mut duplicate = Vec::new();
+        for _ in 0..2 {
+            for value in [1i32, 1000, 1100, 900, 1050, 10, 0] {
+                duplicate.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+        assert!(decode_bars(&duplicate, meta).is_err());
+        // A raw gzip payload with valid records is accepted.
+        use flate2::write::GzEncoder;
+        use flate2::Compression;
+        use std::io::Write;
+        let mut raw = Vec::new();
+        for value in [1i32, 1000, 1100, 900, 1050, 10, 0] {
+            raw.extend_from_slice(&value.to_le_bytes());
+        }
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(&raw).unwrap();
+        let gz = encoder.finish().unwrap();
+        assert_eq!(decode_bars(&gz, meta).unwrap().len(), 1);
+        assert_eq!(decode_bars(&raw, meta).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn decodes_plain_and_gzip_payloads_without_double_decoding() {
+        use flate2::write::GzEncoder;
+        use flate2::Compression;
+        use std::io::Write;
+
+        let plain = b"{\"XAUUSD\":{\"priceScale\":1000}}";
+        assert_eq!(decode_payload(plain).unwrap(), plain);
+
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(plain).unwrap();
+        let gz = encoder.finish().unwrap();
+        assert!(gz.starts_with(&[0x1f, 0x8b]));
+        assert_eq!(decode_payload(&gz).unwrap(), plain);
+
+        assert!(decode_payload(&[]).is_err());
+        assert!(decode_payload(&[0x1f, 0x8b, 0x00]).is_err());
     }
 
     #[test]

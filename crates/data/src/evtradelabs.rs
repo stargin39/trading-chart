@@ -40,34 +40,37 @@ pub fn archive_end_exclusive_ms() -> i64 {
     rchart_core::ymd_to_ts(current_utc_year(), 1, 1)
 }
 
+/// Whether the public closed-year archive lists this chart symbol or alias.
+pub fn supports_symbol(symbol: &str) -> bool {
+    archive_symbol(symbol).is_some()
+}
+
 fn archive_symbol(symbol: &str) -> Option<&'static str> {
     match symbol.to_ascii_uppercase().as_str() {
-        "XAUUSD" | "XAGUSD" | "EURUSD" | "GBPUSD" | "USDJPY" | "EURGBP"
-        | "GBPJPY" | "AUDUSD" | "USDCHF" | "DJ" | "NQ" | "SP500" | "BRENT"
-        | "WTI" | "DAX" | "FTSE" | "NIKKEI" | "BTCUSD" | "ETHUSD" => {
-            Some(match symbol.to_ascii_uppercase().as_str() {
-                "XAUUSD" => "XAUUSD",
-                "XAGUSD" => "XAGUSD",
-                "EURUSD" => "EURUSD",
-                "GBPUSD" => "GBPUSD",
-                "USDJPY" => "USDJPY",
-                "EURGBP" => "EURGBP",
-                "GBPJPY" => "GBPJPY",
-                "AUDUSD" => "AUDUSD",
-                "USDCHF" => "USDCHF",
-                "DJ" => "DJ",
-                "NQ" => "NQ",
-                "SP500" => "SP500",
-                "BRENT" => "BRENT",
-                "WTI" => "WTI",
-                "DAX" => "DAX",
-                "FTSE" => "FTSE",
-                "NIKKEI" => "NIKKEI",
-                "BTCUSD" => "BTCUSD",
-                "ETHUSD" => "ETHUSD",
-                _ => unreachable!(),
-            })
-        }
+        "XAUUSD" | "XAGUSD" | "EURUSD" | "GBPUSD" | "USDJPY" | "EURGBP" | "GBPJPY" | "AUDUSD"
+        | "USDCHF" | "DJ" | "NQ" | "SP500" | "BRENT" | "WTI" | "DAX" | "FTSE" | "NIKKEI"
+        | "BTCUSD" | "ETHUSD" => Some(match symbol.to_ascii_uppercase().as_str() {
+            "XAUUSD" => "XAUUSD",
+            "XAGUSD" => "XAGUSD",
+            "EURUSD" => "EURUSD",
+            "GBPUSD" => "GBPUSD",
+            "USDJPY" => "USDJPY",
+            "EURGBP" => "EURGBP",
+            "GBPJPY" => "GBPJPY",
+            "AUDUSD" => "AUDUSD",
+            "USDCHF" => "USDCHF",
+            "DJ" => "DJ",
+            "NQ" => "NQ",
+            "SP500" => "SP500",
+            "BRENT" => "BRENT",
+            "WTI" => "WTI",
+            "DAX" => "DAX",
+            "FTSE" => "FTSE",
+            "NIKKEI" => "NIKKEI",
+            "BTCUSD" => "BTCUSD",
+            "ETHUSD" => "ETHUSD",
+            _ => unreachable!(),
+        }),
         // Common chart aliases used by this app.
         "US30" => Some("DJ"),
         "USTEC" => Some("NQ"),
@@ -112,14 +115,20 @@ fn download_year(symbol: &str, timeframe: &str, year: i32) -> Result<Vec<u8>, St
                 response
                     .into_reader()
                     .read_to_end(&mut bytes)
-                    .map_err(|e| format!("EV archive read failed for {symbol} {timeframe} {year}: {e}"))?;
+                    .map_err(|e| {
+                        format!("EV archive read failed for {symbol} {timeframe} {year}: {e}")
+                    })?;
                 if bytes.is_empty() {
-                    return Err(format!("EV archive returned an empty file for {symbol} {timeframe} {year}"));
+                    return Err(format!(
+                        "EV archive returned an empty file for {symbol} {timeframe} {year}"
+                    ));
                 }
                 return Ok(bytes);
             }
             Err(ureq::Error::Status(404, _)) => {
-                return Err(format!("EV archive has no {symbol} {timeframe} data for {year}"));
+                return Err(format!(
+                    "EV archive has no {symbol} {timeframe} data for {year}"
+                ));
             }
             Err(error) => {
                 last_error = format!("{error}");
@@ -130,7 +139,9 @@ fn download_year(symbol: &str, timeframe: &str, year: i32) -> Result<Vec<u8>, St
         }
     }
 
-    Err(format!("EV archive request failed for {symbol} {timeframe} {year}: {last_error}"))
+    Err(format!(
+        "EV archive request failed for {symbol} {timeframe} {year}: {last_error}"
+    ))
 }
 
 fn number(value: Option<&Value>) -> Option<f64> {
@@ -151,7 +162,9 @@ fn timestamp_seconds(value: Option<&Value>) -> Option<i64> {
 }
 
 fn valid_ohlc(open: f64, high: f64, low: f64, close: f64) -> bool {
-    [open, high, low, close].iter().all(|p| p.is_finite() && *p > 0.0)
+    [open, high, low, close]
+        .iter()
+        .all(|p| p.is_finite() && *p > 0.0)
         && high >= open.max(close)
         && low <= open.min(close)
         && high >= low
@@ -203,7 +216,14 @@ fn parse_archive_value(value: &Value) -> Result<Vec<Candle>, String> {
         if volume < 0.0 {
             continue;
         }
-        candles.push(Candle { ts, open, high, low, close, volume });
+        candles.push(Candle {
+            ts,
+            open,
+            high,
+            low,
+            close,
+            volume,
+        });
     }
 
     if rows.is_empty() || candles.len() * 10 < rows.len() * 9 {
@@ -236,7 +256,9 @@ fn validate_year(candles: &[Candle], year: i32) -> Result<(), String> {
     let start = rchart_core::ymd_to_ts(year, 1, 1);
     let end = rchart_core::ymd_to_ts(year + 1, 1, 1);
     if candles.is_empty() || candles.iter().any(|c| c.ts < start || c.ts >= end) {
-        return Err(format!("EV archive returned candles outside calendar year {year}"));
+        return Err(format!(
+            "EV archive returned candles outside calendar year {year}"
+        ));
     }
     Ok(())
 }
@@ -260,10 +282,8 @@ fn load_year(symbol: &str, timeframe: &str, year: i32) -> Result<Vec<Candle>, St
             .map_err(|e| format!("EV archive cache directory failed: {e}"))?;
     }
     let tmp = path.with_extension("json.gz.tmp");
-    std::fs::write(&tmp, &bytes)
-        .map_err(|e| format!("EV archive cache write failed: {e}"))?;
-    std::fs::rename(&tmp, &path)
-        .map_err(|e| format!("EV archive cache commit failed: {e}"))?;
+    std::fs::write(&tmp, &bytes).map_err(|e| format!("EV archive cache write failed: {e}"))?;
+    std::fs::rename(&tmp, &path).map_err(|e| format!("EV archive cache commit failed: {e}"))?;
     Ok(candles)
 }
 
@@ -276,10 +296,16 @@ fn aggregation_start_ms(tf: Timeframe, start_ms: i64, needs_aggregation: bool) -
     }
 }
 
-/// Whether an aggregated calendar candle is complete at the requested right edge.
-fn aggregated_bucket_is_complete(candle: &Candle, tf: Timeframe, end_ms: i64) -> bool {
+/// Whether an aggregated target candle is complete at the requested right edge.
+///
+/// Range endpoints from the UI are inclusive milliseconds (`23:59:59.999`), so
+/// a bucket ending at the next UTC midnight counts as complete with a 1 ms
+/// tolerance. ForexSB/Biquote aggregate intraday and daily candles too, so this
+/// applies to every timeframe they build from a lower source timeframe.
+pub(crate) fn aggregated_bucket_is_complete(candle: &Candle, tf: Timeframe, end_ms: i64) -> bool {
+    let inclusive_end = end_ms.saturating_add(1);
     match tf {
-        Timeframe::W1 => candle.ts + 7 * 86_400_000 <= end_ms,
+        Timeframe::W1 => candle.ts.saturating_add(7 * 86_400_000) <= inclusive_end,
         Timeframe::MN1 => {
             let (year, month, _) = rchart_core::ts_to_ymd(candle.ts);
             let (next_year, next_month) = if month == 12 {
@@ -287,9 +313,9 @@ fn aggregated_bucket_is_complete(candle: &Candle, tf: Timeframe, end_ms: i64) ->
             } else {
                 (year, month + 1)
             };
-            rchart_core::ymd_to_ts(next_year, next_month, 1) <= end_ms
+            rchart_core::ymd_to_ts(next_year, next_month, 1) <= inclusive_end
         }
-        _ => true,
+        _ => candle.ts.saturating_add(tf.as_secs().saturating_mul(1000)) <= inclusive_end,
     }
 }
 
@@ -308,8 +334,8 @@ pub fn fetch_klines_range(
     if start_ms < 0 || end_ms <= start_ms || max_candles == 0 {
         return Err("Invalid EV archive range".into());
     }
-    let symbol = archive_symbol(symbol)
-        .ok_or_else(|| format!("EV archive does not list {symbol}"))?;
+    let symbol =
+        archive_symbol(symbol).ok_or_else(|| format!("EV archive does not list {symbol}"))?;
     if tf == Timeframe::M1 {
         return Err(
             "EV Trading Labs marks M1 archives as account-only; using the public ForexSB M1 feed instead".into()
@@ -323,7 +349,9 @@ pub fn fetch_klines_range(
         ));
     }
     if rchart_core::ts_to_ymd(start_ms).0 < MIN_YEAR {
-        return Err(format!("EV archive coverage starts no earlier than {MIN_YEAR}"));
+        return Err(format!(
+            "EV archive coverage starts no earlier than {MIN_YEAR}"
+        ));
     }
 
     let effective_end = end_ms.min(cutoff_ms);
@@ -399,23 +427,55 @@ mod tests {
     fn excludes_incomplete_week_and_month_at_range_end() {
         let week = Candle {
             ts: rchart_core::ymd_to_ts(2024, 1, 1),
-            open: 1.0, high: 1.0, low: 1.0, close: 1.0, volume: 1.0,
+            open: 1.0,
+            high: 1.0,
+            low: 1.0,
+            close: 1.0,
+            volume: 1.0,
         };
         let month = Candle {
             ts: rchart_core::ymd_to_ts(2024, 2, 1),
             ..week
         };
         assert!(!aggregated_bucket_is_complete(
-            &week, Timeframe::W1, rchart_core::ymd_to_ts(2024, 1, 5)
+            &week,
+            Timeframe::W1,
+            rchart_core::ymd_to_ts(2024, 1, 5)
         ));
         assert!(aggregated_bucket_is_complete(
-            &week, Timeframe::W1, rchart_core::ymd_to_ts(2024, 1, 8)
+            &week,
+            Timeframe::W1,
+            rchart_core::ymd_to_ts(2024, 1, 8)
+        ));
+        // Inclusive UI range end one millisecond before the next midnight.
+        assert!(aggregated_bucket_is_complete(
+            &week,
+            Timeframe::W1,
+            rchart_core::ymd_to_ts(2024, 1, 8) - 1
+        ));
+        let h1 = Candle {
+            ts: rchart_core::ymd_to_ts(2024, 1, 1) + 3_600_000,
+            ..week
+        };
+        assert!(!aggregated_bucket_is_complete(
+            &h1,
+            Timeframe::H1,
+            rchart_core::ymd_to_ts(2024, 1, 1) + 5_400_000
+        ));
+        assert!(aggregated_bucket_is_complete(
+            &h1,
+            Timeframe::H1,
+            rchart_core::ymd_to_ts(2024, 1, 1) + 7_200_000
         ));
         assert!(!aggregated_bucket_is_complete(
-            &month, Timeframe::MN1, rchart_core::ymd_to_ts(2024, 2, 29)
+            &month,
+            Timeframe::MN1,
+            rchart_core::ymd_to_ts(2024, 2, 29)
         ));
         assert!(aggregated_bucket_is_complete(
-            &month, Timeframe::MN1, rchart_core::ymd_to_ts(2024, 3, 1)
+            &month,
+            Timeframe::MN1,
+            rchart_core::ymd_to_ts(2024, 3, 1)
         ));
     }
 
@@ -457,6 +517,9 @@ mod tests {
         assert_eq!(archive_symbol("US500"), Some("SP500"));
         assert_eq!(archive_symbol("USTEC"), Some("NQ"));
         assert_eq!(archive_symbol("UNKNOWN"), None);
+        assert!(supports_symbol("XAUUSD"));
+        assert!(supports_symbol("US500"));
+        assert!(!supports_symbol("AAPL"));
     }
 
     #[test]
