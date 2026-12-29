@@ -157,19 +157,21 @@ pub enum RightTab {
 }
 
 impl RightTab {
+    /// The right dock is an execution workspace, not a symbol-details panel.
+    /// Keep the user-facing order stable: open trades, closed trades, alerts, account.
     pub const ALL: [RightTab; 4] = [
-        RightTab::Details,
         RightTab::Paper,
         RightTab::History,
+        RightTab::Alerts,
         RightTab::Broker,
     ];
     pub fn label(self) -> &'static str {
         match self {
             RightTab::Details => "Details",
             RightTab::Alerts => "Alerts",
-            RightTab::Paper => "Paper",
+            RightTab::Paper => "Trade",
             RightTab::History => "History",
-            RightTab::Broker => "Broker",
+            RightTab::Broker => "Account",
         }
     }
 }
@@ -405,7 +407,7 @@ pub struct PersistedLayout {
 impl Default for PersistedLayout {
     fn default() -> Self {
         Self {
-            version: 3,
+            version: 4,
             theme: ThemeMode::Dark,
             symbol: "BTCUSDT".to_string(),
             timeframe: Timeframe::H1,
@@ -432,8 +434,8 @@ impl Default for PersistedLayout {
             max_risk_per_trade: 0.02,
             daily_loss_limit: 0.05,
             margin_call_threshold: 100.0,
-            right_tab: RightTab::Details,
-            right_open: false,
+            right_tab: RightTab::Paper,
+            right_open: true,
             magnet: false,
             show_grid: true,
             log_scale: false,
@@ -1130,8 +1132,9 @@ impl App {
                 .saturating_add(1),
         );
         self.paper_balance_input = fmt_balance_input(self.paper.initial_balance);
-        self.right_tab = l.right_tab;
-        self.right_open = l.right_open;
+        // v4 introduces the Trade-first dock; migrate existing v3 layouts once.
+        self.right_tab = if l.version < 4 { RightTab::Paper } else { l.right_tab };
+        self.right_open = if l.version < 4 { true } else { l.right_open };
         self.magnet = l.magnet;
         self.show_grid = l.show_grid;
         self.log_scale = l.log_scale;
@@ -1176,7 +1179,7 @@ impl App {
             self.paper_accounts[self.active_paper] = self.paper.clone();
         }
         let layout = PersistedLayout {
-            version: 3,
+            version: 4,
             theme: self.th.mode,
             symbol: self.symbol.clone(),
             timeframe: self.timeframe,
@@ -1652,7 +1655,21 @@ impl App {
             };
             let had_positions = !self.paper.positions.is_empty();
             let had_orders = !self.paper.orders.is_empty();
+            let history_before = self.paper.history.len();
             self.paper.on_price(symbol, h, l, last, ts);
+            let new_fills = self.paper.history.get(history_before..).unwrap_or(&[]).to_vec();
+            for fill in new_fills {
+                let sound = match fill.kind.as_str() {
+                    "sl" => Some(crate::sounds::SoundKind::StopLoss),
+                    "tp" | "tp_partial" => Some(crate::sounds::SoundKind::TakeProfit),
+                    "order" | "open" => Some(crate::sounds::SoundKind::OrderFilled),
+                    "close" | "partial_close" => Some(crate::sounds::SoundKind::PositionClosed),
+                    _ => None,
+                };
+                if let Some(sound) = sound {
+                    crate::sounds::play(sound);
+                }
+            }
             if had_positions || had_orders {
                 self.mark_dirty();
             }
@@ -1678,6 +1695,7 @@ impl App {
                 let color = self.th.p.warning;
                 self.record_alert_history(sym.clone(), text.clone(), ts);
                 self.toast_colored(text, color);
+                crate::sounds::play(crate::sounds::SoundKind::PriceAlert);
                 self.mark_dirty();
             }
         }
@@ -1863,7 +1881,7 @@ impl App {
             self.mark_dirty();
         }
         if play_sound {
-            play_alert_sound();
+            crate::sounds::play(crate::sounds::SoundKind::DrawingAlert);
         }
     }
 }
@@ -2439,6 +2457,9 @@ impl App {
         match res {
             Some(msg) => {
                 self.paper_msg = Some((msg.clone(), true));
+                if matches!(self.paper_type, OrderType::Market) {
+                    crate::sounds::play(crate::sounds::SoundKind::OrderFilled);
+                }
                 self.toast(msg);
                 self.mark_dirty();
                 // Make sure price updates reach this symbol even if it is not
@@ -2454,13 +2475,46 @@ impl App {
     }
 
     pub fn close_paper_position(&mut self, id: u64) {
-        let Some(price) = self.current_price() else {
+        let Some(pos) = self.paper.positions.iter().find(|p| p.id == id).cloned() else {
             return;
         };
         let ts = now_ms();
+        let Some(price) = self.symbol_price(&pos.symbol).filter(|p| p.is_finite() && *p > 0.0) else {
+            self.paper_msg = Some(("No valid quote is available for this position".into(), false));
+            return;
+        };
+        if self.paper.quote_is_stale(&pos.symbol, ts, self.stale_threshold_ms.max(1)) {
+            self.paper_msg = Some(("Position quote is stale; wait for a fresh price before closing".into(), false));
+            return;
+        }
         if self.paper.close_position(id, price, ts) {
+            self.paper_msg = Some(("Paper position closed".into(), true));
+            crate::sounds::play(crate::sounds::SoundKind::PositionClosed);
             self.mark_dirty();
             self.toast("Paper position closed");
+        }
+    }
+
+    pub fn partial_close_paper_position(&mut self, id: u64, qty: f64) {
+        let Some(pos) = self.paper.positions.iter().find(|p| p.id == id).cloned() else {
+            return;
+        };
+        let ts = now_ms();
+        let Some(price) = self.symbol_price(&pos.symbol).filter(|p| p.is_finite() && *p > 0.0) else {
+            self.paper_msg = Some(("No valid quote is available for this position".into(), false));
+            return;
+        };
+        if self.paper.quote_is_stale(&pos.symbol, ts, self.stale_threshold_ms.max(1)) {
+            self.paper_msg = Some(("Position quote is stale; wait for a fresh price before closing".into(), false));
+            return;
+        }
+        if self.paper.close_position_partial(id, qty, price, ts) {
+            self.paper_msg = Some(("Partial close completed".into(), true));
+            crate::sounds::play(crate::sounds::SoundKind::PositionClosed);
+            self.mark_dirty();
+            self.toast("Partial close");
+        } else {
+            self.paper_msg = Some(("Invalid partial quantity".into(), false));
         }
     }
 
@@ -2475,26 +2529,95 @@ impl App {
         }
     }
 
+    pub fn resize_paper_position(&mut self, id: u64, new_qty: f64) {
+        let Some(pos) = self.paper.positions.iter().find(|p| p.id == id).cloned() else {
+            return;
+        };
+        if !new_qty.is_finite() || new_qty <= 0.0 {
+            self.paper_msg = Some(("Volume must be a positive number".into(), false));
+            return;
+        }
+        let contract = PaperContract::new(&pos.symbol);
+        if let Err(msg) = validate_contract_qty(contract.spec.as_ref(), new_qty) {
+            self.paper_msg = Some((msg, false));
+            return;
+        }
+        let ts = now_ms();
+        let Some(price) = self.symbol_price(&pos.symbol).filter(|p| p.is_finite() && *p > 0.0) else {
+            self.paper_msg = Some(("No valid quote is available for this position".into(), false));
+            return;
+        };
+        if self.paper.quote_is_stale(&pos.symbol, ts, self.stale_threshold_ms.max(1)) {
+            self.paper_msg = Some(("Position quote is stale; wait for a fresh price before resizing".into(), false));
+            return;
+        }
+        if new_qty > pos.qty {
+            let added_notional = (new_qty - pos.qty) * price;
+            let available = self.paper_available();
+            if !added_notional.is_finite() || added_notional > available + 1e-6 {
+                self.paper_msg = Some((
+                    format!(
+                        "Not enough paper buying power: increase needs {} USD, available {} USD",
+                        fmt_price(added_notional.max(0.0), 2),
+                        fmt_price(available, 2)
+                    ),
+                    false,
+                ));
+                return;
+            }
+        }
+        if self.paper.resize_position(id, new_qty, price, ts) {
+            self.paper_msg = Some(("Position volume updated".into(), true));
+            if new_qty < pos.qty {
+                crate::sounds::play(crate::sounds::SoundKind::PositionClosed);
+            }
+            self.mark_dirty();
+            self.toast("Position volume updated");
+        } else {
+            self.paper_msg = Some(("Invalid volume or the new average entry conflicts with SL/TP".into(), false));
+        }
+    }
+
     /// Close every open paper position at its latest known price.
     pub fn close_all_paper(&mut self) {
         let positions = self.paper.positions.clone();
         let ts = now_ms();
         let mut closed = 0usize;
-        for p in positions {
-            if let Some(price) = self.symbol_price(&p.symbol) {
-                if self.paper.close_position(p.id, price, ts) {
+        let mut skipped_stale = 0usize;
+        for pos in positions {
+            if self.paper.quote_is_stale(&pos.symbol, ts, self.stale_threshold_ms.max(1)) {
+                skipped_stale += 1;
+                continue;
+            }
+            if let Some(price) = self
+                .symbol_price(&pos.symbol)
+                .filter(|p| p.is_finite() && *p > 0.0)
+            {
+                if self.paper.close_position(pos.id, price, ts) {
                     closed += 1;
                 }
             }
         }
         if closed > 0 {
+            crate::sounds::play(crate::sounds::SoundKind::PositionClosed);
             self.mark_dirty();
             self.toast(format!(
-                "Closed {closed} paper position{}",
-                if closed == 1 { "" } else { "s" }
+                "Closed {closed} paper position{}{}",
+                if closed == 1 { "" } else { "s" },
+                if skipped_stale > 0 {
+                    format!(" · skipped {skipped_stale} with stale quotes")
+                } else {
+                    String::new()
+                }
             ));
+        } else if skipped_stale > 0 {
+            self.paper_msg = Some((
+                format!("No positions closed: {skipped_stale} quote(s) are stale"),
+                false,
+            ));
+            self.toast("Waiting for fresh prices before closing positions");
         } else {
-            self.toast("No live prices to close positions");
+            self.toast("No fresh live prices available to close positions");
         }
     }
 
@@ -2536,6 +2659,14 @@ impl App {
     /// Reset the paper account while preserving its audit history.
     pub fn reset_paper(&mut self, initial_balance: f64) {
         self.close_all_paper();
+        // Never discard still-open positions when their symbols lack fresh exit quotes.
+        if !self.paper.positions.is_empty() {
+            self.paper_msg = Some((
+                "Account reset cancelled: close all remaining positions after fresh quotes arrive".into(),
+                false,
+            ));
+            return;
+        }
         if !self.paper.reset(initial_balance, now_ms()) {
             self.paper_msg = Some(("Starting balance must be a positive number".into(), false));
             return;
@@ -2948,45 +3079,6 @@ pub fn parse_num(s: &str) -> Option<f64> {
 
 pub fn optional_num(s: &str) -> Option<f64> {
     parse_num(s).filter(|v| *v > 0.0)
-}
-
-/// Play a short system notification sound without blocking the market-data loop.
-fn play_alert_sound() {
-    #[cfg(target_os = "linux")]
-    {
-        if std::process::Command::new("canberra-gtk-play")
-            .args(["--id", "bell"])
-            .spawn()
-            .is_ok()
-        {
-            return;
-        }
-        for path in [
-            "/usr/share/sounds/freedesktop/stereo/bell.oga",
-            "/usr/share/sounds/freedesktop/stereo/message.oga",
-        ] {
-            if std::path::Path::new(path).exists()
-                && std::process::Command::new("paplay")
-                    .arg(path)
-                    .spawn()
-                    .is_ok()
-            {
-                return;
-            }
-        }
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let _ = std::process::Command::new("afplay")
-            .arg("/System/Library/Sounds/Ping.aiff")
-            .spawn();
-    }
-    #[cfg(target_os = "windows")]
-    {
-        let _ = std::process::Command::new("powershell")
-            .args(["-NoProfile", "-Command", "[console]::beep(880,180)"])
-            .spawn();
-    }
 }
 
 /// Register the bold family (DejaVu Sans Bold if present on the system, else egui default).

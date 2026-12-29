@@ -342,25 +342,48 @@ pub fn fetch_klines_cached(
         return fetch_klines(symbol, tf, limit);
     };
 
-    let fresh = if symbol_info(symbol).is_crypto() {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis() as i64)
-            .unwrap_or(last_ts);
-        if now > last_ts {
-            let bar_ms = tf.as_secs() * 1000;
-            let start = refresh_start_ms(last_ts, now, bar_ms, 100_000);
-            binance::fetch_klines_range(symbol, tf, start, now, 100_000)?
-        } else {
-            Vec::new()
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis().min(i64::MAX as u128) as i64)
+        .unwrap_or(last_ts);
+    let bar_ms = tf.as_secs().saturating_mul(1000).max(1);
+    let is_crypto = symbol_info(symbol).is_crypto();
+    // Binance kline streams keep crypto candles current between REST refreshes.
+    // Biquote only streams tickers, not candles, so its cached OHLC bars must
+    // still be refreshed even when the latest candle belongs to the current TF.
+    if cached_crypto_tail_is_fresh(is_crypto, now, last_ts, bar_ms) {
+        return Ok(merge_candle_cache(Vec::new(), cached, limit));
+    }
+
+    let fresh = if is_crypto {
+        let start = refresh_start_ms(last_ts, now, bar_ms, 100_000);
+        match binance::fetch_klines_range(symbol, tf, start, now, 100_000) {
+            Ok(candles) => candles,
+            Err(error) => {
+                eprintln!("Using cached {symbol} candles after Binance refresh failed: {error}");
+                Vec::new()
+            }
         }
     } else {
         // Biquote currently exposes only a latest-bars endpoint, not start/end
         // pagination. Refresh the tail and preserve the older cached candles.
-        fetch_klines(symbol, tf, 3)?
+        match fetch_klines(symbol, tf, 3) {
+            Ok(candles) => candles,
+            Err(error) => {
+                eprintln!("Using cached {symbol} candles after market-data refresh failed: {error}");
+                Vec::new()
+            }
+        }
     };
 
     Ok(merge_candle_cache(fresh, cached, limit))
+}
+
+
+/// Whether a recent cached candle tail can be reused without a REST refresh.
+/// Only crypto has a live kline stream; other providers stream ticks only.
+fn cached_crypto_tail_is_fresh(is_crypto: bool, now: i64, last_ts: i64, bar_ms: i64) -> bool {
+    is_crypto && now.saturating_sub(last_ts) <= bar_ms.saturating_add(30_000)
 }
 
 /// Start timestamp for a cache-refresh backfill.
@@ -705,6 +728,13 @@ pub fn asset_classes() -> Vec<(&'static str, &'static str)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_crypto_with_live_klines_skips_a_recent_rest_refresh() {
+        assert!(cached_crypto_tail_is_fresh(true, 1_000_000, 970_000, 60_000));
+        assert!(!cached_crypto_tail_is_fresh(false, 1_000_000, 970_000, 60_000));
+        assert!(!cached_crypto_tail_is_fresh(true, 1_000_000, 900_000, 60_000));
+    }
 
     fn candle(ts: i64, close: f64) -> Candle {
         Candle {

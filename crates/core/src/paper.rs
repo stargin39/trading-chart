@@ -578,6 +578,75 @@ impl PaperAccount {
         true
     }
 
+    /// Resize an open paper position at the current market price.
+    /// Reductions are realized as partial closes; increases are added at market
+    /// and the position entry is recalculated as a quantity-weighted average.
+    pub fn resize_position(&mut self, id: u64, new_qty: f64, price: f64, ts: Ts) -> bool {
+        if !new_qty.is_finite() || new_qty <= 0.0 || !price.is_finite() || price <= 0.0 {
+            return false;
+        }
+        let Some(pos) = self.positions.iter().find(|p| p.id == id).cloned() else {
+            return false;
+        };
+        if (new_qty - pos.qty).abs() <= 1e-12 {
+            return true;
+        }
+        if new_qty < pos.qty {
+            return self.close_position_partial(id, pos.qty - new_qty, price, ts);
+        }
+        if !pos.qty.is_finite() || pos.qty <= 0.0 || !pos.entry.is_finite() || pos.entry <= 0.0 {
+            return false;
+        }
+        let added = new_qty - pos.qty;
+        let average_entry = (pos.entry * pos.qty + price * added) / new_qty;
+        if !average_entry.is_finite()
+            || average_entry <= 0.0
+            || !valid_sl_tp(pos.side, average_entry, pos.stop_loss, pos.take_profit)
+        {
+            return false;
+        }
+        // Existing unfilled targets must remain beyond the new weighted entry.
+        let ladder_valid = pos.take_profits.iter().filter(|target| !target.hit).all(|target| {
+            match pos.side {
+                Side::Buy => target.price > average_entry,
+                Side::Sell => target.price < average_entry,
+            }
+        });
+        if !ladder_valid {
+            return false;
+        }
+        let Some(idx) = self.positions.iter().position(|p| p.id == id) else {
+            return false;
+        };
+        let allocation_scale = new_qty / pos.qty;
+        if !allocation_scale.is_finite()
+            || pos.take_profits.iter().any(|target| {
+                !target.hit && !(target.qty * allocation_scale).is_finite()
+            })
+        {
+            return false;
+        }
+        self.positions[idx].qty = new_qty;
+        self.positions[idx].entry = average_entry;
+        for target in self.positions[idx].take_profits.iter_mut().filter(|target| !target.hit) {
+            target.qty *= allocation_scale;
+        }
+        reconcile_take_profit_allocations(&mut self.positions[idx]);
+        let fill_id = self.next_id();
+        self.history.push(Fill {
+            id: fill_id,
+            symbol: pos.symbol,
+            side: pos.side,
+            qty: added,
+            price,
+            ts,
+            pnl: 0.0,
+            kind: "add".to_string(),
+            note: Some(format!("Position volume increased to {}", crate::fmt::fmt_qty(new_qty))),
+        });
+        true
+    }
+
     /// Process a price update / candle range for `symbol`:
     /// 1. Trigger pending orders touched by the range (fill at order price).
     /// 2. Check SL/TP of open positions using high/low; stop loss is checked
@@ -1123,6 +1192,76 @@ mod tests {
 
     fn acct() -> PaperAccount {
         PaperAccount::new(10_000.0)
+    }
+
+    #[test]
+    fn resize_position_adds_at_market_and_reduces_with_realized_pnl() {
+        let mut a = acct();
+        let id = a
+            .place_market(BTC, Side::Buy, 2.0, 100.0, 1, Some(90.0), Some(130.0))
+            .expect("open position");
+
+        assert!(a.resize_position(id, 3.0, 110.0, 2));
+        let p = a.positions.iter().find(|p| p.id == id).unwrap();
+        let expected_entry = (2.0 * 100.0 + 1.0 * 110.0) / 3.0;
+        assert!((p.qty - 3.0).abs() < 1e-12);
+        assert!((p.entry - expected_entry).abs() < 1e-12);
+        assert_eq!(p.stop_loss, Some(90.0));
+        assert_eq!(p.take_profit, Some(130.0));
+        assert_eq!(a.history.last().unwrap().kind, "add");
+        assert_eq!(a.history.last().unwrap().qty, 1.0);
+
+        assert!(a.resize_position(id, 1.5, 120.0, 3));
+        let p = a.positions.iter().find(|p| p.id == id).unwrap();
+        assert!((p.qty - 1.5).abs() < 1e-12);
+        assert!((a.balance - (10_000.0 + (120.0 - expected_entry) * 1.5)).abs() < 1e-9);
+        assert_eq!(a.history.last().unwrap().kind, "partial_close");
+    }
+
+    #[test]
+    fn resize_position_scales_remaining_tp_allocations_and_preserves_direction() {
+        let mut a = acct();
+        let id = a
+            .place_market_with_ladder(
+                BTC,
+                Side::Buy,
+                2.0,
+                100.0,
+                1,
+                Some(90.0),
+                None,
+                vec![(120.0, 0.5), (130.0, 1.5)],
+            )
+            .expect("open position");
+
+        assert!(a.resize_position(id, 4.0, 110.0, 2));
+        let p = a.positions.iter().find(|p| p.id == id).unwrap();
+        assert!((p.take_profits[0].qty - 1.0).abs() < 1e-12);
+        assert!((p.take_profits[1].qty - 3.0).abs() < 1e-12);
+
+        let before = a.positions.clone();
+        let history_before = a.history.clone();
+        // A very high add price would move the average entry beyond both targets.
+        assert!(!a.resize_position(id, 5.0, 500.0, 3));
+        assert_eq!(a.positions, before);
+        assert_eq!(a.history, history_before);
+    }
+
+    #[test]
+    fn resize_position_rejects_invalid_or_sl_tp_conflicting_changes_without_mutation() {
+        let mut a = acct();
+        let id = a
+            .place_market(BTC, Side::Buy, 1.0, 100.0, 1, Some(95.0), Some(108.0))
+            .expect("open position");
+        let before_positions = a.positions.clone();
+        let before_history = a.history.clone();
+
+        assert!(!a.resize_position(id, 0.0, 110.0, 2));
+        assert!(!a.resize_position(id, f64::NAN, 110.0, 2));
+        // Adding at 120 would move the weighted average beyond the long TP.
+        assert!(!a.resize_position(id, 2.0, 120.0, 2));
+        assert_eq!(a.positions, before_positions);
+        assert_eq!(a.history, before_history);
     }
 
     #[test]

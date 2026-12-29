@@ -27,7 +27,7 @@ use egui::{
     Order, Painter, Rect, Response, Sense, Stroke, TopBottomPanel, ViewportCommand,
 };
 
-use rchart_core::{fmt_price, fmt_utc_datetime, AlertCondition, Timeframe};
+use rchart_core::{fmt_utc_datetime, Timeframe};
 
 use rchart_data::symbol_info;
 
@@ -685,27 +685,21 @@ pub fn top_bar(ctx: &Context, app: &mut App) {
                     app.ind_query.clear();
                 }
 
-                // ---- alert
-
-                let alert_resp =
-                    glyph_button(ui, &th, "Alert", false, false, !compact, |p, r, fg, bg| {
+                let alert_resp = glyph_button(
+                    ui,
+                    &th,
+                    "Alert",
+                    app.dialog == Dialog::Alerts,
+                    false,
+                    !compact,
+                    |p, r, fg, bg| {
                         paint_icon(p, Icon::Bell, r, fg, bg, 1.4);
-                    });
+                    },
+                );
 
                 if alert_resp.clicked() {
-                    if let Some(p) = app.current_price() {
-                        let dec = symbol_info(&app.symbol).price_decimals();
-
-                        app.alert_price_input = fmt_price(p, dec).replace(',', "");
-                    } else {
-                        app.alert_price_input.clear();
-                    }
-
-                    app.alert_message_input.clear();
-
-                    app.alert_condition = AlertCondition::Crossing;
-
-                    app.dialog = Dialog::Alert;
+                    // One bell opens the alert center; creation is available inside it.
+                    app.dialog = Dialog::Alerts;
                 }
 
                 // ---- replay
@@ -875,21 +869,6 @@ pub fn top_bar(ctx: &Context, app: &mut App) {
                         }
                     }
 
-                    if flat_icon_btn(
-                        ui,
-                        &th,
-                        Icon::Bell,
-                        "Alerts",
-                        app.dialog == Dialog::Alerts,
-                        true,
-                        30.0,
-                    )
-                    .clicked()
-                    {
-                        // Open the standalone alerts window, like the risk
-                        // calculator button; the highlight tracks the dialog.
-                        app.dialog = Dialog::Alerts;
-                    }
                 });
             });
         });
