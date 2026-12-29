@@ -118,6 +118,33 @@ impl BrokerAdapter for OandaBroker {
         }
         Ok(out)
     }
+    fn open_trades(&self) -> Result<Vec<crate::BrokerPosition>, BrokerError> {
+        let path = format!("/v3/accounts/{}/openTrades", self.account_id);
+        let value = self.get(&path)?;
+        let number = |object: &Value, key: &str| object.get(key)
+            .and_then(|v| v.as_str().and_then(|s| s.parse::<f64>().ok()).or_else(|| v.as_f64()));
+        let mut trades = Vec::new();
+        if let Some(items) = value.get("trades").and_then(Value::as_array) {
+            for trade in items {
+                let id = trade.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+                let instrument = trade.get("instrument").and_then(Value::as_str).unwrap_or("").to_string();
+                let units = number(trade, "currentUnits").unwrap_or(0.0);
+                if id.is_empty() || instrument.is_empty() || units == 0.0 { continue; }
+                let stop_loss = trade.get("stopLossOrder").and_then(|v| number(v, "price"));
+                let take_profit = trade.get("takeProfitOrder").and_then(|v| number(v, "price"));
+                trades.push(crate::BrokerPosition {
+                    id,
+                    instrument,
+                    units,
+                    entry_price: number(trade, "price").unwrap_or(0.0),
+                    unrealized_pl: number(trade, "unrealizedPL").unwrap_or(0.0),
+                    stop_loss,
+                    take_profit,
+                });
+            }
+        }
+        Ok(trades)
+    }
     fn history(&self) -> Result<Vec<crate::BrokerTransaction>, BrokerError> {
         let path = format!("/v3/accounts/{}/transactions", self.account_id);
         let value = self.get(&path)?;
