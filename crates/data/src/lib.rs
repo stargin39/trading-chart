@@ -12,6 +12,7 @@ use std::sync::OnceLock;
 
 pub mod binance;
 pub mod biquote;
+pub mod evtradelabs;
 pub use binance::StreamEvent;
 
 /// Raw catalog embedded at compile time (symbol, ticker, names, tick size, provider…).
@@ -599,7 +600,15 @@ pub fn fetch_klines_range(
     if info.is_crypto() {
         binance::fetch_klines_range(symbol, tf, start_ms, end_ms, max_candles)
     } else {
-        biquote::fetch_klines_range(symbol, tf, start_ms, end_ms, max_candles)
+        match evtradelabs::fetch_klines_range(symbol, tf, start_ms, end_ms, max_candles) {
+            Ok(candles) => Ok(candles),
+            Err(archive_error) => biquote::fetch_klines_range(
+                symbol, tf, start_ms, end_ms, max_candles
+            )
+            .map_err(|rolling_error| format!(
+                "Public historical archive: {archive_error}. Recent rolling feed: {rolling_error}"
+            )),
+        }
     }
 }
 
