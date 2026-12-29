@@ -13,6 +13,7 @@ use std::sync::OnceLock;
 pub mod binance;
 pub mod biquote;
 pub mod evtradelabs;
+pub mod forexsb;
 pub use binance::StreamEvent;
 
 /// Raw catalog embedded at compile time (symbol, ticker, names, tick size, provider…).
@@ -600,14 +601,114 @@ pub fn fetch_klines_range(
     if info.is_crypto() {
         binance::fetch_klines_range(symbol, tf, start_ms, end_ms, max_candles)
     } else {
-        match evtradelabs::fetch_klines_range(symbol, tf, start_ms, end_ms, max_candles) {
-            Ok(candles) => Ok(candles),
-            Err(archive_error) => biquote::fetch_klines_range(
-                symbol, tf, start_ms, end_ms, max_candles
+        fetch_public_market_range(symbol, tf, start_ms, end_ms, max_candles)
+    }
+}
+
+const ARCHIVE_GAP_TOLERANCE_MS: i64 = 8 * 86_400_000;
+
+fn validate_recent_segment(
+    candles: &[Candle],
+    cutoff_ms: i64,
+    end_ms: i64,
+    tf: Timeframe,
+) -> Result<(), String> {
+    let first = candles.first().map(|c| c.ts).ok_or("Recent provider returned no candles")?;
+    let last = candles.last().map(|c| c.ts).ok_or("Recent provider returned no candles")?;
+    if first > cutoff_ms + ARCHIVE_GAP_TOLERANCE_MS {
+        return Err(format!(
+            "Recent feed starts at {}, leaving a gap after the closed-year archive",
+            rchart_core::fmt_utc_date(first)
+        ));
+    }
+    let tail_tolerance = match tf {
+        Timeframe::MN1 => 35 * 86_400_000,
+        Timeframe::W1 => 9 * 86_400_000,
+        Timeframe::D1 => 3 * 86_400_000,
+        _ => 3 * 86_400_000,
+    };
+    if end_ms.saturating_sub(last) > tail_tolerance {
+        return Err(format!(
+            "Recent feed ends at {}, too far before the requested end",
+            rchart_core::fmt_utc_date(last)
+        ));
+    }
+    Ok(())
+}
+
+fn fetch_public_market_range(
+    symbol: &str,
+    tf: Timeframe,
+    start_ms: i64,
+    end_ms: i64,
+    max_candles: usize,
+) -> Result<Vec<Candle>, String> {
+    let cutoff_ms = evtradelabs::archive_end_exclusive_ms();
+
+    // A range wholly inside a closed year prefers the deep UTC archive. M1 is
+    // account-only at that provider, so ForexSB is tried next for recent M1.
+    if end_ms <= cutoff_ms {
+        return evtradelabs::fetch_klines_range(symbol, tf, start_ms, end_ms, max_candles)
+            .or_else(|archive_error| {
+                forexsb::fetch_klines_range(symbol, tf, start_ms, end_ms, max_candles)
+                    .map_err(|recent_error| format!(
+                        "Historical archive: {archive_error}. Dukascopy recent archive: {recent_error}"
+                    ))
+            });
+    }
+
+    // Current-year-only ranges use the public Dukascopy file, then Biquote's
+    // rolling feed if the requested dates are outside that file's retention.
+    if start_ms >= cutoff_ms {
+        return forexsb::fetch_klines_range(symbol, tf, start_ms, end_ms, max_candles)
+            .or_else(|archive_error| {
+                biquote::fetch_klines_range(symbol, tf, start_ms, end_ms, max_candles)
+                    .map_err(|rolling_error| format!(
+                        "Dukascopy archive: {archive_error}. Biquote rolling feed: {rolling_error}"
+                    ))
+            });
+    }
+
+    // Cross-year ranges combine the public closed-year archive with the current
+    // no-login Dukascopy feed. This avoids silently omitting the current year.
+    match evtradelabs::fetch_klines_range(symbol, tf, start_ms, cutoff_ms, max_candles) {
+        Ok(mut historical) => {
+            if historical.len() >= max_candles {
+                return Err(format!(
+                    "Closed-year archive already exceeds the backtest candle limit ({max_candles}); shorten the range or use a higher timeframe."
+                ));
+            }
+            let remaining = max_candles - historical.len();
+            let recent = forexsb::fetch_klines_range(
+                symbol, tf, cutoff_ms, end_ms, remaining
             )
-            .map_err(|rolling_error| format!(
-                "Public historical archive: {archive_error}. Recent rolling feed: {rolling_error}"
-            )),
+            .or_else(|archive_error| {
+                biquote::fetch_klines_range(symbol, tf, cutoff_ms, end_ms, remaining)
+                    .map_err(|rolling_error| format!(
+                        "Dukascopy current-year archive: {archive_error}. Biquote rolling feed: {rolling_error}"
+                    ))
+            })?;
+            validate_recent_segment(&recent, cutoff_ms, end_ms, tf)?;
+            historical.extend(recent);
+            historical.sort_by_key(|c| c.ts);
+            historical.dedup_by_key(|c| c.ts);
+            if historical.len() > max_candles {
+                return Err(format!(
+                    "Combined historical range exceeds the backtest candle limit of {max_candles}"
+                ));
+            }
+            Ok(historical)
+        }
+        Err(archive_error) => {
+            // The archive may not carry this symbol/timeframe as far back as
+            // requested. A single Dukascopy file can still cover the whole range.
+            forexsb::fetch_klines_range(symbol, tf, start_ms, end_ms, max_candles)
+                .or_else(|recent_error| {
+                    biquote::fetch_klines_range(symbol, tf, start_ms, end_ms, max_candles)
+                        .map_err(|rolling_error| format!(
+                            "Public historical archive: {archive_error}. Dukascopy archive: {recent_error}. Biquote: {rolling_error}"
+                        ))
+                })
         }
     }
 }
