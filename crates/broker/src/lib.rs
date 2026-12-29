@@ -39,6 +39,24 @@ pub struct AccountSnapshot {
     pub currency: String,
 }
 
+/// A live broker trade with the provider's stable position/trade identifier.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BrokerPosition {
+    pub id: String,
+    pub instrument: String,
+    /// Signed units: positive is long, negative is short.
+    pub units: f64,
+    pub entry_price: f64,
+    pub unrealized_pl: f64,
+    pub stop_loss: Option<f64>,
+    pub take_profit: Option<f64>,
+}
+
+impl BrokerPosition {
+    pub fn is_long(&self) -> bool { self.units >= 0.0 }
+    pub fn quantity(&self) -> f64 { self.units.abs() }
+}
+
 /// Normalized transaction record shared by broker providers and the History UI.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BrokerTransaction {
@@ -85,6 +103,8 @@ pub trait BrokerAdapter: Send + Sync {
     fn connection_state(&self) -> ConnectionState;
     fn account(&self) -> Result<AccountSnapshot, BrokerError>;
     fn positions(&self) -> Result<Vec<String>, BrokerError>;
+    /// Structured open trades. Older/data-only adapters may leave this empty.
+    fn open_trades(&self) -> Result<Vec<BrokerPosition>, BrokerError> { Ok(Vec::new()) }
     fn history(&self) -> Result<Vec<BrokerTransaction>, BrokerError>;
     fn contract_spec(&self, symbol: &str) -> Option<SymbolInfo>;
     fn last_price(&self, symbol: &str) -> Option<f64>;
