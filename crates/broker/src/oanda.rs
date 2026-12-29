@@ -432,7 +432,7 @@ impl BrokerExecution for OandaBroker {
         };
         let mut order = json!({
             "type": order_type,
-            "instrument": Self::instrument_name(&request.symbol),
+            "instrument": if request.symbol.len() == 6 { format!("{}_{}", &request.symbol[..3], &request.symbol[3..]) } else { request.symbol.clone() },
             "units": Self::decimal(signed_units),
             "timeInForce": tif,
             "positionFill": "DEFAULT"
