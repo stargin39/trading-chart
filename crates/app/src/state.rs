@@ -3,7 +3,7 @@
 use crate::dialogs::Dialog;
 use crate::theme::{Theme, ThemeMode};
 use crate::tools::{Tool, ToolGroup};
-use rchart_broker::{BrokerAdapter, BrokerTransaction, CredentialStore, OandaBroker};
+use rchart_broker::{BrokerAdapter, BrokerTransaction, BrokerAccountId, BrokerExecution, BrokerOrderType, BrokerSide, CredentialStore, ExecutionEnvironment, OandaBroker, OrderRequest, TimeInForce};
 use rchart_core::{
     evaluate_alerts, fmt_price, fmt_price_auto, fmt_qty, merge_live_candle, Alert, AlertCondition,
     BacktestReport, Candle, ChartPoint, Drawing, DrawingKind, DrawingStore, Fill, IndicatorDef,
@@ -770,6 +770,8 @@ pub struct App {
     pub strategy_lab_ui: BacktestUiState,
     // broker
     pub broker_practice: bool,
+    /// False by default: order tickets route to Paper until explicitly switched.
+    pub broker_order_route: bool,
     pub broker_token_input: String,
     pub broker_account_id: String,
     pub broker_status: String,
@@ -926,6 +928,7 @@ impl App {
             backtest_ui: BacktestUiState::default(),
             strategy_lab_ui: BacktestUiState::default(),
             broker_practice: true,
+            broker_order_route: false,
             broker_token_input: String::new(),
             broker_account_id: String::new(),
             broker_status: "Disconnected".to_string(),
@@ -2762,6 +2765,76 @@ impl App {
             Err(e) => {
                 self.broker_connected = false;
                 self.broker_status = format!("Error: {}", e);
+            }
+        }
+    }
+
+    /// Submit the current ticket to the connected OANDA Practice account.
+    /// Live routing is rejected both here and by the provider adapter.
+    pub fn submit_oanda_practice_order(&mut self) {
+        if !self.broker_connected || !self.broker_practice {
+            self.paper_msg = Some(("Connect an OANDA Practice account before sending broker orders.".into(), false));
+            return;
+        }
+        let token = match CredentialStore::load_token_for_environment(&self.broker_account_id, true) {
+            Ok(Some(token)) => token,
+            Ok(None) => { self.paper_msg = Some(("OANDA Practice token is missing. Reconnect from Account.".into(), false)); return; }
+            Err(error) => { self.paper_msg = Some((format!("Could not read broker credential: {error}"), false)); return; }
+        };
+        let quantity_input = match parse_num(&self.paper_qty).filter(|v| v.is_finite() && *v > 0.0) {
+            Some(value) => value,
+            None => { self.paper_msg = Some(("Quantity must be a positive number.".into(), false)); return; }
+        };
+        let contract = PaperContract::new(&self.symbol);
+        let quantity = contract.qty_to_base(quantity_input);
+        let order_type = match self.paper_type {
+            OrderType::Market => BrokerOrderType::Market,
+            OrderType::Limit => BrokerOrderType::Limit,
+            OrderType::Stop => BrokerOrderType::Stop,
+        };
+        let trigger = if self.paper_type == OrderType::Market { None } else {
+            match parse_num(&self.paper_price).filter(|v| v.is_finite() && *v > 0.0) {
+                Some(value) => Some(value),
+                None => { self.paper_msg = Some(("Enter a valid pending-order price.".into(), false)); return; }
+            }
+        };
+        let stop_loss = optional_num(&self.paper_sl);
+        let take_profit = optional_num(&self.paper_tp);
+        let request = OrderRequest {
+            account: BrokerAccountId { provider: "oanda".into(), account_id: self.broker_account_id.clone() },
+            environment: ExecutionEnvironment::Demo,
+            symbol: self.symbol.clone(),
+            side: if self.paper_side == Side::Buy { BrokerSide::Buy } else { BrokerSide::Sell },
+            order_type,
+            quantity,
+            limit_price: trigger,
+            stop_loss,
+            take_profit,
+            time_in_force: if self.paper_type == OrderType::Market { TimeInForce::ImmediateOrCancel } else { TimeInForce::GoodTillCancelled },
+            client_order_id: None,
+        };
+        if let Err(error) = request.validate() {
+            self.paper_msg = Some((error.to_string(), false));
+            return;
+        }
+        let mut broker = OandaBroker::new(token, self.broker_account_id.clone(), true);
+        if let Err(error) = broker.connect() {
+            self.broker_connected = false;
+            self.broker_status = format!("Reconnect required: {error}");
+            self.paper_msg = Some((self.broker_status.clone(), false));
+            return;
+        }
+        match broker.submit_order(request) {
+            Ok(receipt) => {
+                self.paper_msg = Some((format!("OANDA Practice order {} · {} · filled {}", receipt.broker_order_id, receipt.status, fmt_qty(receipt.filled_quantity)), true));
+                self.broker_status = format!("Practice order submitted · {}", receipt.broker_order_id);
+                if let Ok(history) = broker.history() { self.broker_history = history; }
+                if let Ok(positions) = broker.positions() { self.broker_positions = positions; }
+                if let Ok(account) = broker.account() { self.broker_balance = account.balance; self.broker_equity = account.equity; }
+            }
+            Err(error) => {
+                self.paper_msg = Some((format!("OANDA rejected order: {error}"), false));
+                self.broker_status = format!("Order failed: {error}");
             }
         }
     }
