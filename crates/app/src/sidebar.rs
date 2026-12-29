@@ -1986,13 +1986,17 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
                 .unwrap_or_else(|| fmt_qty(order.quantity));
             let mut price = ui.ctx().data(|d| d.get_temp::<String>(dialog_id.with("price")))
                 .unwrap_or_else(|| order.price.map(fmt_price_auto).unwrap_or_default());
+            let mut stop_loss = ui.ctx().data(|d| d.get_temp::<String>(dialog_id.with("stop_loss")))
+                .unwrap_or_else(|| order.stop_loss.map(fmt_price_auto).unwrap_or_default());
+            let mut take_profit = ui.ctx().data(|d| d.get_temp::<String>(dialog_id.with("take_profit")))
+                .unwrap_or_else(|| order.take_profit.map(fmt_price_auto).unwrap_or_default());
             let mut open = true;
             let mut apply = false;
             egui::Window::new(format!("Modify OANDA order · #{}", order.id))
                 .id(dialog_id)
                 .open(&mut open)
                 .resizable(false)
-                .default_width(330.0)
+                .default_width(350.0)
                 .show(ui.ctx(), |ui| {
                     label(ui, &format!("{} · {} {}", order.instrument.replace('_', ""), order.side, order.order_type), 10.0, true, th.p.text_muted);
                     ui.add_space(6.0);
@@ -2000,6 +2004,13 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
                     ui.text_edit_singleline(&mut quantity);
                     label(ui, "ENTRY PRICE", 9.0, true, th.p.text_faint);
                     ui.text_edit_singleline(&mut price);
+                    ui.columns(2, |cols| {
+                        label(&mut cols[0], "STOP LOSS", 9.0, true, th.p.text_faint);
+                        cols[0].text_edit_singleline(&mut stop_loss);
+                        label(&mut cols[1], "TAKE PROFIT", 9.0, true, th.p.text_faint);
+                        cols[1].text_edit_singleline(&mut take_profit);
+                    });
+                    label(ui, "Leave SL/TP blank to remove that protection.", 9.0, false, th.p.text_muted);
                     ui.add_space(7.0);
                     ui.horizontal(|ui| {
                         apply = btn_primary(ui, "Replace order", th.p.accent, Color32::WHITE, 125.0, 28.0, true).clicked();
@@ -2009,23 +2020,39 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
             ui.ctx().data_mut(|d| {
                 d.insert_temp(dialog_id.with("quantity"), quantity.clone());
                 d.insert_temp(dialog_id.with("price"), price.clone());
+                d.insert_temp(dialog_id.with("stop_loss"), stop_loss.clone());
+                d.insert_temp(dialog_id.with("take_profit"), take_profit.clone());
             });
             if apply {
-                match (crate::state::parse_num(&quantity), crate::state::parse_num(&price)) {
-                    (Some(qty), Some(entry)) if qty.is_finite() && qty > 0.0 && entry.is_finite() && entry > 0.0 => {
-                        app.oanda_replace_pending_order(&order.id, &order.order_type, &order.side, qty, entry);
+                let parse_optional = |value: &str| {
+                    if value.trim().is_empty() { Some(None) }
+                    else { crate::state::parse_num(value).filter(|v| v.is_finite() && *v > 0.0).map(Some) }
+                };
+                match (
+                    crate::state::parse_num(&quantity),
+                    crate::state::parse_num(&price),
+                    parse_optional(&stop_loss),
+                    parse_optional(&take_profit),
+                ) {
+                    (Some(qty), Some(entry), Some(sl), Some(tp))
+                        if qty.is_finite() && qty > 0.0 && entry.is_finite() && entry > 0.0 => {
+                        app.oanda_replace_pending_order(&order.id, &order.order_type, &order.side, qty, entry, sl, tp);
                         ui.ctx().data_mut(|d| {
                             d.remove::<String>(dialog_id.with("quantity"));
                             d.remove::<String>(dialog_id.with("price"));
+                            d.remove::<String>(dialog_id.with("stop_loss"));
+                            d.remove::<String>(dialog_id.with("take_profit"));
                         });
                     }
-                    _ => app.paper_msg = Some(("Enter a positive finite quantity and price.".into(), false)),
+                    _ => app.paper_msg = Some(("Enter positive quantity/price values; SL and TP must be blank or positive.".into(), false)),
                 }
             }
             if !open {
                 ui.ctx().data_mut(|d| {
                     d.remove::<String>(dialog_id.with("quantity"));
                     d.remove::<String>(dialog_id.with("price"));
+                    d.remove::<String>(dialog_id.with("stop_loss"));
+                    d.remove::<String>(dialog_id.with("take_profit"));
                 });
             }
         }
