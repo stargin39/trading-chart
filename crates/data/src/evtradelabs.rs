@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const BASE_URL: &str = "https://evtradelabs.com/api/simulator/data";
-const MIN_YEAR: i64 = 2003;
+const MIN_YEAR: i32 = 2003;
 
 fn agent() -> ureq::Agent {
     ureq::AgentBuilder::new()
@@ -22,7 +22,7 @@ fn agent() -> ureq::Agent {
         .build()
 }
 
-fn current_utc_year() -> i64 {
+fn current_utc_year() -> i32 {
     let now_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis().min(i64::MAX as u128) as i64)
@@ -31,7 +31,7 @@ fn current_utc_year() -> i64 {
 }
 
 /// Latest full calendar year the public archive can serve without an account.
-pub fn latest_closed_year() -> i64 {
+pub fn latest_closed_year() -> i32 {
     current_utc_year() - 1
 }
 
@@ -92,7 +92,7 @@ fn source_timeframe(tf: Timeframe) -> (&'static str, bool) {
     }
 }
 
-fn cache_path(symbol: &str, timeframe: &str, year: i64) -> PathBuf {
+fn cache_path(symbol: &str, timeframe: &str, year: i32) -> PathBuf {
     crate::cache_dir()
         .join("evtradelabs")
         .join(symbol)
@@ -100,7 +100,7 @@ fn cache_path(symbol: &str, timeframe: &str, year: i64) -> PathBuf {
         .join(format!("{year}.json.gz"))
 }
 
-fn download_year(symbol: &str, timeframe: &str, year: i64) -> Result<Vec<u8>, String> {
+fn download_year(symbol: &str, timeframe: &str, year: i32) -> Result<Vec<u8>, String> {
     let url = format!("{BASE_URL}/{symbol}/{timeframe}/{year}.json.gz");
     let client = agent();
     let mut last_error = String::new();
@@ -230,7 +230,7 @@ fn decode_gzip(bytes: &[u8]) -> Result<Vec<Candle>, String> {
     parse_archive_value(&value)
 }
 
-fn load_year(symbol: &str, timeframe: &str, year: i64) -> Result<Vec<Candle>, String> {
+fn load_year(symbol: &str, timeframe: &str, year: i32) -> Result<Vec<Candle>, String> {
     let path = cache_path(symbol, timeframe, year);
     if let Ok(bytes) = std::fs::read(&path) {
         if let Ok(candles) = decode_gzip(&bytes) {
