@@ -298,7 +298,12 @@ fn format_iso_ms(ts: i64) -> String {
     let hour = day_ms / 3_600_000;
     let minute = (day_ms % 3_600_000) / 60_000;
     let second = (day_ms % 60_000) / 1_000;
-    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
+    let millis = day_ms % 1_000;
+    if millis == 0 {
+        format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
+    } else {
+        format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{millis:03}Z")
+    }
 }
 
 /// Fetch a bounded UTC date range from Biquote's public OHLC endpoint.
@@ -687,7 +692,7 @@ mod tests {
         assert_eq!(format_iso_ms(0), "1970-01-01T00:00:00Z");
         assert_eq!(
             format_iso_ms(parse_iso_ms("2026-12-24T21:00:00.250Z").unwrap()),
-            "2026-12-24T21:00:00Z"
+            "2026-12-24T21:00:00.250Z"
         );
         assert_eq!(
             format_iso_ms(parse_iso_ms("2024-02-29T23:59:59Z").unwrap()),
