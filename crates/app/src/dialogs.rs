@@ -151,6 +151,7 @@ fn broker_register_dialog(ctx: &egui::Context, app: &mut App) {
     let mut password = ctx.data(|d| d.get_temp::<String>(id("password")).unwrap_or_default());
     let mut account_id = ctx.data(|d| d.get_temp::<String>(id("account_id")).unwrap_or_default());
     let mut token = ctx.data(|d| d.get_temp::<String>(id("token")).unwrap_or_default());
+    let mut practice = ctx.data(|d| d.get_temp::<bool>(id("practice")).unwrap_or(true));
 
     egui::Window::new("Register broker")
         .id(Id::new("broker_register_dialog"))
@@ -173,12 +174,25 @@ fn broker_register_dialog(ctx: &egui::Context, app: &mut App) {
                 });
             ui.add_space(9.0);
             if provider == "OANDA v20" {
+                label(ui, "ENVIRONMENT", 9.5, true, th.p.text_faint);
+                ui.horizontal(|ui| {
+                    if btn_small(ui, "Practice / Demo", practice, true, &th).clicked() {
+                        practice = true;
+                    }
+                    if btn_small(ui, "Live · data only", !practice, true, &th).clicked() {
+                        practice = false;
+                    }
+                });
+                ui.add_space(7.0);
                 label(ui, "ACCOUNT ID", 9.5, true, th.p.text_faint);
                 ui.add(egui::TextEdit::singleline(&mut account_id).desired_width(f32::INFINITY).hint_text("OANDA account ID"));
                 ui.add_space(6.0);
                 label(ui, "API ACCESS TOKEN", 9.5, true, th.p.text_faint);
                 ui.add(egui::TextEdit::singleline(&mut token).password(true).desired_width(f32::INFINITY).hint_text("Paste API token"));
                 label(ui, "OANDA authenticates with an API token, not a username/password.", 9.5, false, th.p.text_muted);
+                if !practice {
+                    label(ui, "Live connection is read-only in this build. Order execution is disabled.", 9.5, false, th.p.warning);
+                }
             } else {
                 label(ui, "TRADING SERVER", 9.5, true, th.p.text_faint);
                 ui.add(egui::TextEdit::singleline(&mut server).desired_width(f32::INFINITY).hint_text("Broker server name"));
@@ -210,11 +224,12 @@ fn broker_register_dialog(ctx: &egui::Context, app: &mut App) {
         d.insert_temp(id("password"), password);
         d.insert_temp(id("account_id"), account_id.clone());
         d.insert_temp(id("token"), token.clone());
+        d.insert_temp(id("practice"), practice);
     });
     if connect {
         app.broker_account_id = account_id;
         app.broker_token_input = token;
-        app.broker_practice = true;
+        app.broker_practice = practice;
         app.broker_connect();
         app.dialog = Dialog::None;
         ctx.data_mut(|d| {
