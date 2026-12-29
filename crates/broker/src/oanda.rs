@@ -118,26 +118,23 @@ impl BrokerAdapter for OandaBroker {
         }
         Ok(out)
     }
-    fn history(&self) -> Result<Vec<String>, BrokerError> {
+    fn history(&self) -> Result<Vec<crate::BrokerTransaction>, BrokerError> {
         let path = format!("/v3/accounts/{}/transactions", self.account_id);
-        let v = self.get(&path)?;
+        let value = self.get(&path)?;
         let mut out = Vec::new();
-        if let Some(arr) = v.get("transactions").and_then(|x| x.as_array()) {
-            for t in arr.iter().rev().take(100) {
-                let id = t.get("id").and_then(|x| x.as_str()).unwrap_or("—");
-                let kind = t.get("type").and_then(|x| x.as_str()).unwrap_or("TRANSACTION");
-                let instrument = t.get("instrument").and_then(|x| x.as_str()).unwrap_or("");
-                let units = t.get("units").and_then(|x| x.as_str()).unwrap_or("");
-                let price = t.get("price").and_then(|x| x.as_str()).unwrap_or("");
-                let pl = t.get("pl").and_then(|x| x.as_str()).unwrap_or("");
-                let time = t.get("time").and_then(|x| x.as_str()).unwrap_or("");
-                let mut row = format!("{} · #{}", kind, id);
-                if !instrument.is_empty() { row.push_str(&format!(" · {}", instrument)); }
-                if !units.is_empty() { row.push_str(&format!(" · units {}", units)); }
-                if !price.is_empty() { row.push_str(&format!(" · price {}", price)); }
-                if !pl.is_empty() { row.push_str(&format!(" · P&L {}", pl)); }
-                if !time.is_empty() { row.push_str(&format!(" · {}", time)); }
-                out.push(row);
+        if let Some(transactions) = value.get("transactions").and_then(Value::as_array) {
+            for transaction in transactions.iter().rev().take(100) {
+                let number = |key: &str| transaction.get(key)
+                    .and_then(|v| v.as_str().and_then(|s| s.parse::<f64>().ok()).or_else(|| v.as_f64()));
+                out.push(crate::BrokerTransaction {
+                    id: transaction.get("id").and_then(Value::as_str).unwrap_or("—").to_string(),
+                    kind: transaction.get("type").and_then(Value::as_str).unwrap_or("TRANSACTION").to_string(),
+                    instrument: transaction.get("instrument").and_then(Value::as_str).unwrap_or("").to_string(),
+                    units: number("units"),
+                    price: number("price"),
+                    realized_pl: number("pl"),
+                    time: transaction.get("time").and_then(Value::as_str).unwrap_or("").to_string(),
+                });
             }
         }
         Ok(out)
