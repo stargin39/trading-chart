@@ -1868,6 +1868,43 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
         ui.add_space(6.0);
     }
 
+    // ---------------- OANDA working orders
+    if app.broker_connected && app.broker_practice {
+        ui.add_space(5.0);
+        ui.horizontal(|ui| {
+            label(ui, &format!("OANDA PENDING ({})", app.broker_pending_orders.len()), 10.0, true, th.p.text_faint);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if btn_small(ui, "Refresh", false, true, th).clicked() { app.broker_connect(); }
+            });
+        });
+        if app.broker_pending_orders.is_empty() {
+            label(ui, "No OANDA working orders.", 9.5, false, th.p.text_muted);
+        }
+        let mut cancel_broker_order: Option<String> = None;
+        for order in app.broker_pending_orders.clone() {
+            let width = ui.available_width();
+            let (rect, response) = ui.allocate_exact_size(vec2(width, 27.0), Sense::click());
+            if response.hovered() { ui.painter().rect_filled(rect, CornerRadius::same(2), th.p.selected); }
+            let side_color = if order.side == "BUY" { th.p.buy } else { th.p.sell };
+            ui.painter().text(pos2(rect.left() + 5.0, rect.center().y), Align2::LEFT_CENTER,
+                format!("{}  {}", order.order_type, order.instrument.replace('_', "")), font(9.5, true), side_color);
+            ui.painter().text(pos2(rect.left() + width * 0.55, rect.center().y), Align2::LEFT_CENTER,
+                format!("{} {}", order.side, fmt_qty(order.quantity)), font(9.5, false), th.p.text_muted);
+            ui.painter().text(pos2(rect.right() - 5.0, rect.center().y), Align2::RIGHT_CENTER,
+                order.price.map(fmt_price_auto).unwrap_or_else(|| "—".into()), font(9.5, true), th.p.text);
+            ui.painter().line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0, th.p.border));
+            response.on_hover_text(format!("OANDA order #{} · right-click to cancel", order.id)).context_menu(|ui| {
+                label(ui, &format!("{} · #{}", order.instrument, order.id), 10.0, true, th.p.text);
+                ui.separator();
+                if ui.button("Cancel pending order").clicked() {
+                    cancel_broker_order = Some(order.id.clone());
+                    ui.close();
+                }
+            });
+        }
+        if let Some(id) = cancel_broker_order { app.oanda_cancel_pending_order(&id); }
+    }
+
     // ---------------- pending orders
     ui.horizontal(|ui| {
         label(
