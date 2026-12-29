@@ -2171,6 +2171,23 @@ fn broker_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
                 label(ui, if app.broker_practice { "Practice environment" } else { "Live · data only" }, 9.5, false, th.p.text_muted);
                 kv(ui, "Balance", &fmt_price(app.broker_balance, 2), th);
                 kv(ui, "Equity", &fmt_price(app.broker_equity, 2), th);
+                kv(ui, "Open instruments", &app.broker_positions.len().to_string(), th);
+                ui.add_space(4.0);
+                if btn_small(ui, "Refresh account & history", false, true, th).clicked() {
+                    app.broker_connect();
+                }
+                egui::CollapsingHeader::new(format!("Recent broker activity ({})", app.broker_history.len()))
+                    .default_open(false)
+                    .show(ui, |ui| {
+                        if app.broker_history.is_empty() {
+                            label(ui, "No transaction history returned.", 9.5, false, th.p.text_muted);
+                        } else {
+                            for item in app.broker_history.iter().take(12) {
+                                label(ui, item, 9.0, false, th.p.text_muted);
+                                hsep(ui, th);
+                            }
+                        }
+                    });
             }
             ui.add_space(5.0);
             egui::CollapsingHeader::new("Connection settings")
