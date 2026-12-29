@@ -164,6 +164,8 @@ impl BrokerAdapter for OandaBroker {
                     side: if units > 0.0 { "BUY".into() } else { "SELL".into() },
                     quantity: units.abs(),
                     price: number(order, "price"),
+                    stop_loss: order.get("stopLossOnFill").and_then(|v| number(v, "price")),
+                    take_profit: order.get("takeProfitOnFill").and_then(|v| number(v, "price")),
                 });
             }
         }
