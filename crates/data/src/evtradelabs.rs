@@ -270,6 +270,11 @@ pub fn fetch_klines_range(
     }
     let symbol = archive_symbol(symbol)
         .ok_or_else(|| format!("EV archive does not list {symbol}"))?;
+    if tf == Timeframe::M1 {
+        return Err(
+            "EV Trading Labs marks M1 archives as account-only; using the public ForexSB M1 feed instead".into()
+        );
+    }
     let current_year = current_utc_year();
     let cutoff_ms = rchart_core::ymd_to_ts(current_year, 1, 1);
     if start_ms >= cutoff_ms {
