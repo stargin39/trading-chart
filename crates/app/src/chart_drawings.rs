@@ -60,6 +60,24 @@ fn ellipse_hit_test(point: Pos2, rect: Rect, tolerance: f32) -> bool {
     nx * nx + ny * ny <= 1.0
 }
 
+/// Point-in-triangle test used by filled drawing hit regions.
+fn point_in_triangle(point: Pos2, a: Pos2, b: Pos2, c: Pos2) -> bool {
+    let cross = |p1: Pos2, p2: Pos2, p3: Pos2| {
+        (p2.x - p1.x) * (p3.y - p1.y) - (p2.y - p1.y) * (p3.x - p1.x)
+    };
+    let d1 = cross(a, b, point);
+    let d2 = cross(b, c, point);
+    let d3 = cross(c, a, point);
+    (d1 >= 0.0 && d2 >= 0.0 && d3 >= 0.0)
+        || (d1 <= 0.0 && d2 <= 0.0 && d3 <= 0.0)
+}
+
+/// Test a convex quad as two triangles; works for either anchor direction.
+fn point_in_quad(point: Pos2, quad: [Pos2; 4]) -> bool {
+    point_in_triangle(point, quad[0], quad[1], quad[2])
+        || point_in_triangle(point, quad[0], quad[2], quad[3])
+}
+
 fn arrow_head(p: &Painter, tip: Pos2, from: Pos2, color: Color32, size: f32) {
     let d = tip - from;
     if d.length() < 1.0 {
@@ -263,34 +281,39 @@ pub fn draw_drawing(
                 let (p0, p1) = (d.points[0], d.points[1]);
                 let (x0, x1) = (sp[0].x, sp[1].x);
                 let dx = p1.price - p0.price;
-                let (l, r) = (x0.min(x1), x0.max(x1));
-                // filled band between the 0 and 1 retracement lines
+                // The channel is a quadrilateral between the 0 and 1 levels.
+                // Keep each price endpoint paired with its own time endpoint;
+                // normalizing x independently would reverse the slope when drawn right-to-left.
                 let y0a = geom.y(p0.price);
                 let y1a = geom.y(p1.price);
                 let y0b = geom.y(p0.price + dx);
                 let y1b = geom.y(p1.price + dx);
-                p.rect_filled(
-                    Rect::from_min_max(pos2(l, y0a.min(y0b)), pos2(r, y1a.max(y1b))),
-                    CornerRadius::same(0),
+                p.add(Shape::convex_polygon(
+                    vec![
+                        pos2(x0, y0a),
+                        pos2(x1, y1a),
+                        pos2(x1, y1b),
+                        pos2(x0, y0b),
+                    ],
                     fill,
-                );
-                // parallel retracement lines offset from the p0->p1 baseline
+                    Stroke::NONE,
+                ));
+                // Parallel retracement lines offset from the p0->p1 baseline.
                 for lvl in FIB_LEVELS {
                     let off = dx * lvl;
                     let ya = geom.y(p0.price + off);
                     let yb = geom.y(p1.price + off);
-                    p.line_segment([pos2(l, ya), pos2(r, yb)], Stroke::new(1.0, color));
+                    p.line_segment([pos2(x0, ya), pos2(x1, yb)], Stroke::new(1.0, color));
                     let price = p0.price + off;
                     let txt = format!("{}  {}", fib_label(lvl), fmt_price(price, dec));
                     p.text(
-                        pos2(l + 4.0, ya.min(yb) - 2.0),
+                        pos2(x0 + 4.0, ya.min(yb) - 2.0),
                         Align2::LEFT_BOTTOM,
                         txt,
                         font(10.5, false),
                         color,
                     );
                 }
-                // baseline
                 p.line_segment([sp[0], sp[1]], Stroke::new(w * 0.9, color));
             }
         }
@@ -707,22 +730,42 @@ pub fn hit_drawing(
             DrawingKind::FibRetracement => {
                 sp.len() >= 2 && Rect::from_two_pos(sp[0], sp[1]).expand(6.0).contains(p)
             }
-            DrawingKind::FibChannel | DrawingKind::GannFan => {
+            DrawingKind::FibChannel => {
                 if sp.len() >= 2 {
-                    let (l, r) = (sp[0].x.min(sp[1].x), sp[0].x.max(sp[1].x));
-                    let (t, b) = (sp[0].y.min(sp[1].y), sp[0].y.max(sp[1].y));
-                    let near_anchor = sp.iter().any(|q| (*q - p).length() <= 9.0);
-                    // GannFan rays extend rightward past p1; include that extent.
-                    let extend = if d.kind == DrawingKind::GannFan {
-                        (r - l) * 0.6
-                    } else {
-                        0.0
-                    };
-                    (near_anchor
-                        || (p.x >= l - 6.0
-                            && p.x <= r + extend + 6.0
-                            && p.y >= t - 6.0
-                            && p.y <= b + 6.0))
+                    let (p0, p1) = (d.points[0], d.points[1]);
+                    let dx = p1.price - p0.price;
+                    let x0 = sp[0].x;
+                    let x1 = sp[1].x;
+                    let quad = [
+                        pos2(x0, geom.y(p0.price)),
+                        pos2(x1, geom.y(p1.price)),
+                        pos2(x1, geom.y(p1.price + dx)),
+                        pos2(x0, geom.y(p0.price + dx)),
+                    ];
+                    let in_band = point_in_quad(p, quad);
+                    let on_level = FIB_LEVELS.iter().any(|lvl| {
+                        let off = dx * lvl;
+                        point_seg_dist(
+                            p,
+                            pos2(x0, geom.y(p0.price + off)),
+                            pos2(x1, geom.y(p1.price + off)),
+                        ) <= 7.0
+                    });
+                    in_band || on_level || sp.iter().any(|q| (*q - p).length() <= 9.0)
+                } else {
+                    false
+                }
+            }
+            DrawingKind::GannFan => {
+                if sp.len() >= 2 {
+                    let (p0, p1) = (d.points[0], d.points[1]);
+                    let origin = sp[0];
+                    let end_x = sp[1].x + (sp[1].x - sp[0].x) * 0.5;
+                    sp.iter().any(|q| (*q - p).length() <= 9.0)
+                        || GANN_RATIOS.iter().any(|ratio| {
+                            let y = geom.y(gann_price(p0.price, p1.price, *ratio));
+                            point_seg_dist(p, origin, pos2(end_x, y)) <= 7.0
+                        })
                 } else {
                     false
                 }
@@ -771,6 +814,22 @@ pub fn hit_drawing(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quad_hit_test_tracks_fibonacci_channel_band_in_both_directions() {
+        let forward = [
+            pos2(10.0, 100.0),
+            pos2(110.0, 80.0),
+            pos2(110.0, 60.0),
+            pos2(10.0, 80.0),
+        ];
+        assert!(point_in_quad(pos2(60.0, 80.0), forward));
+        assert!(!point_in_quad(pos2(60.0, 40.0), forward));
+
+        let reverse = [forward[1], forward[0], forward[3], forward[2]];
+        assert!(point_in_quad(pos2(60.0, 80.0), reverse));
+        assert!(!point_in_quad(pos2(60.0, 40.0), reverse));
+    }
 
     #[test]
     fn ellipse_hit_test_matches_ellipse_shape_not_its_bounding_box() {
