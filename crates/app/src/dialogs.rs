@@ -124,9 +124,9 @@ fn order_ticket_dialog(ctx: &egui::Context, app: &mut App) {
         .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
         .frame(window_frame(&th))
         .show(ctx, |ui| {
-            header(ui, "New Order · Paper Account", &th, &mut close);
+            header(ui, if app.broker_order_route { "New Order · OANDA Practice" } else { "New Order · Paper Account" }, &th, &mut close);
             ui.label(
-                RichText::new("This ticket sends simulated orders to the selected Paper account.")
+                RichText::new(if app.broker_order_route { "Orders are sent to your connected OANDA Practice account. Live execution is disabled." } else { "This ticket sends simulated orders to the selected Paper account." })
                     .size(10.5)
                     .color(th.p.text_muted),
             );
