@@ -679,60 +679,40 @@ fn paper_history_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
             (_, Side::Sell) => ("SELL", th.p.sell),
         };
         let cash_flow = matches!(fill.kind.as_str(), "balance" | "reset");
-        Frame::new()
-            .fill(th.p.panel_alt)
-            .stroke(Stroke::new(1.0, th.p.border))
-            .corner_radius(CornerRadius::same(6))
-            .inner_margin(Margin::symmetric(9, 7))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    label(ui, kind, 10.5, true, color);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        label(ui, &fmt_utc_datetime(fill.ts), 9.5, false, th.p.text_faint);
-                    });
-                });
-                if cash_flow {
-                    // Deposits, withdrawals and resets are cash flows, not
-                    // trades: show them as old → new balance like the Paper
-                    // tab's inline history instead of a trade with P&L.
-                    label(
-                        ui,
-                        &format!(
-                            "{} → {} USD",
-                            fmt_price(fill.price - fill.pnl, 2),
-                            fmt_price(fill.price, 2)
-                        ),
-                        11.0,
-                        false,
-                        th.p.text,
-                    );
-                } else {
-                    let symbol = symbol_info(&fill.symbol).ticker().to_string();
-                    label(
-                        ui,
-                        &format!(
-                            "{} · Qty {} · Price {}",
-                            symbol,
-                            fmt_qty(fill.qty),
-                            fmt_price_auto(fill.price)
-                        ),
-                        11.0,
-                        false,
-                        th.p.text,
-                    );
-                    if fill.pnl != 0.0 {
-                        label(
-                            ui,
-                            &format!("P&L {}", signed_money(fill.pnl)),
-                            11.0,
-                            true,
-                            if fill.pnl >= 0.0 { th.p.up } else { th.p.down },
-                        );
-                    }
-                }
-            });
-        ui.add_space(5.0);
+        let row_width = ui.available_width();
+        let (row, response) = ui.allocate_exact_size(vec2(row_width, 29.0), Sense::hover());
+        if response.hovered() {
+            ui.painter().rect_filled(row, CornerRadius::same(2), th.p.selected);
+        }
+        let symbol = if cash_flow { "ACCOUNT".to_string() } else { symbol_info(&fill.symbol).ticker().to_string() };
+        ui.painter().text(
+            pos2(row.left() + 5.0, row.center().y),
+            Align2::LEFT_CENTER,
+            format!("{kind}  {symbol}"),
+            font(9.5, true),
+            color,
+        );
+        let value = if cash_flow {
+            format!("{} USD", fmt_price(fill.price, 2))
+        } else {
+            format!("{} @ {}", fmt_qty(fill.qty), fmt_price_auto(fill.price))
+        };
+        ui.painter().text(
+            pos2(row.left() + row_width * 0.53, row.center().y),
+            Align2::LEFT_CENTER,
+            value,
+            font(9.5, false),
+            th.p.text_muted,
+        );
+        let pnl_color = if fill.pnl > 0.0 { th.p.up } else if fill.pnl < 0.0 { th.p.down } else { th.p.text_faint };
+        ui.painter().text(
+            pos2(row.right() - 5.0, row.center().y),
+            Align2::RIGHT_CENTER,
+            if cash_flow { fmt_utc_datetime(fill.ts) } else if fill.pnl == 0.0 { fmt_utc_datetime(fill.ts) } else { format!("{} · {}", signed_money(fill.pnl), fmt_utc_datetime(fill.ts)) },
+            font(9.0, false),
+            pnl_color,
+        );
+        ui.painter().line_segment([row.left_bottom(), row.right_bottom()], Stroke::new(1.0, th.p.border));
     }
 }
 
