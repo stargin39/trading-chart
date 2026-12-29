@@ -708,7 +708,9 @@ pub fn hit_drawing(
                     let dy = geom.y(d.points[2].price) - geom.y(d.points[0].price);
                     let (a0, a1) = extend_line(plot, sp[0], sp[1], true);
                     let (b0, b1) = (a0 + vec2(0.0, dy), a1 + vec2(0.0, dy));
-                    point_seg_dist(p, a0, a1) <= 7.0 || point_seg_dist(p, b0, b1) <= 7.0
+                    point_in_quad(p, [a0, a1, b1, b0])
+                        || point_seg_dist(p, a0, a1) <= 7.0
+                        || point_seg_dist(p, b0, b1) <= 7.0
                 } else {
                     false
                 }
