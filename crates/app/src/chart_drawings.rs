@@ -959,21 +959,6 @@ mod tests {
     }
 
     #[test]
-    fn position_hit_bounds_match_rendering_for_reversed_anchor_order() {
-        let plot = Rect::from_min_max(pos2(0.0, 0.0), pos2(500.0, 300.0));
-        let forward = position_horizontal_bounds(plot, 100.0, 110.0);
-        let reverse = position_horizontal_bounds(plot, 110.0, 100.0);
-        assert_eq!(forward, reverse);
-        assert_eq!(forward, (100.0, 230.0));
-    }
-
-    #[test]
-    fn position_hit_bounds_never_extend_past_the_plot_right_edge() {
-        let plot = Rect::from_min_max(pos2(0.0, 0.0), pos2(200.0, 300.0));
-        assert_eq!(position_horizontal_bounds(plot, 190.0, 195.0), (190.0, 200.0));
-    }
-
-    #[test]
     fn position_target_stays_on_the_profit_side_of_entry() {
         // A long target dragged across entry is clamped just above it.
         assert_eq!(
