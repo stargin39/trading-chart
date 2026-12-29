@@ -66,6 +66,8 @@ pub struct BrokerPendingOrder {
     pub side: String,
     pub quantity: f64,
     pub price: Option<f64>,
+    pub stop_loss: Option<f64>,
+    pub take_profit: Option<f64>,
 }
 
 /// Normalized transaction record shared by broker providers and the History UI.
