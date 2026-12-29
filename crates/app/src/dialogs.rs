@@ -32,6 +32,7 @@ pub enum Dialog {
     Alerts,
     ToolSettings,
     OrderTicket,
+    BrokerRegister,
 }
 
 fn window_frame(th: &Theme) -> egui::Frame {
@@ -106,6 +107,7 @@ pub fn show(ctx: &egui::Context, app: &mut App) {
         Dialog::Alerts => alerts_dialog(ctx, app),
         Dialog::ToolSettings => tool_settings_dialog(ctx, app),
         Dialog::OrderTicket => order_ticket_dialog(ctx, app),
+        Dialog::BrokerRegister => broker_register_dialog(ctx, app),
     }
 }
 
@@ -135,6 +137,97 @@ fn order_ticket_dialog(ctx: &egui::Context, app: &mut App) {
         });
     if close {
         app.dialog = Dialog::None;
+    }
+}
+
+fn broker_register_dialog(ctx: &egui::Context, app: &mut App) {
+    let th = app.th.clone();
+    let mut close = false;
+    let mut connect = false;
+    let id = |key: &str| Id::new(("broker_register", key));
+    let mut provider = ctx.data(|d| d.get_temp::<String>(id("provider")).unwrap_or_else(|| "MetaTrader 5".into()));
+    let mut server = ctx.data(|d| d.get_temp::<String>(id("server")).unwrap_or_default());
+    let mut login = ctx.data(|d| d.get_temp::<String>(id("login")).unwrap_or_default());
+    let mut password = ctx.data(|d| d.get_temp::<String>(id("password")).unwrap_or_default());
+    let mut account_id = ctx.data(|d| d.get_temp::<String>(id("account_id")).unwrap_or_default());
+    let mut token = ctx.data(|d| d.get_temp::<String>(id("token")).unwrap_or_default());
+
+    egui::Window::new("Register broker")
+        .id(Id::new("broker_register_dialog"))
+        .title_bar(false)
+        .collapsible(false)
+        .resizable(false)
+        .fixed_size([430.0, 0.0])
+        .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+        .frame(window_frame(&th))
+        .show(ctx, |ui| {
+            header(ui, "Register a trading account", &th, &mut close);
+            label(ui, "BROKER / PLATFORM", 9.5, true, th.p.text_faint);
+            egui::ComboBox::from_id_salt("register_broker_provider")
+                .selected_text(&provider)
+                .width(ui.available_width())
+                .show_ui(ui, |ui| {
+                    for name in ["MetaTrader 5", "cTrader", "OANDA v20", "FIX connection"] {
+                        ui.selectable_value(&mut provider, name.to_string(), name);
+                    }
+                });
+            ui.add_space(9.0);
+            if provider == "OANDA v20" {
+                label(ui, "ACCOUNT ID", 9.5, true, th.p.text_faint);
+                ui.add(egui::TextEdit::singleline(&mut account_id).desired_width(f32::INFINITY).hint_text("OANDA account ID"));
+                ui.add_space(6.0);
+                label(ui, "API ACCESS TOKEN", 9.5, true, th.p.text_faint);
+                ui.add(egui::TextEdit::singleline(&mut token).password(true).desired_width(f32::INFINITY).hint_text("Paste API token"));
+                label(ui, "OANDA authenticates with an API token, not a username/password.", 9.5, false, th.p.text_muted);
+            } else {
+                label(ui, "TRADING SERVER", 9.5, true, th.p.text_faint);
+                ui.add(egui::TextEdit::singleline(&mut server).desired_width(f32::INFINITY).hint_text("Broker server name"));
+                ui.add_space(6.0);
+                label(ui, "LOGIN / ACCOUNT NUMBER", 9.5, true, th.p.text_faint);
+                ui.add(egui::TextEdit::singleline(&mut login).desired_width(f32::INFINITY).hint_text("Trading account login"));
+                ui.add_space(6.0);
+                label(ui, "PASSWORD", 9.5, true, th.p.text_faint);
+                ui.add(egui::TextEdit::singleline(&mut password).password(true).desired_width(f32::INFINITY).hint_text("Trading password"));
+                ui.add_space(5.0);
+                label(ui, "The selected platform adapter is not connected yet. Credentials will not be sent or saved by this form.", 9.5, false, th.p.warning);
+            }
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                label(ui, "Credentials are masked while typing.", 9.0, false, th.p.text_faint);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if btn_primary(ui, "Connect", th.p.accent, Color32::WHITE, 100.0, 30.0, provider == "OANDA v20").clicked() {
+                        connect = true;
+                    }
+                    if btn(ui, "Cancel", false, true, &th).clicked() { close = true; }
+                });
+            });
+        });
+
+    ctx.data_mut(|d| {
+        d.insert_temp(id("provider"), provider.clone());
+        d.insert_temp(id("server"), server);
+        d.insert_temp(id("login"), login);
+        d.insert_temp(id("password"), password);
+        d.insert_temp(id("account_id"), account_id.clone());
+        d.insert_temp(id("token"), token.clone());
+    });
+    if connect {
+        app.broker_account_id = account_id;
+        app.broker_token_input = token;
+        app.broker_practice = true;
+        app.broker_connect();
+        app.dialog = Dialog::None;
+        ctx.data_mut(|d| {
+            d.remove::<String>(id("password"));
+            d.remove::<String>(id("token"));
+        });
+    }
+    if close {
+        app.dialog = Dialog::None;
+        ctx.data_mut(|d| {
+            d.remove::<String>(id("password"));
+            d.remove::<String>(id("token"));
+        });
     }
 }
 
