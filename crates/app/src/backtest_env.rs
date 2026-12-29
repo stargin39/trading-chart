@@ -3,7 +3,19 @@
 use super::*;
 use std::sync::mpsc::Receiver;
 
-const WARMUP_BARS: i64 = 300;
+const DEFAULT_WARMUP_BARS: i64 = 300;
+const MONTHLY_WARMUP_BARS: i64 = 100;
+
+/// Monthly candles span calendar months, not fixed 30-day bars. Use a smaller
+/// lookback for MN1 so recent dates remain inside the public archive window,
+/// while retaining enough history for the default long-lookback indicators.
+fn warmup_bars(tf: Timeframe) -> i64 {
+    if tf == Timeframe::MN1 {
+        MONTHLY_WARMUP_BARS
+    } else {
+        DEFAULT_WARMUP_BARS
+    }
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BtSession {
@@ -100,7 +112,8 @@ impl App {
         let (symbol, tf) = (self.symbol.clone(), self.timeframe);
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let from = (start_ms - WARMUP_BARS * tf.as_secs() * 1000).max(0);
+            let warmup = warmup_bars(tf);
+            let from = (start_ms - warmup * tf.as_secs() * 1000).max(0);
             let end = now_ms();
             let result = fetch_klines_range(&symbol, tf, from, end, 100_000)
                 .and_then(|candles| {
@@ -125,7 +138,7 @@ impl App {
                         Ok(cached)
                     } else {
                         Err(format!(
-                            "Historical range download is unavailable for {symbol}, and its local cache does not cover the selected date plus {WARMUP_BARS} warm-up bars. Choose a date inside the cached history or use a provider with historical-data access."
+                            "Historical range download is unavailable for {symbol}, and its local cache does not cover the selected date plus {warmup} warm-up bars. Choose a date inside the cached history or use a provider with historical-data access."
                         ))
                     }
                 });
@@ -397,6 +410,14 @@ fn fmt_day(ms: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn monthly_backtests_use_archive_compatible_warmup() {
+        assert_eq!(warmup_bars(Timeframe::MN1), 100);
+        assert_eq!(warmup_bars(Timeframe::W1), 300);
+        assert_eq!(warmup_bars(Timeframe::D1), 300);
+        assert_eq!(warmup_bars(Timeframe::H1), 300);
+    }
+
     #[test]
     fn cached_history_must_cover_warmup_and_selected_date() {
         assert!(cached_history_covers(Some(100), Some(500), 100, 400));
