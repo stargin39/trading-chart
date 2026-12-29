@@ -1540,7 +1540,7 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
             font(11.5, true),
             pnl_col(pnl),
         );
-        row_response.on_hover_text("Right-click to manage this position");
+        let row_response = row_response.on_hover_text("Right-click to manage this position");
         row_response.context_menu(|ui| {
             ui.set_min_width(170.0);
             label(ui, &format!("{} · {}", symbol, rchart_core::fmt_qty(pos.qty)), 11.0, true, th.p.text);
