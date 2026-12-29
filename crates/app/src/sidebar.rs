@@ -1437,7 +1437,31 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
             }
         });
     });
-    ui.add_space(4.0);
+    ui.add_space(3.0);
+    // Column labels align with the compact position rows below.
+    let header_width = ui.available_width();
+    let (header_rect, _) = ui.allocate_exact_size(vec2(header_width, 18.0), Sense::hover());
+    ui.painter().text(
+        pos2(header_rect.left() + 5.0, header_rect.center().y),
+        Align2::LEFT_CENTER,
+        "SIDE / SYMBOL · SIZE",
+        font(8.5, true),
+        th.p.text_faint,
+    );
+    ui.painter().text(
+        pos2(header_rect.left() + header_width * 0.53, header_rect.center().y),
+        Align2::LEFT_CENTER,
+        "ENTRY",
+        font(8.5, true),
+        th.p.text_faint,
+    );
+    ui.painter().text(
+        pos2(header_rect.right() - 5.0, header_rect.center().y),
+        Align2::RIGHT_CENTER,
+        "P&L",
+        font(8.5, true),
+        th.p.text_faint,
+    );
     let mut close_id: Option<u64> = None;
     if app.paper.positions.is_empty() {
         label(ui, "No open paper positions.", 11.5, false, th.p.text_muted);
@@ -1608,7 +1632,30 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
             });
         }
     });
-    ui.add_space(4.0);
+    ui.add_space(3.0);
+    let pending_width = ui.available_width();
+    let (pending_header, _) = ui.allocate_exact_size(vec2(pending_width, 17.0), Sense::hover());
+    ui.painter().text(
+        pos2(pending_header.left() + 5.0, pending_header.center().y),
+        Align2::LEFT_CENTER,
+        "TYPE / SYMBOL",
+        font(8.5, true),
+        th.p.text_faint,
+    );
+    ui.painter().text(
+        pos2(pending_header.left() + pending_width * 0.53, pending_header.center().y),
+        Align2::LEFT_CENTER,
+        "SIDE · SIZE",
+        font(8.5, true),
+        th.p.text_faint,
+    );
+    ui.painter().text(
+        pos2(pending_header.right() - 5.0, pending_header.center().y),
+        Align2::RIGHT_CENTER,
+        "PRICE",
+        font(8.5, true),
+        th.p.text_faint,
+    );
     let mut cancel_id: Option<u64> = None;
     if app.paper.orders.is_empty() {
         label(ui, "No pending orders.", 11.0, false, th.p.text_muted);
