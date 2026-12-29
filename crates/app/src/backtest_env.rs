@@ -52,15 +52,13 @@ fn warmup_gap_tolerance(tf: Timeframe, is_crypto: bool) -> i64 {
 /// Merge a validated range into the on-disk cache. Freshly downloaded candles
 /// win on duplicate timestamps; retaining older and newer cached candles means
 /// a backtest download also improves future offline replay availability.
-fn merge_and_cache_history(symbol: &str, tf: Timeframe, fresh: Vec<Candle>) -> Vec<Candle> {
-    let mut merged = fresh;
-    if let Some(mut cached) = load_cached_klines(symbol, tf) {
-        merged.append(&mut cached);
-    }
-    merged.sort_by_key(|c| c.ts);
-    merged.dedup_by_key(|c| c.ts);
-    let _ = save_cached_klines(symbol, tf, &merged);
-    merged
+fn merge_history_cache(mut fresh: Vec<Candle>, mut cached: Vec<Candle>) -> Vec<Candle> {
+    // Fresh data comes first so it wins when a cached partial candle has the
+    // same timestamp as a newly downloaded completed candle.
+    fresh.append(&mut cached);
+    fresh.sort_by_key(|c| c.ts);
+    fresh.dedup_by_key(|c| c.ts);
+    fresh
 }
 
 /// A cached replay is safe only when it reaches back to the requested warm-up
@@ -165,10 +163,15 @@ impl App {
             let end = now_ms();
             let result = fetch_klines_range(&symbol, tf, from, end, 100_000)
                 .and_then(|candles| {
-                    let first_ts = candles.first().map(|c| c.ts);
-                    let last_ts = candles.last().map(|c| c.ts);
+                    let cached = load_cached_klines(&symbol, tf).unwrap_or_default();
+                    let merged = merge_history_cache(candles, cached);
+                    let first_ts = merged.first().map(|c| c.ts);
+                    let last_ts = merged.last().map(|c| c.ts);
                     if cached_history_covers(first_ts, last_ts, from, start_ms, tf, is_crypto) {
-                        Ok(merge_and_cache_history(&symbol, tf, candles))
+                        // Only persist a range after the combined data has passed
+                        // the warm-up/date coverage check.
+                        let _ = save_cached_klines(&symbol, tf, &merged);
+                        Ok(merged)
                     } else {
                         Err(format!(
                             "The provider returned incomplete history for {symbol}: expected coverage from {} ({warmup} warm-up bars) through the selected date.",
@@ -178,16 +181,17 @@ impl App {
                 })
                 .or_else(|error| {
                     eprintln!("backtest history: {error}");
-                    let mut cached = load_cached_klines(&symbol, tf).unwrap_or_default();
-                    cached.sort_by_key(|c| c.ts);
-                    cached.dedup_by_key(|c| c.ts);
+                    let cached = merge_history_cache(
+                        Vec::new(),
+                        load_cached_klines(&symbol, tf).unwrap_or_default(),
+                    );
                     let first_ts = cached.first().map(|c| c.ts);
                     let last_ts = cached.last().map(|c| c.ts);
                     if cached_history_covers(first_ts, last_ts, from, start_ms, tf, is_crypto) {
                         Ok(cached)
                     } else {
                         Err(format!(
-                            "Historical range download is unavailable for {symbol}, and its local cache does not cover the selected date plus {warmup} warm-up bars. Choose a date inside the cached history or use a provider with historical-data access."
+                            "Historical range download failed for {symbol}: {error}. Local cache does not cover the selected date plus {warmup} warm-up bars."
                         ))
                     }
                 });
