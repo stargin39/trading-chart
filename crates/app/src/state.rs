@@ -3,7 +3,7 @@
 use crate::dialogs::Dialog;
 use crate::theme::{Theme, ThemeMode};
 use crate::tools::{Tool, ToolGroup};
-use rchart_broker::{BrokerAdapter, BrokerTransaction, BrokerAccountId, BrokerExecution, BrokerOrderType, BrokerSide, CredentialStore, ExecutionEnvironment, OandaBroker, OrderRequest, TimeInForce};
+use rchart_broker::{BrokerAdapter, BrokerPosition, BrokerTransaction, BrokerAccountId, BrokerExecution, BrokerOrderType, BrokerSide, CredentialStore, ExecutionEnvironment, OandaBroker, OrderRequest, TimeInForce};
 use rchart_core::{
     evaluate_alerts, fmt_price, fmt_price_auto, fmt_qty, merge_live_candle, Alert, AlertCondition,
     BacktestReport, Candle, ChartPoint, Drawing, DrawingKind, DrawingStore, Fill, IndicatorDef,
@@ -781,6 +781,7 @@ pub struct App {
     pub broker_balance: f64,
     pub broker_equity: f64,
     pub broker_positions: Vec<String>,
+    pub broker_open_trades: Vec<BrokerPosition>,
     pub broker_history: Vec<BrokerTransaction>,
     // risk settings
     pub stale_threshold_ms: i64,
@@ -938,6 +939,7 @@ impl App {
             broker_balance: 0.0,
             broker_equity: 0.0,
             broker_positions: Vec::new(),
+            broker_open_trades: Vec::new(),
             broker_history: Vec::new(),
             search_query: String::new(),
             search_class: "all".to_string(),
@@ -2757,6 +2759,7 @@ impl App {
                 if let Ok(pos) = broker.positions() {
                     self.broker_positions = pos;
                 }
+                if let Ok(trades) = broker.open_trades() { self.broker_open_trades = trades; }
                 if let Ok(history) = broker.history() {
                     self.broker_history = history;
                 }
@@ -2830,6 +2833,7 @@ impl App {
                 self.broker_status = format!("Practice order submitted · {}", receipt.broker_order_id);
                 if let Ok(history) = broker.history() { self.broker_history = history; }
                 if let Ok(positions) = broker.positions() { self.broker_positions = positions; }
+                if let Ok(trades) = broker.open_trades() { self.broker_open_trades = trades; }
                 if let Ok(account) = broker.account() { self.broker_balance = account.balance; self.broker_equity = account.equity; }
             }
             Err(error) => {
@@ -2839,12 +2843,65 @@ impl App {
         }
     }
 
+    fn with_oanda_practice_execution(&self) -> Result<OandaBroker, String> {
+        if !self.broker_connected || !self.broker_practice {
+            return Err("Connect an OANDA Practice account first.".into());
+        }
+        let token = CredentialStore::load_token_for_environment(&self.broker_account_id, true)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "OANDA Practice token is missing.".to_string())?;
+        let mut broker = OandaBroker::new(token, self.broker_account_id.clone(), true);
+        broker.connect().map_err(|e| e.to_string())?;
+        Ok(broker)
+    }
+
+    pub fn oanda_close_trade(&mut self, trade_id: &str) {
+        let result = self.with_oanda_practice_execution().and_then(|mut broker| {
+            let account = BrokerAccountId { provider: "oanda".into(), account_id: self.broker_account_id.clone() };
+            broker.close_position(&account, trade_id).map_err(|e| e.to_string())
+        });
+        self.finish_oanda_position_action(result, "Position closed");
+    }
+
+    pub fn oanda_reduce_trade(&mut self, trade_id: &str, quantity: f64) {
+        let result = self.with_oanda_practice_execution().and_then(|mut broker| {
+            let account = BrokerAccountId { provider: "oanda".into(), account_id: self.broker_account_id.clone() };
+            broker.reduce_position(&account, trade_id, quantity).map(|_| ()).map_err(|e| e.to_string())
+        });
+        self.finish_oanda_position_action(result, "Partial close submitted");
+    }
+
+    pub fn oanda_modify_trade_protection(&mut self, trade_id: &str, stop_loss: Option<f64>, take_profit: Option<f64>) {
+        let result = self.with_oanda_practice_execution().and_then(|mut broker| {
+            let account = BrokerAccountId { provider: "oanda".into(), account_id: self.broker_account_id.clone() };
+            broker.modify_position_protection(&account, trade_id, rchart_broker::PositionProtection { stop_loss, take_profit })
+                .map_err(|e| e.to_string())
+        });
+        self.finish_oanda_position_action(result, "Position protection updated");
+    }
+
+    fn finish_oanda_position_action(&mut self, result: Result<(), String>, success: &str) {
+        match result {
+            Ok(()) => {
+                self.paper_msg = Some((success.into(), true));
+                if let Ok(mut broker) = self.with_oanda_practice_execution() {
+                    if let Ok(trades) = broker.open_trades() { self.broker_open_trades = trades; }
+                    if let Ok(positions) = broker.positions() { self.broker_positions = positions; }
+                    if let Ok(history) = broker.history() { self.broker_history = history; }
+                    if let Ok(account) = broker.account() { self.broker_balance = account.balance; self.broker_equity = account.equity; }
+                }
+            }
+            Err(error) => self.paper_msg = Some((format!("OANDA position action failed: {error}"), false)),
+        }
+    }
+
     pub fn broker_disconnect(&mut self) {
         self.broker_connected = false;
         self.broker_status = "Disconnected".into();
         self.broker_balance = 0.0;
         self.broker_equity = 0.0;
         self.broker_positions.clear();
+        self.broker_open_trades.clear();
         self.broker_history.clear();
     }
 
