@@ -123,7 +123,7 @@ impl App {
                         Ok(candles)
                     } else {
                         Err(format!(
-                            "The provider did not return the full requested warm-up range for {symbol} ({WARMUP_BARS} bars before the selected date)."
+                            "The provider did not return the full requested warm-up range for {symbol} ({warmup} bars before the selected date)."
                         ))
                     }
                 })
