@@ -1597,42 +1597,81 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
         }
         if ui.ctx().data(|d| d.get_temp::<bool>(Id::new(("position_volume_open", pos.id))).unwrap_or(false)) {
             let mut volume = ui.ctx().data(|d| d.get_temp::<String>(Id::new(("position_volume", pos.id))).unwrap_or_else(|| fmt_qty(pos.qty)));
-            ui.horizontal(|ui| {
-                label(ui, "New volume", 10.0, false, th.p.text_muted);
-                text_field(ui, &mut volume, "Volume", 90.0, th);
-                if btn_small(ui, "Apply", false, true, th).clicked() {
-                    if let Some(qty) = crate::state::parse_num(&volume) {
-                        app.resize_paper_position(pos.id, qty);
-                        ui.ctx().data_mut(|d| d.insert_temp(Id::new(("position_volume_open", pos.id)), false));
-                    } else {
-                        app.paper_msg = Some(("Enter a valid positive volume".into(), false));
-                    }
-                }
-                if btn_small(ui, "Cancel", false, true, th).clicked() {
+            let mut apply_volume = false;
+            let mut cancel_volume = false;
+            egui::Window::new("Change Position Volume")
+                .id(Id::new(("position_volume_window", pos.id)))
+                .collapsible(false)
+                .resizable(false)
+                .default_width(300.0)
+                .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(ui.ctx(), |ui| {
+                    ui.set_min_width(280.0);
+                    label(ui, &format!("{} · {} · current {}", symbol, if long { "BUY" } else { "SELL" }, fmt_qty(pos.qty)), 10.5, true, th.p.text);
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        label(ui, "NEW VOLUME", 9.0, true, th.p.text_muted);
+                        text_field(ui, &mut volume, "Volume", 125.0, th);
+                    });
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        apply_volume = btn_primary(ui, "Apply volume", th.p.accent, Color32::WHITE, 140.0, 30.0, true).clicked();
+                        cancel_volume = btn_small(ui, "Cancel", false, true, th).clicked();
+                    });
+                });
+            ui.ctx().data_mut(|d| d.insert_temp(Id::new(("position_volume", pos.id)), volume.clone()));
+            if apply_volume {
+                if let Some(qty) = crate::state::parse_num(&volume) {
+                    app.resize_paper_position(pos.id, qty);
                     ui.ctx().data_mut(|d| d.insert_temp(Id::new(("position_volume_open", pos.id)), false));
+                } else {
+                    app.paper_msg = Some(("Enter a valid positive volume".into(), false));
                 }
-            });
-            ui.ctx().data_mut(|d| d.insert_temp(Id::new(("position_volume", pos.id)), volume));
+            } else if cancel_volume {
+                ui.ctx().data_mut(|d| d.insert_temp(Id::new(("position_volume_open", pos.id)), false));
+            }
         }
         if ui.ctx().data(|d| d.get_temp::<bool>(Id::new(("position_partial_open", pos.id))).unwrap_or(false)) {
-            ui.horizontal(|ui| {
-                label(ui, "Partial quantity", 10.0, false, th.p.text_muted);
-                text_field(ui, &mut app.paper_partial_qty, "Qty", 90.0, th);
-                if btn_small(ui, "Close amount", false, true, th).clicked() {
-                    if let Some(qty) = crate::state::parse_num(&app.paper_partial_qty) {
-                        app.partial_close_paper_position(pos.id, qty);
-                        if app.paper_msg.as_ref().is_some_and(|(_, ok)| *ok) {
-                            app.paper_partial_qty.clear();
-                            ui.ctx().data_mut(|d| d.insert_temp(Id::new(("position_partial_open", pos.id)), false));
-                        }
-                    } else {
-                        app.paper_msg = Some(("Enter a valid partial quantity".into(), false));
+            let mut partial_qty = ui.ctx().data(|d| d.get_temp::<String>(Id::new(("position_partial_qty", pos.id))).unwrap_or_default());
+            let mut apply_partial = false;
+            let mut cancel_partial = false;
+            egui::Window::new("Partially Close Position")
+                .id(Id::new(("position_partial_window", pos.id)))
+                .collapsible(false)
+                .resizable(false)
+                .default_width(300.0)
+                .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(ui.ctx(), |ui| {
+                    ui.set_min_width(280.0);
+                    label(ui, &format!("{} · {} · open {}", symbol, if long { "BUY" } else { "SELL" }, fmt_qty(pos.qty)), 10.5, true, th.p.text);
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        label(ui, "CLOSE QUANTITY", 9.0, true, th.p.text_muted);
+                        text_field(ui, &mut partial_qty, "Quantity", 125.0, th);
+                    });
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        apply_partial = btn_primary(ui, "Close amount", th.p.sell, Color32::WHITE, 140.0, 30.0, true).clicked();
+                        cancel_partial = btn_small(ui, "Cancel", false, true, th).clicked();
+                    });
+                });
+            ui.ctx().data_mut(|d| d.insert_temp(Id::new(("position_partial_qty", pos.id)), partial_qty.clone()));
+            if apply_partial {
+                if let Some(qty) = crate::state::parse_num(&partial_qty) {
+                    app.paper_partial_qty = partial_qty;
+                    app.partial_close_paper_position(pos.id, qty);
+                    if app.paper_msg.as_ref().is_some_and(|(_, ok)| *ok) {
+                        ui.ctx().data_mut(|d| {
+                            d.insert_temp(Id::new(("position_partial_qty", pos.id)), String::new());
+                            d.insert_temp(Id::new(("position_partial_open", pos.id)), false);
+                        });
                     }
+                } else {
+                    app.paper_msg = Some(("Enter a valid partial quantity".into(), false));
                 }
-                if btn_small(ui, "Cancel", false, true, th).clicked() {
-                    ui.ctx().data_mut(|d| d.insert_temp(Id::new(("position_partial_open", pos.id)), false));
-                }
-            });
+            } else if cancel_partial {
+                ui.ctx().data_mut(|d| d.insert_temp(Id::new(("position_partial_open", pos.id)), false));
+            }
         }
         ui.add_space(3.0);
     }
