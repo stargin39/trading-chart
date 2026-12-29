@@ -1293,7 +1293,7 @@ pub fn paper_order_ticket(ui: &mut Ui, app: &mut App, th: &Theme) {
             text_field(ui, &mut app.paper_qty, "0.00", 140.0, th);
         });
     });
-    // quick sizing: 25% / 50% / 75% / Max of buying power
+    // Paper buying-power presets must never size an OANDA order.
     let ref_price = if app.paper_type == OrderType::Market {
         if app.paper_market_custom {
             crate::state::parse_num(&app.paper_price).filter(|p| *p > 0.0)
@@ -1305,26 +1305,30 @@ pub fn paper_order_ticket(ui: &mut Ui, app: &mut App, th: &Theme) {
             .filter(|p| *p > 0.0)
             .or(cur_price)
     };
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 3.0;
-        label(ui, "Size", 11.0, false, th.p.text_faint);
-        for (txt, frac) in [("25%", 0.25f64), ("50%", 0.50), ("75%", 0.75), ("Max", 1.0)] {
-            if btn_small(ui, txt, false, true, th)
-                .on_hover_text("Set quantity from available buying power")
-                .clicked()
-            {
-                if let Some(px) = ref_price {
-                    let avail_now = app.paper_available();
-                    let base_qty = avail_now * frac / px;
-                    let q = fmt_qty(contract.base_to_qty(base_qty));
-                    if !q.is_empty() {
-                        app.paper_qty = q;
-                        app.paper_msg = None;
+    if app.broker_order_route {
+        label(ui, "OANDA Practice: enter quantity in broker units. Paper buying-power presets are disabled.", 9.5, false, th.p.warning);
+    } else {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 3.0;
+            label(ui, "Size", 11.0, false, th.p.text_faint);
+            for (txt, frac) in [("25%", 0.25f64), ("50%", 0.50), ("75%", 0.75), ("Max", 1.0)] {
+                if btn_small(ui, txt, false, true, th)
+                    .on_hover_text("Set quantity from available Paper buying power")
+                    .clicked()
+                {
+                    if let Some(px) = ref_price {
+                        let avail_now = app.paper_available();
+                        let base_qty = avail_now * frac / px;
+                        let q = fmt_qty(contract.base_to_qty(base_qty));
+                        if !q.is_empty() {
+                            app.paper_qty = q;
+                            app.paper_msg = None;
+                        }
                     }
                 }
             }
-        }
-    });
+        });
+    }
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         ui.allocate_ui_with_layout(
@@ -1418,7 +1422,8 @@ pub fn paper_order_ticket(ui: &mut Ui, app: &mut App, th: &Theme) {
             th.p.text_faint,
         );
     }
-    // estimated order value vs buying power
+    // Notional can be estimated for either route, but only Paper has a
+    // locally verified buying-power model in this ticket.
     {
         let qty_v = crate::state::parse_num(&app.paper_qty).filter(|q| *q > 0.0);
         let qty_base = qty_v
@@ -1428,17 +1433,17 @@ pub fn paper_order_ticket(ui: &mut Ui, app: &mut App, th: &Theme) {
             (Some(q), Some(p)) => q * p,
             _ => 0.0,
         };
-        let over = est > available + 1e-6;
         ui.add_space(2.0);
-        kv_colored(
+        kv(
             ui,
-            "Est. value",
+            "Est. notional",
             &format!("{} USD", fmt_price(est.max(0.0), 2)),
-            if over { th.p.down } else { th.p.text },
             th,
         );
-        if over {
-            label(ui, "Exceeds buying power", 10.5, false, th.p.down);
+        if app.broker_order_route {
+            label(ui, "Broker margin and available funds are not validated here; check OANDA before submitting.", 9.5, false, th.p.warning);
+        } else if est > available + 1e-6 {
+            label(ui, "Exceeds Paper buying power", 10.5, false, th.p.down);
         }
     }
     ui.add_space(5.0);
