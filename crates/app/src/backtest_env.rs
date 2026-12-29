@@ -533,6 +533,24 @@ mod tests {
     }
 
     #[test]
+    fn downloaded_history_merges_with_cache_and_prefers_fresh_duplicates() {
+        let candle = |ts, close| Candle {
+            ts,
+            open: close,
+            high: close,
+            low: close,
+            close,
+            volume: 1.0,
+        };
+        let merged = merge_history_cache(
+            vec![candle(2, 20.0), candle(3, 30.0)],
+            vec![candle(1, 10.0), candle(2, 2.0)],
+        );
+        assert_eq!(merged.iter().map(|c| c.ts).collect::<Vec<_>>(), vec![1, 2, 3]);
+        assert_eq!(merged[1].close, 20.0);
+    }
+
+    #[test]
     fn cached_history_must_cover_warmup_and_selected_date() {
         let day = 86_400_000i64;
         let from = 100 * day;
