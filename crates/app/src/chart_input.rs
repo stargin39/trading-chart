@@ -307,137 +307,15 @@ pub fn handle(
         );
 
         if resp.drag_started_by(PointerButton::Primary) {
-            let press = ptr - resp.drag_delta();
-            if press_draggable && plot.contains(press) && app.draft.is_none() {
-                let magnet = app.magnet && kind != DrawingKind::Brush;
-                app.draft = Some(DraftState {
-                    kind,
-                    points: vec![anchor_from_screen(geom, data, tf, magnet, press)],
-                    start_px: Some(press),
-                });
-            }
-        }
-
-        // freehand: collect points while dragging
-        if kind == DrawingKind::Brush && resp.dragged_by(PointerButton::Primary) {
-            let hp = pos2(
-                ptr.x.clamp(plot.left(), plot.right()),
-                ptr.y.clamp(plot.top(), plot.bottom()),
-            );
-            let cp = anchor_from_screen(geom, data, tf, false, hp);
-            if let Some(dr) = app.draft.as_mut() {
-                if dr.kind == DrawingKind::Brush {
-                    let far = match dr.points.last() {
-                        Some(last) => {
-                            let lx = geom.x(ts_to_index(data, last.ts, tf));
-                            let ly = geom.y(last.price);
-                            ((lx - hp.x).powi(2) + (ly - hp.y).powi(2)).sqrt() > 4.0
-                        }
-                        None => true,
-                    };
-                    if far {
-                        dr.points.push(cp);
-                    }
-                }
-            }
-        }
-
-        if resp.drag_stopped_by(PointerButton::Primary) {
-            if let Some(mut dr) = app.draft.take() {
-                let hp = pos2(
-                    ptr.x.clamp(plot.left(), plot.right()),
-                    ptr.y.clamp(plot.top(), plot.bottom()),
-                );
-                match kind {
-                    DrawingKind::Brush => {
-                        if dr.kind == DrawingKind::Brush && dr.points.len() >= 2 {
-                            finalize(
-                                app,
-                                DrawingKind::Brush,
-                                dr.points,
-                                DRAW_DEFAULT_COLOR,
-                                String::new(),
-                            );
-                        } else {
-                            app.draft = Some(dr);
-                        }
-                    }
-                    DrawingKind::TextNote => {
-                        app.draft = Some(dr);
-                    }
-                    DrawingKind::HorizontalLine
-                    | DrawingKind::HorizontalRay
-                    | DrawingKind::VerticalLine => {
-                        app.draft = Some(dr);
-                    }
-                    _ => {
-                        let cur = anchor_from_screen(geom, data, tf, app.magnet, hp);
-                        if dr.points.len() + 1 >= kind.anchor_count() {
-                            dr.points.push(cur);
-                            finalize(app, kind, dr.points, DRAW_DEFAULT_COLOR, String::new());
-                        } else {
-                            dr.points.push(cur);
-                            app.draft = Some(dr);
-                        }
-                    }
-                }
-            }
-        }
-
-        if resp.clicked_by(PointerButton::Primary) && !zone_clicked {
-            if let Some(hp) = resp.interact_pointer_pos() {
-                if plot.contains(hp) {
-                    let dbl = resp.double_clicked_by(PointerButton::Primary);
-                    handle_tool_click(app, geom, data, tf, kind, hp, dbl);
-                }
-            }
-        }
-        return;
-    }
-
-    // ------------------------------------------------------------------ cursor tool
-    if resp.drag_started_by(PointerButton::Primary) {
         let press = ptr - resp.drag_delta();
-        if plot.contains(press) {
-            let hit = hit_drawing(
-                geom,
-                data,
-                tf,
-                &app.drawings.drawings,
-                app.selected,
-                app.hide_drawings,
-                press,
-            );
-            if let Some((id, handle)) = hit {
-                app.selected = Some(id);
-                let (locked, pts) = app
-                    .drawings
-                    .get(id)
-                    .map(|d| (d.locked, d.points.clone()))
-                    .unwrap_or((true, Vec::new()));
-                if !locked && !pts.is_empty() {
-                    app.drag = Some(DragState {
-                        id,
-                        handle,
-                        start: ptr,
-                        orig: pts,
-                        moved: false,
-                    });
-                    app.drag_range = Some((geom.pmin, geom.pmax));
-                }
-            } else {
-                app.selected = None;
-                app.panning = true;
-                app.pan_last = Some(ptr);
-            }
-        } else if let Some((di, _)) = geom
+        if let Some((di, _)) = geom
             .dividers
             .iter()
             .enumerate()
             .find(|(_, d)| d.contains(press))
         {
-            // Dividers overlap the plot bounds; prioritize them so the first
-            // pane separator cannot accidentally start a chart pan/drawing drag.
+            // Dividers overlap the plot bounds; prioritize them before chart hit-testing.
+            // Use the rendered geometry so automatic and stale saved heights both resize.
             let heights: Vec<f32> = geom.subs.iter().map(|pane| pane.rect.height()).collect();
             if di + 1 < heights.len() {
                 app.sub_pane_drag = Some((di, press.y, heights));
