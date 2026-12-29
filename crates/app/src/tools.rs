@@ -124,7 +124,7 @@ impl ToolGroup {
 
 impl Tool {
     /// All selectable tools in flyout order.
-    pub const ALL: [Tool; 22] = [
+    pub const ALL: [Tool; 23] = [
         Tool::Cursor,
         Tool::TrendLine,
         Tool::Ray,
