@@ -328,6 +328,42 @@ impl OandaBroker {
         }
     }
 
+    /// Fail closed when OANDA instrument metadata is unavailable or the requested
+    /// units do not satisfy the broker's minimum size and precision.
+    fn validate_instrument_quantity(&self, symbol: &str, quantity: f64) -> Result<(), BrokerError> {
+        let info = <Self as BrokerAdapter>::contract_spec(self, symbol).ok_or_else(|| {
+            BrokerError::Unsupported(format!(
+                "could not load OANDA trading specifications for {symbol}; order was not sent"
+            ))
+        })?;
+        let spec = info.contract.ok_or_else(|| {
+            BrokerError::Unsupported(format!(
+                "OANDA trading specifications are incomplete for {symbol}; order was not sent"
+            ))
+        })?;
+        if quantity + 1e-12 < spec.min_qty {
+            return Err(BrokerError::Unsupported(format!(
+                "quantity {quantity} is below OANDA minimum {} for {symbol}",
+                spec.min_qty
+            )));
+        }
+        let step = info.step_size;
+        if !step.is_finite() || step <= 0.0 {
+            return Err(BrokerError::Unsupported(format!(
+                "OANDA quantity precision is invalid for {symbol}; order was not sent"
+            )));
+        }
+        let steps = (quantity / step).round();
+        let normalized = steps * step;
+        let tolerance = (step.abs() * 1e-8).max(1e-12);
+        if (quantity - normalized).abs() > tolerance {
+            return Err(BrokerError::Unsupported(format!(
+                "quantity {quantity} does not match OANDA unit step {step} for {symbol}"
+            )));
+        }
+        Ok(())
+    }
+
     fn decimal(value: f64) -> String {
         let mut s = format!("{value:.8}");
         while s.contains('.') && s.ends_with('0') {
@@ -439,6 +475,7 @@ impl BrokerExecution for OandaBroker {
     fn submit_order(&mut self, request: OrderRequest) -> Result<OrderReceipt, BrokerError> {
         request.validate()?;
         self.ensure_demo_execution(&request.account, request.environment)?;
+        self.validate_instrument_quantity(&request.symbol, request.quantity)?;
 
         let order_type = match request.order_type {
             BrokerOrderType::Market => "MARKET",
@@ -573,6 +610,7 @@ impl BrokerExecution for OandaBroker {
         if request.order_type == BrokerOrderType::Market {
             return Err(BrokerError::Unsupported("a pending order can only be replaced by a limit or stop order".into()));
         }
+        self.validate_instrument_quantity(&request.symbol, request.quantity)?;
         let order_type = match request.order_type {
             BrokerOrderType::Limit => "LIMIT",
             BrokerOrderType::Stop => "STOP",
