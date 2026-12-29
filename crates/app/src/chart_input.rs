@@ -11,6 +11,26 @@ use rchart_core::{Candle, ChartPoint, Drawing, DrawingKind, Timeframe};
 
 pub const DRAW_DEFAULT_COLOR: &str = "#4c8dff";
 
+/// Normalize requested risk into valid positive Stop and 2R Target prices.
+fn position_levels(kind: DrawingKind, entry: f64, requested_risk: f64) -> Option<(f64, f64)> {
+    if !entry.is_finite() || entry <= 0.0 || !requested_risk.is_finite() || requested_risk <= 0.0 {
+        return None;
+    }
+    let max_risk_fraction = match kind {
+        DrawingKind::LongPosition => 1.0 - 1e-9,
+        DrawingKind::ShortPosition => 0.5 - 1e-9,
+        _ => return None,
+    };
+    let risk = requested_risk.min(entry * max_risk_fraction);
+    let (stop, target) = if kind == DrawingKind::LongPosition {
+        (entry - risk, entry + risk * 2.0)
+    } else {
+        (entry + risk, entry - risk * 2.0)
+    };
+    (stop.is_finite() && stop > 0.0 && target.is_finite() && target > 0.0)
+        .then_some((stop, target))
+}
+
 /// Commit a new drawing to the store (with undo snapshot), select it and return to cursor.
 pub fn finalize(
     app: &mut App,
@@ -32,33 +52,19 @@ pub fn finalize(
     }
     let mut points = points;
     // Position tools expose three independently draggable anchors: entry, stop and target.
-    // The target starts at a 2R distance and can be adjusted immediately after placement.
+    // Normalize large risk distances so neither level can become zero or negative.
     if matches!(kind, DrawingKind::LongPosition | DrawingKind::ShortPosition) && points.len() == 2 {
         let entry = points[0];
-        let risk = (entry.price - points[1].price).abs();
-        if risk.is_finite() && risk > 0.0 {
-            // The second click defines risk distance, not direction. Normalize
-            // the stop to the protective side so a Long cannot start with SL
-            // above entry and a Short cannot start with SL below entry.
-            let stop_price = if kind == DrawingKind::LongPosition {
-                entry.price - risk
-            } else {
-                entry.price + risk
-            };
+        let requested_risk = (entry.price - points[1].price).abs();
+        if let Some((stop_price, target_price)) =
+            position_levels(kind, entry.price, requested_risk)
+        {
             points[1].price = stop_price;
-            let target_price = if kind == DrawingKind::LongPosition {
-                entry.price + risk * 2.0
-            } else {
-                entry.price - risk * 2.0
-            };
-            if target_price.is_finite() && target_price > 0.0 {
-                points.push(ChartPoint {
-                    // Anchor the target to the tool's right edge; the drag
-                    // handler keeps it there when entry or stop moves.
-                    ts: points[0].ts.max(points[1].ts),
-                    price: target_price,
-                });
-            }
+            points.push(ChartPoint {
+                // Keep the target anchored to the tool's right edge.
+                ts: points[0].ts.max(points[1].ts),
+                price: target_price,
+            });
         }
     }
     app.push_undo();
@@ -579,5 +585,35 @@ pub fn handle(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod position_level_tests {
+    use super::*;
+
+    #[test]
+    fn long_position_keeps_stop_and_target_positive_for_large_risk() {
+        let (stop, target) =
+            position_levels(DrawingKind::LongPosition, 100.0, 500.0).unwrap();
+        assert!(stop > 0.0 && stop < 100.0);
+        assert!(target > 100.0);
+    }
+
+    #[test]
+    fn short_position_keeps_two_r_target_positive_for_large_risk() {
+        let (stop, target) =
+            position_levels(DrawingKind::ShortPosition, 100.0, 500.0).unwrap();
+        assert!(stop > 100.0);
+        assert!(target > 0.0 && target < 100.0);
+        assert!(((stop - 100.0) - (100.0 - target) / 2.0).abs() < 1e-8);
+    }
+
+    #[test]
+    fn position_levels_reject_invalid_entry_or_risk() {
+        assert!(position_levels(DrawingKind::LongPosition, 0.0, 1.0).is_none());
+        assert!(position_levels(DrawingKind::LongPosition, 100.0, 0.0).is_none());
+        assert!(position_levels(DrawingKind::ShortPosition, 100.0, f64::INFINITY).is_none());
+        assert!(position_levels(DrawingKind::TrendLine, 100.0, 1.0).is_none());
     }
 }
