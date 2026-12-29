@@ -83,6 +83,59 @@ pub fn compute_range(app: &App, data: &[Candle], i0: usize, i1: usize) -> (f64, 
     (pmin, pmax)
 }
 
+
+/// Fit saved/automatic indicator pane heights into the available chart viewport.
+/// The main pane keeps at least 50px whenever the viewport can accommodate it;
+/// sub-panes keep a 40px minimum whenever the remaining space permits.
+fn normalized_sub_pane_heights(
+    total_h: f32,
+    count: usize,
+    stored: &[f32],
+    divider: f32,
+) -> Vec<f32> {
+    if count == 0 {
+        return Vec::new();
+    }
+
+    let total_h = if total_h.is_finite() { total_h.max(0.0) } else { 0.0 };
+    let divider_total = divider.max(0.0) * count.saturating_sub(1) as f32;
+    let available = (total_h - 50.0 - divider_total).max(0.0);
+    if available <= 0.0 {
+        return vec![0.0; count];
+    }
+
+    let auto = (total_h * 0.21)
+        .clamp(60.0, 168.0)
+        .min(available / count as f32);
+    let desired = if stored.len() == count
+        && stored.iter().all(|h| h.is_finite() && *h > 0.0)
+    {
+        stored.to_vec()
+    } else {
+        vec![auto; count]
+    };
+
+    let desired_total: f32 = desired.iter().sum();
+    let min_total = 40.0 * count as f32;
+    if desired_total <= available && desired.iter().all(|h| *h >= 40.0) {
+        return desired;
+    }
+    if available < min_total {
+        return vec![available / count as f32; count];
+    }
+
+    let extra_available = available - min_total;
+    let weights: Vec<f32> = desired.iter().map(|h| (*h - 40.0).max(0.0)).collect();
+    let weight_total: f32 = weights.iter().sum();
+    if weight_total <= f32::EPSILON {
+        return vec![40.0 + extra_available / count as f32; count];
+    }
+    weights
+        .iter()
+        .map(|w| 40.0 + extra_available * (*w / weight_total))
+        .collect()
+}
+
 /// Apply fit / span presets and clamp the view, then build the geometry.
 pub fn build_geom(app: &mut App, area: Rect, data: &[Candle]) -> Geom {
     let n = data.len();
@@ -103,19 +156,15 @@ pub fn build_geom(app: &mut App, area: Rect, data: &[Candle]) -> Geom {
     let m = sub_indices.len();
     let total_h = content.height().max(1.0);
     let divider = 4.0; // drag handle thickness between panes
-    let sub_h = if m == 0 {
-        Vec::new()
-    } else if app.sub_pane_heights.len() == m {
-        app.sub_pane_heights.clone()
-    } else {
-        let auto = (total_h * 0.21)
-            .clamp(60.0, 168.0)
-            .min(total_h * 0.46 / m as f32);
-        vec![auto; m]
-    };
     let dividers_total = divider * (m as f32 - 1.0).max(0.0);
+    let sub_h = normalized_sub_pane_heights(
+        total_h,
+        m,
+        &app.sub_pane_heights,
+        divider,
+    );
     let sub_total: f32 = sub_h.iter().sum::<f32>() + dividers_total;
-    let main_h = (total_h - sub_total).max(50.0);
+    let main_h = (total_h - sub_total).clamp(0.0, total_h);
     let plot = Rect::from_min_max(
         pos2(content.left(), content.top()),
         pos2(content.right(), content.top() + main_h),
@@ -533,4 +582,38 @@ pub fn show(ui: &mut Ui, app: &mut App) {
     }
     // keep the anchor point used by the toolbar from being flagged unused
     let _ = vec2(0.0, 0.0);
+}
+
+#[cfg(test)]
+mod sub_pane_layout_tests {
+    use super::*;
+
+    #[test]
+    fn auto_heights_are_available_to_resize_before_first_manual_drag() {
+        let heights = normalized_sub_pane_heights(500.0, 2, &[], 4.0);
+        assert_eq!(heights.len(), 2);
+        assert!(heights.iter().all(|h| *h >= 40.0));
+        assert!(heights.iter().sum::<f32>() + 4.0 + 50.0 <= 500.0 + 1e-4);
+    }
+
+    #[test]
+    fn saved_heights_are_scaled_to_fit_without_clipping_the_last_pane() {
+        let heights = normalized_sub_pane_heights(300.0, 2, &[220.0, 180.0], 4.0);
+        assert!((heights.iter().sum::<f32>() - 246.0).abs() < 1e-3);
+        assert!(heights.iter().all(|h| *h >= 40.0));
+    }
+
+    #[test]
+    fn small_viewports_share_space_without_negative_or_overflowing_panes() {
+        let heights = normalized_sub_pane_heights(130.0, 2, &[90.0, 90.0], 4.0);
+        assert!(heights.iter().all(|h| h.is_finite() && *h >= 0.0));
+        assert!((heights.iter().sum::<f32>() + 4.0 + 50.0 - 130.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn changing_indicator_count_discards_incompatible_saved_height_shape() {
+        let heights = normalized_sub_pane_heights(500.0, 3, &[120.0, 80.0], 4.0);
+        assert_eq!(heights.len(), 3);
+        assert!(heights.iter().all(|h| *h >= 40.0));
+    }
 }
