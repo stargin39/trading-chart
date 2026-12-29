@@ -365,6 +365,14 @@ pub fn handle(
             let dx = ptr.x - drag.start.x;
             let dy = ptr.y - drag.start.y;
             if dx.abs() > 0.01 || dy.abs() > 0.01 {
+                // Capture the pre-drag state once, before the first actual mutation.
+                // This makes moving/resizing a drawing undoable without adding an
+                // undo entry for a click that never changes its geometry.
+                let undo_snapshot = if drag.moved {
+                    None
+                } else {
+                    Some(app.drawings.snapshot())
+                };
                 let h = drag.handle;
                 let orig = drag.orig.clone();
                 let mut moved = false;
@@ -426,6 +434,13 @@ pub fn handle(
                     }
                 }
                 if moved {
+                    if let Some(snapshot) = undo_snapshot {
+                        app.undo.push(snapshot);
+                        if app.undo.len() > 100 {
+                            app.undo.remove(0);
+                        }
+                        app.redo.clear();
+                    }
                     drag.moved = true;
                     app.mark_dirty();
                 }
