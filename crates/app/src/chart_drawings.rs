@@ -526,7 +526,7 @@ pub fn draw_drawing(
                 }
             }
         }
-        DrawingKind::Brush => {
+        DrawingKind::Brush | DrawingKind::Polyline => {
             if sp.len() >= 2 {
                 p.add(Shape::line(sp.clone(), Stroke::new(w.max(1.6), color)));
             } else if sp.len() == 1 {
@@ -772,7 +772,9 @@ pub fn hit_drawing(
                     false
                 }
             }
-            DrawingKind::Brush => sp.windows(2).any(|w| point_seg_dist(p, w[0], w[1]) <= 7.0),
+            DrawingKind::Brush | DrawingKind::Polyline => {
+                sp.windows(2).any(|w| point_seg_dist(p, w[0], w[1]) <= 7.0)
+            },
         };
         if hit {
             return Some((d.id, None));

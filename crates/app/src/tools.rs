@@ -28,6 +28,7 @@ pub enum Tool {
     LongPosition,
     ShortPosition,
     Brush,
+    Polyline,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -79,6 +80,7 @@ impl ToolGroup {
             ToolGroup::Cursor => &[Tool::Cursor],
             ToolGroup::TrendLine => &[
                 Tool::TrendLine,
+                Tool::Polyline,
                 Tool::Ray,
                 Tool::ExtendedLine,
                 Tool::HorizontalLine,
@@ -107,7 +109,8 @@ impl ToolGroup {
             | Tool::ExtendedLine
             | Tool::HorizontalLine
             | Tool::HorizontalRay
-            | Tool::VerticalLine => ToolGroup::TrendLine,
+            | Tool::VerticalLine
+            | Tool::Polyline => ToolGroup::TrendLine,
             Tool::ParallelChannel | Tool::Pitchfork | Tool::GannFan => ToolGroup::Channel,
             Tool::FibRetracement | Tool::FibExtension | Tool::FibChannel => ToolGroup::Fib,
             Tool::Rectangle | Tool::Ellipse | Tool::Triangle => ToolGroup::Pattern,
@@ -139,6 +142,7 @@ impl Tool {
         Tool::Ellipse,
         Tool::Triangle,
         Tool::Brush,
+        Tool::Polyline,
         Tool::TextNote,
         Tool::Arrow,
         Tool::LongPosition,
@@ -170,6 +174,7 @@ impl Tool {
             Tool::LongPosition => Some(DrawingKind::LongPosition),
             Tool::ShortPosition => Some(DrawingKind::ShortPosition),
             Tool::Brush => Some(DrawingKind::Brush),
+            Tool::Polyline => Some(DrawingKind::Polyline),
         }
     }
 
@@ -197,6 +202,7 @@ impl Tool {
             Tool::LongPosition => Icon::Long,
             Tool::ShortPosition => Icon::Short,
             Tool::Brush => Icon::Brush,
+            Tool::Polyline => Icon::TrendLine,
         }
     }
 
@@ -224,6 +230,7 @@ impl Tool {
             Tool::LongPosition => "Long Position (entry, stop)",
             Tool::ShortPosition => "Short Position (entry, stop)",
             Tool::Brush => "Brush (freehand)",
+            Tool::Polyline => "Polyline (click points, double-click or Enter to finish)",
         }
     }
 }

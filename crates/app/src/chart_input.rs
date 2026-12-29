@@ -124,9 +124,9 @@ fn handle_tool_click(
             app.text_edit_id = None;
             app.dialog = Dialog::TextNote;
         }
-        DrawingKind::Brush => {
+        DrawingKind::Brush | DrawingKind::Polyline => {
             let mut dr = match app.draft.take() {
-                Some(dr) if dr.kind == DrawingKind::Brush => dr,
+                Some(dr) if dr.kind == kind => dr,
                 _ => DraftState {
                     kind,
                     points: Vec::new(),
@@ -218,10 +218,10 @@ pub fn handle(
         }
         if enter {
             if let Some(dr) = app.draft.take() {
-                if dr.kind == DrawingKind::Brush && dr.points.len() >= 2 {
+                if dr.kind.is_polyline() && dr.points.len() >= 2 {
                     finalize(
                         app,
-                        DrawingKind::Brush,
+                        dr.kind,
                         dr.points,
                         DRAW_DEFAULT_COLOR,
                         String::new(),
@@ -263,7 +263,10 @@ pub fn handle(
         };
         let press_draggable = !matches!(
             kind,
-            DrawingKind::HorizontalLine | DrawingKind::HorizontalRay | DrawingKind::VerticalLine
+            DrawingKind::HorizontalLine
+                | DrawingKind::HorizontalRay
+                | DrawingKind::VerticalLine
+                | DrawingKind::Polyline
         );
 
         if resp.drag_started_by(PointerButton::Primary) {
@@ -321,6 +324,10 @@ pub fn handle(
                         } else {
                             app.draft = Some(dr);
                         }
+                    }
+                    DrawingKind::Polyline => {
+                        // Polyline is click-driven; dragging does not add anchors.
+                        app.draft = Some(dr);
                     }
                     DrawingKind::TextNote => {
                         app.draft = Some(dr);
