@@ -171,6 +171,7 @@ pub struct BrokerCapabilities {
     pub modify_take_profit: bool,
     pub partial_close: bool,
     pub cancel_orders: bool,
+    pub modify_pending_orders: bool,
     pub streaming_prices: bool,
     pub historical_data: bool,
 }
@@ -268,6 +269,14 @@ pub trait BrokerExecution: Send + Sync {
         account: &BrokerAccountId,
         order_id: &str,
     ) -> Result<(), BrokerError>;
+    /// Replace a working order. Providers may implement this as an atomic
+    /// cancel-and-recreate operation; the returned receipt identifies the new order.
+    fn replace_pending_order(
+        &mut self,
+        account: &BrokerAccountId,
+        order_id: &str,
+        request: OrderRequest,
+    ) -> Result<OrderReceipt, BrokerError>;
 }
 
 /// A no-op adapter used for tests and offline mode.
