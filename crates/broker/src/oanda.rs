@@ -1,5 +1,5 @@
 use crate::{
-    AccountSnapshot, BrokerAdapter, BrokerCapabilities, BrokerError, BrokerExecution,
+    AccountSnapshot, BrokerAdapter, BrokerCapabilities, BrokerError, BrokerExecution, BrokerPendingOrder,
     BrokerAccountId, BrokerOrderType, BrokerSide, ConnectionState, ExecutionEnvironment,
     OrderReceipt, OrderRequest, PositionProtection, TimeInForce,
 };
@@ -144,6 +144,30 @@ impl BrokerAdapter for OandaBroker {
             }
         }
         Ok(trades)
+    }
+    fn pending_orders(&self) -> Result<Vec<BrokerPendingOrder>, BrokerError> {
+        let path = format!("/v3/accounts/{}/pendingOrders", self.account_id);
+        let value = self.get(&path)?;
+        let number = |object: &Value, key: &str| object.get(key)
+            .and_then(|v| v.as_str().and_then(|s| s.parse::<f64>().ok()).or_else(|| v.as_f64()));
+        let mut orders = Vec::new();
+        if let Some(items) = value.get("orders").and_then(Value::as_array) {
+            for order in items {
+                let id = order.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+                let instrument = order.get("instrument").and_then(Value::as_str).unwrap_or("").to_string();
+                let units = number(order, "units").unwrap_or(0.0);
+                if id.is_empty() || instrument.is_empty() || units == 0.0 { continue; }
+                orders.push(BrokerPendingOrder {
+                    id,
+                    instrument,
+                    order_type: order.get("type").and_then(Value::as_str).unwrap_or("ORDER").to_string(),
+                    side: if units > 0.0 { "BUY".into() } else { "SELL".into() },
+                    quantity: units.abs(),
+                    price: number(order, "price"),
+                });
+            }
+        }
+        Ok(orders)
     }
     fn history(&self) -> Result<Vec<crate::BrokerTransaction>, BrokerError> {
         let path = format!("/v3/accounts/{}/transactions", self.account_id);
