@@ -56,6 +56,7 @@ pub enum Icon {
     Dot,
     TrashAll,
     Target,
+    Calculator,
     MagnetOff,
     Save,
 }
@@ -121,127 +122,123 @@ pub fn paint_icon(painter: &Painter, icon: Icon, rect: Rect, color: Color32, bg:
             dot(c, r * 0.055);
         }
         Icon::TrendLine => {
-            let a = p(0.15, 0.82);
-            let b = p(0.85, 0.18);
+            let a = p(0.18, 0.82);
+            let b = p(0.82, 0.18);
             line(a, b);
-            painter.circle_filled(a, r * 0.10, color);
-            painter.circle_filled(b, r * 0.10, color);
+            dot(a, r * 0.06);
+            dot(b, r * 0.06);
         }
         Icon::Ray => {
-            let a = p(0.14, 0.84);
-            let b = p(0.86, 0.20);
+            let a = p(0.16, 0.84);
+            let b = p(0.92, 0.14);
             line(a, b);
-            filled_head(p(0.93, 0.13), a, r * 0.26);
-            handle(a, r * 0.10);
+            filled_head(b, a, r * 0.28);
+            dot(a, r * 0.06);
         }
         Icon::ExtendedLine => {
-            let a = p(0.08, 0.90);
-            let b = p(0.92, 0.10);
+            let a = p(0.10, 0.88);
+            let b = p(0.90, 0.12);
             line(a, b);
-            let la = p(0.34, 0.64);
-            let lb = p(0.66, 0.36);
-            handle(la, r * 0.085);
-            handle(lb, r * 0.085);
+            dot(a, r * 0.055);
+            dot(b, r * 0.055);
         }
         Icon::HorizontalLine => {
-            line(p(0.06, 0.5), p(0.94, 0.5));
-            handle(c, r * 0.13);
+            line(p(0.08, 0.5), p(0.92, 0.5));
+            dot(c, r * 0.06);
+            thin_line(p(0.08, 0.46), p(0.08, 0.54));
+            thin_line(p(0.92, 0.46), p(0.92, 0.54));
         }
         Icon::HorizontalRay => {
-            line(p(0.08, 0.5), p(0.94, 0.5));
-            handle(p(0.20, 0.5), r * 0.12);
-            thin_line(p(0.86, 0.40), p(0.95, 0.5));
-            thin_line(p(0.86, 0.60), p(0.95, 0.5));
+            line(p(0.10, 0.5), p(0.92, 0.5));
+            dot(p(0.20, 0.5), r * 0.06);
+            thin_line(p(0.86, 0.44), p(0.94, 0.5));
+            thin_line(p(0.86, 0.56), p(0.94, 0.5));
         }
         Icon::VerticalLine => {
-            line(p(0.5, 0.06), p(0.5, 0.94));
-            handle(c, r * 0.13);
+            line(p(0.5, 0.08), p(0.5, 0.92));
+            dot(c, r * 0.06);
+            thin_line(p(0.46, 0.08), p(0.54, 0.08));
+            thin_line(p(0.46, 0.92), p(0.54, 0.92));
         }
         Icon::Channel => {
-            let a0 = p(0.08, 0.64);
-            let a1 = p(0.60, 0.12);
-            let b0 = p(0.40, 0.88);
-            let b1 = p(0.92, 0.36);
-            painter.add(Shape::convex_polygon(
-                vec![a0, a1, b1, b0],
-                alpha(color, 0.16),
-                Stroke::NONE,
-            ));
+            let a0 = p(0.12, 0.68);
+            let a1 = p(0.66, 0.12);
+            let b0 = p(0.34, 0.88);
+            let b1 = p(0.88, 0.32);
             line(a0, a1);
             line(b0, b1);
-            thin_line(p(0.24, 0.76), p(0.76, 0.24));
+            dot(a0, r * 0.055);
+            dot(a1, r * 0.055);
+            dot(b0, r * 0.055);
+            dot(b1, r * 0.055);
+            thin_line(p(0.28, 0.80), p(0.72, 0.20));
         }
         Icon::Pitchfork => {
-            let hub = p(0.18, 0.50);
-            let t0 = p(0.90, 0.14);
+            let hub = p(0.22, 0.50);
+            let t0 = p(0.90, 0.16);
             let t1 = p(0.90, 0.50);
-            let t2 = p(0.90, 0.86);
+            let t2 = p(0.90, 0.84);
             line(hub, t0);
             line(hub, t1);
             line(hub, t2);
-            dot(hub, r * 0.095);
-            thin_line(p(0.54, 0.26), p(0.54, 0.74));
+            dot(hub, r * 0.06);
         }
         Icon::Rectangle => {
-            let rr = Rect::from_min_max(p(0.14, 0.24), p(0.86, 0.76));
-            painter.rect_filled(rr, CornerRadius::same(1), alpha(color, 0.16));
+            let rr = Rect::from_min_max(p(0.18, 0.28), p(0.82, 0.72));
             painter.rect_stroke(rr, CornerRadius::same(1), stroke, egui::StrokeKind::Middle);
+            dot(p(0.18, 0.28), r * 0.055);
+            dot(p(0.82, 0.72), r * 0.055);
         }
         Icon::Ellipse => {
             let pts = arc_points(c, r * 0.38, r * 0.28, 0.0, std::f32::consts::TAU, 40);
-            painter.add(Shape::convex_polygon(
-                pts.clone(),
-                alpha(color, 0.16),
-                Stroke::NONE,
-            ));
             painter.add(Shape::closed_line(pts, stroke));
+            dot(p(c.x + r * 0.38, c.y), r * 0.055);
+            dot(p(c.x - r * 0.38, c.y), r * 0.055);
         }
         Icon::Triangle => {
-            let a = p(0.50, 0.14);
-            let b = p(0.88, 0.82);
-            let cc = p(0.12, 0.82);
-            painter.add(Shape::convex_polygon(
-                vec![a, b, cc],
-                alpha(color, 0.16),
-                Stroke::NONE,
-            ));
+            let a = p(0.50, 0.16);
+            let b = p(0.86, 0.82);
+            let cc = p(0.14, 0.82);
             painter.add(Shape::closed_line(vec![a, b, cc], stroke));
+            dot(a, r * 0.06);
+            dot(b, r * 0.06);
+            dot(cc, r * 0.06);
         }
         Icon::Fib => {
-            for y in [0.20f32, 0.35, 0.50, 0.65, 0.80] {
+            for y in [0.22f32, 0.40, 0.58, 0.76] {
                 thin_line(p(0.12, y), p(0.88, y));
             }
-            line(p(0.16, 0.20), p(0.84, 0.80));
-            dot(p(0.16, 0.20), r * 0.08);
-            dot(p(0.84, 0.80), r * 0.08);
+            line(p(0.14, 0.22), p(0.86, 0.76));
+            dot(p(0.14, 0.22), r * 0.055);
+            dot(p(0.86, 0.76), r * 0.055);
         }
         Icon::FibExtension => {
-            thin_line(p(0.12, 0.22), p(0.66, 0.22));
-            thin_line(p(0.12, 0.50), p(0.90, 0.50));
-            thin_line(p(0.12, 0.78), p(0.76, 0.78));
-            line(p(0.26, 0.16), p(0.26, 0.86));
-            dot(p(0.26, 0.16), r * 0.08);
-            dot(p(0.26, 0.50), r * 0.08);
-            dot(p(0.26, 0.86), r * 0.08);
+            thin_line(p(0.12, 0.24), p(0.72, 0.24));
+            thin_line(p(0.12, 0.52), p(0.88, 0.52));
+            thin_line(p(0.12, 0.80), p(0.82, 0.80));
+            line(p(0.28, 0.18), p(0.28, 0.82));
+            dot(p(0.28, 0.18), r * 0.055);
+            dot(p(0.28, 0.52), r * 0.055);
+            dot(p(0.28, 0.80), r * 0.055);
         }
         Icon::FibChannel => {
-            let a = p(0.16, 0.84);
-            let b = p(0.84, 0.18);
+            let a = p(0.18, 0.82);
+            let b = p(0.82, 0.18);
             let ab = b - a;
             line(a, b);
-            for t in [0.30f32, 0.50, 0.70] {
-                thin_line(a + ab * t, a + ab * (t + 0.16));
+            for t in [0.33f32, 0.66] {
+                thin_line(a + ab * t, a + ab * (t + 0.12));
             }
-            dot(a, r * 0.085);
-            dot(b, r * 0.085);
+            dot(a, r * 0.055);
+            dot(b, r * 0.055);
         }
         Icon::GannFan => {
-            let o = p(0.14, 0.86);
-            let tip = p(0.86, 0.16);
-            dot(o, r * 0.09);
+            let o = p(0.16, 0.84);
+            let tip = p(0.84, 0.16);
+            dot(o, r * 0.06);
             line(o, tip);
-            for k in 1..5 {
-                let y = o.y + (tip.y - o.y) * (k as f32 / 5.0);
+            for k in 1..4 {
+                let y = o.y + (tip.y - o.y) * (k as f32 / 4.0);
                 line(o, pos2(tip.x, y));
             }
         }
@@ -260,38 +257,69 @@ pub fn paint_icon(painter: &Painter, icon: Icon, rect: Rect, color: Color32, bg:
             let d = tip - a;
             let base = tip - d.normalized() * r * 0.30;
             line(a, base);
-            filled_head(tip, a, r * 0.32);
+            filled_head(tip, a, r * 0.34);
+            handle(a, r * 0.095);
+            handle(base, r * 0.095);
         }
         Icon::Measure => {
-            line(p(0.12, 0.50), p(0.88, 0.50));
-            line(p(0.12, 0.28), p(0.12, 0.72));
-            line(p(0.88, 0.28), p(0.88, 0.72));
-            line(p(0.31, 0.38), p(0.31, 0.62));
-            line(p(0.50, 0.34), p(0.50, 0.66));
-            line(p(0.69, 0.38), p(0.69, 0.62));
+            line(p(0.10, 0.50), p(0.90, 0.50));
+            line(p(0.10, 0.32), p(0.10, 0.68));
+            line(p(0.90, 0.32), p(0.90, 0.68));
+            dot(p(0.10, 0.50), r * 0.05);
+            dot(p(0.90, 0.50), r * 0.05);
         }
         Icon::Long => {
-            let rr = Rect::from_min_max(p(0.44, 0.14), p(0.88, 0.62));
-            painter.rect_filled(rr, CornerRadius::same(1), alpha(color, 0.16));
-            painter.rect_stroke(rr, CornerRadius::same(1), stroke, egui::StrokeKind::Middle);
-            let a = p(0.22, 0.88);
-            let tip = p(0.22, 0.38);
-            line(a, tip);
-            filled_head(tip, a, r * 0.24);
+            // Long position: profit zone above entry, risk zone below.
+            let profit = Color32::from_rgb(38, 166, 112);
+            let risk = Color32::from_rgb(224, 86, 86);
+            let reward = Rect::from_min_max(p(0.22, 0.12), p(0.78, 0.46));
+            let loss = Rect::from_min_max(p(0.22, 0.54), p(0.78, 0.88));
+            painter.rect_filled(reward, CornerRadius::same(2), alpha(profit, 0.20));
+            painter.rect_stroke(
+                reward,
+                CornerRadius::same(2),
+                Stroke::new(sw, profit),
+                egui::StrokeKind::Middle,
+            );
+            painter.rect_filled(loss, CornerRadius::same(2), alpha(risk, 0.16));
+            painter.rect_stroke(
+                loss,
+                CornerRadius::same(2),
+                Stroke::new(sw, risk),
+                egui::StrokeKind::Middle,
+            );
+            line(p(0.12, 0.50), p(0.88, 0.50));
+            line(p(0.50, 0.08), p(0.50, 0.92));
+            handle(p(0.50, 0.50), r * 0.075);
         }
         Icon::Short => {
-            let rr = Rect::from_min_max(p(0.12, 0.38), p(0.56, 0.86));
-            painter.rect_filled(rr, CornerRadius::same(1), alpha(color, 0.16));
-            painter.rect_stroke(rr, CornerRadius::same(1), stroke, egui::StrokeKind::Middle);
-            let a = p(0.78, 0.12);
-            let tip = p(0.78, 0.62);
-            line(a, tip);
-            filled_head(tip, a, r * 0.24);
+            // Short position: risk zone above entry, profit zone below.
+            let profit = Color32::from_rgb(38, 166, 112);
+            let risk = Color32::from_rgb(224, 86, 86);
+            let loss = Rect::from_min_max(p(0.22, 0.12), p(0.78, 0.46));
+            let reward = Rect::from_min_max(p(0.22, 0.54), p(0.78, 0.88));
+            painter.rect_filled(loss, CornerRadius::same(2), alpha(risk, 0.16));
+            painter.rect_stroke(
+                loss,
+                CornerRadius::same(2),
+                Stroke::new(sw, risk),
+                egui::StrokeKind::Middle,
+            );
+            painter.rect_filled(reward, CornerRadius::same(2), alpha(profit, 0.20));
+            painter.rect_stroke(
+                reward,
+                CornerRadius::same(2),
+                Stroke::new(sw, profit),
+                egui::StrokeKind::Middle,
+            );
+            line(p(0.12, 0.50), p(0.88, 0.50));
+            line(p(0.50, 0.08), p(0.50, 0.92));
+            handle(p(0.50, 0.50), r * 0.075);
         }
         Icon::Brush => {
-            // Smooth S-shaped paint stroke with a brush tip.
+            // Smooth paint stroke with brush tip.
             let mut pts: Vec<Pos2> = Vec::with_capacity(15);
-            let (p0, p1, p2, p3) = (p(0.16, 0.72), p(0.34, 0.10), p(0.58, 0.96), p(0.86, 0.30));
+            let (p0, p1, p2, p3) = (p(0.14, 0.74), p(0.32, 0.10), p(0.60, 0.94), p(0.88, 0.28));
             for i in 0..=14 {
                 let t = i as f32 / 14.0;
                 let u = 1.0 - t;
@@ -305,8 +333,8 @@ pub fn paint_icon(painter: &Painter, icon: Icon, rect: Rect, color: Color32, bg:
                     + t * t * t * p3.y;
                 pts.push(pos2(x, y));
             }
-            painter.add(Shape::line(pts, Stroke::new(sw * 1.35, color)));
-            dot(p(0.86, 0.30), r * 0.095);
+            painter.add(Shape::line(pts, Stroke::new(sw * 1.4, color)));
+            dot(p(0.88, 0.28), r * 0.08);
         }
         Icon::Magnet | Icon::MagnetOff => {
             // Horseshoe magnet opening downward.
@@ -602,6 +630,35 @@ pub fn paint_icon(painter: &Painter, icon: Icon, rect: Rect, color: Color32, bg:
             circle(c, r * 0.32, stroke);
             circle(c, r * 0.14, stroke);
             painter.circle_filled(c, r * 0.05, color);
+        }
+        Icon::Calculator => {
+            // Compact calculator glyph with a clear display and tactile keypad.
+            let body = Rect::from_min_max(p(0.16, 0.08), p(0.84, 0.92));
+            painter.rect_stroke(
+                body,
+                CornerRadius::same(3),
+                stroke,
+                egui::StrokeKind::Middle,
+            );
+            let display = Rect::from_min_max(p(0.25, 0.17), p(0.75, 0.34));
+            painter.rect_filled(display, CornerRadius::same(2), alpha(color, 0.16));
+            painter.rect_stroke(
+                display,
+                CornerRadius::same(2),
+                thin,
+                egui::StrokeKind::Middle,
+            );
+            line(p(0.61, 0.27), p(0.70, 0.27));
+            for row in 0..3 {
+                for col in 0..3 {
+                    let x = 0.29 + col as f32 * 0.21;
+                    let y = 0.48 + row as f32 * 0.13;
+                    let key = Rect::from_min_max(p(x - 0.055, y - 0.035), p(x + 0.055, y + 0.035));
+                    painter.rect_filled(key, CornerRadius::same(1), alpha(color, 0.72));
+                }
+            }
+            let equals = Rect::from_min_max(p(0.65, 0.80), p(0.75, 0.86));
+            painter.rect_filled(equals, CornerRadius::same(1), color);
         }
         Icon::Save => {
             let body = Rect::from_min_max(p(0.16, 0.16), p(0.84, 0.84));

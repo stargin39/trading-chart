@@ -99,6 +99,8 @@ impl eframe::App for RustChartApp {
         // 1. pull background network results
         app.pump_messages();
 
+        app.refresh_market_session();
+
         // 2. replay auto-play
         if app.replay.active && app.replay.playing {
             let interval = 1.0 / app.replay.speed.max(0.25) as f64;
@@ -189,10 +191,21 @@ impl eframe::App for RustChartApp {
 }
 
 fn main() -> eframe::Result<()> {
+    let icon_image = image::load_from_memory(include_bytes!("../assets/rustchart-icon.png"))
+        .expect("RustChart app icon must be a valid PNG")
+        .into_rgba8();
+    let (icon_width, icon_height) = icon_image.dimensions();
+    let app_icon = egui::IconData {
+        rgba: icon_image.into_raw(),
+        width: icon_width,
+        height: icon_height,
+    };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("RustChart")
             .with_app_id("rustchart")
+            .with_decorations(false)
+            .with_icon(app_icon)
             .with_inner_size([1400.0, 840.0])
             .with_min_inner_size([960.0, 580.0]),
         vsync: true,

@@ -129,7 +129,9 @@ pub fn fetch_klines_range(
     max_candles: usize,
 ) -> Result<Vec<Candle>, String> {
     if start_ms < 0 || end_ms <= start_ms || max_candles == 0 {
-        return Err("Invalid historical range: end must be after start and limit must be positive".into());
+        return Err(
+            "Invalid historical range: end must be after start and limit must be positive".into(),
+        );
     }
     let sym = symbol.to_ascii_uppercase();
     let mut out = Vec::new();
@@ -139,24 +141,44 @@ pub fn fetch_klines_range(
         let want = (limit - out.len()).min(1000);
         let q = format!(
             "/api/v3/klines?symbol={}&interval={}&startTime={}&endTime={}&limit={}",
-            encode(&sym), tf.binance(), cursor, end_ms, want
+            encode(&sym),
+            tf.binance(),
+            cursor,
+            end_ms,
+            want
         );
         let value = get_json(&q)?;
-        let rows = value.as_array().ok_or_else(|| "unexpected klines response".to_string())?;
-        if rows.is_empty() { break; }
+        let rows = value
+            .as_array()
+            .ok_or_else(|| "unexpected klines response".to_string())?;
+        if rows.is_empty() {
+            break;
+        }
         let mut batch: Vec<Candle> = rows.iter().filter_map(parse_kline).collect();
         batch.sort_by_key(|c| c.ts);
         batch.dedup_by_key(|c| c.ts);
-        let Some(last_ts) = batch.last().map(|c| c.ts) else { break; };
+        let Some(last_ts) = batch.last().map(|c| c.ts) else {
+            break;
+        };
         let before = out.len();
-        out.extend(batch.into_iter().filter(|c| c.ts >= start_ms && c.ts <= end_ms));
-        if out.len() == before || last_ts < cursor { break; }
+        out.extend(
+            batch
+                .into_iter()
+                .filter(|c| c.ts >= start_ms && c.ts <= end_ms),
+        );
+        if out.len() == before || last_ts < cursor {
+            break;
+        }
         cursor = last_ts.saturating_add(1);
-        if rows.len() < want { break; }
+        if rows.len() < want {
+            break;
+        }
     }
     out.sort_by_key(|c| c.ts);
     out.dedup_by_key(|c| c.ts);
-    if out.len() > limit { out.truncate(limit); }
+    if out.len() > limit {
+        out.truncate(limit);
+    }
     Ok(out)
 }
 

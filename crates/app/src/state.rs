@@ -6,13 +6,13 @@ use crate::tools::{Tool, ToolGroup};
 use rchart_broker::{BrokerAdapter, CredentialStore, OandaBroker};
 use rchart_core::{
     evaluate_alerts, fmt_price, fmt_price_auto, fmt_qty, merge_live_candle, Alert, AlertCondition,
-    Candle, ChartPoint, Drawing, DrawingKind, DrawingStore, Fill, IndicatorDef, OrderType,
-    BacktestReport, PaperAccount, PendingOrder, Plot, Position, Side, Timeframe, Ts,
+    BacktestReport, Candle, ChartPoint, Drawing, DrawingKind, DrawingStore, Fill, IndicatorDef,
+    OrderType, PaperAccount, PendingOrder, Plot, Position, Side, Timeframe, ToolSettings, Ts,
 };
 use rchart_data::{
-    config_dir, default_watchlist, fetch_klines, fetch_klines_range, fetch_tickers, load_cached_klines,
-    save_cached_klines, spawn_stream, symbol_info, validate_contract_qty, ContractSpec,
-    StreamEvent, StreamHandle, Ticker,
+    config_dir, default_watchlist, fetch_klines, fetch_klines_cached, fetch_klines_range,
+    fetch_tickers, load_cached_klines, save_cached_klines, spawn_stream, symbol_info,
+    validate_contract_qty, ContractSpec, StreamEvent, StreamHandle, Ticker,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -45,12 +45,42 @@ pub fn now_ms() -> Ts {
         .unwrap_or(0)
 }
 
+/// Major forex sessions expressed in UTC: Tokyo 00–09, London 07–16,
+/// New York 12–21. This is a market-session indicator, not an exchange calendar.
+fn market_session_label(timestamp_ms: i64) -> String {
+    let day = timestamp_ms.div_euclid(86_400_000);
+    let weekday = (day + 4).rem_euclid(7); // Sunday = 0
+    if weekday == 0 || weekday == 6 {
+        return "Forex weekend".into();
+    }
+    let hour = timestamp_ms.rem_euclid(86_400_000) / 3_600_000;
+    let mut active = Vec::new();
+    if (0..9).contains(&hour) {
+        active.push("Tokyo");
+    }
+    if (7..16).contains(&hour) {
+        active.push("London");
+    }
+    if (12..21).contains(&hour) {
+        active.push("New York");
+    }
+    if active.is_empty() {
+        "Session transition".into()
+    } else {
+        active.join(" + ")
+    }
+}
+
 fn parse_utc_date_ms(input: &str) -> Option<i64> {
     let mut parts = input.trim().split('-');
     let year = parts.next()?.parse::<i32>().ok()?;
     let month = parts.next()?.parse::<u32>().ok()?;
     let day = parts.next()?.parse::<u32>().ok()?;
-    if parts.next().is_some() || !(1970..=9999).contains(&year) || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+    if parts.next().is_some()
+        || !(1970..=9999).contains(&year)
+        || !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+    {
         return None;
     }
     let ts = rchart_core::ymd_to_ts(year, month, day);
@@ -88,19 +118,49 @@ impl ChartType {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum PaperSection {
+    #[default]
+    Overview,
+    OrderTicket,
+    Positions,
+    Orders,
+    History,
+}
+
+impl PaperSection {
+    pub const ALL: [PaperSection; 5] = [
+        PaperSection::Overview,
+        PaperSection::OrderTicket,
+        PaperSection::Positions,
+        PaperSection::Orders,
+        PaperSection::History,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            PaperSection::Overview => "Overview",
+            PaperSection::OrderTicket => "Order",
+            PaperSection::Positions => "Positions",
+            PaperSection::Orders => "Orders",
+            PaperSection::History => "History",
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum RightTab {
     Details,
     Alerts,
     Paper,
+    History,
     Broker,
 }
 
 impl RightTab {
     pub const ALL: [RightTab; 4] = [
         RightTab::Details,
-        RightTab::Alerts,
         RightTab::Paper,
+        RightTab::History,
         RightTab::Broker,
     ];
     pub fn label(self) -> &'static str {
@@ -108,6 +168,7 @@ impl RightTab {
             RightTab::Details => "Details",
             RightTab::Alerts => "Alerts",
             RightTab::Paper => "Paper",
+            RightTab::History => "History",
             RightTab::Broker => "Broker",
         }
     }
@@ -176,6 +237,13 @@ pub struct Toast {
     pub text: String,
     pub color: egui::Color32,
     pub born: f64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AlertHistoryEntry {
+    pub timestamp: Ts,
+    pub symbol: String,
+    pub message: String,
 }
 
 #[derive(Clone, Debug)]
@@ -298,6 +366,8 @@ pub struct PersistedLayout {
     #[serde(default)]
     pub drawings_by_symbol: HashMap<String, DrawingStore>,
     pub alerts: Vec<Alert>,
+    #[serde(default)]
+    pub alert_history: Vec<AlertHistoryEntry>,
     pub paper: Option<PaperAccount>,
     #[serde(default)]
     pub paper_accounts: Vec<PaperAccount>,
@@ -328,6 +398,8 @@ pub struct PersistedLayout {
     pub show_last_price: bool,
     pub sub_pane_heights: Vec<f32>,
     pub next_alert_id: u64,
+    #[serde(default)]
+    pub tool_settings: ToolSettings,
 }
 
 impl Default for PersistedLayout {
@@ -348,6 +420,7 @@ impl Default for PersistedLayout {
             drawings: Vec::new(),
             drawings_by_symbol: HashMap::new(),
             alerts: Vec::new(),
+            alert_history: Vec::new(),
             paper: None,
             paper_accounts: Vec::new(),
             active_paper: 0,
@@ -360,7 +433,7 @@ impl Default for PersistedLayout {
             daily_loss_limit: 0.05,
             margin_call_threshold: 100.0,
             right_tab: RightTab::Details,
-            right_open: true,
+            right_open: false,
             magnet: false,
             show_grid: true,
             log_scale: false,
@@ -368,6 +441,7 @@ impl Default for PersistedLayout {
             show_last_price: true,
             sub_pane_heights: Vec::new(),
             next_alert_id: 0,
+            tool_settings: ToolSettings::default(),
         }
     }
 }
@@ -466,7 +540,6 @@ pub struct Workspace {
     pub created_at: i64,
 }
 
-
 #[derive(Clone, Debug)]
 pub struct BacktestUiState {
     pub strategy_mode: String,
@@ -528,6 +601,46 @@ impl Default for BacktestUiState {
     }
 }
 
+/// Apply an async historical-range response to one section's state.
+/// Responses for stale request IDs are ignored, so a slow download cannot
+/// overwrite a newer range or leak between Historical Backtest and Strategy Lab.
+fn apply_backtest_range_msg(
+    target: &mut BacktestUiState,
+    request_id: u64,
+    symbol: String,
+    tf: Timeframe,
+    result: Result<Vec<Candle>, String>,
+) {
+    if request_id != target.range_request_id {
+        return;
+    }
+    target.range_loading = false;
+    target.report = None;
+    target.error = None;
+    target.start_index = 0;
+    target.end_index = 0;
+    match result {
+        Ok(candles) if candles.len() >= 2 => {
+            target.range_candles = candles;
+            target.range_symbol = symbol;
+            target.range_timeframe = tf;
+            target.start_index = 0;
+            target.end_index = target.range_candles.len() - 1;
+            target.range_error = None;
+        }
+        Ok(_) => {
+            target.range_candles.clear();
+            target.range_symbol.clear();
+            target.range_error = Some("The selected range returned fewer than two candles.".into());
+        }
+        Err(error) => {
+            target.range_candles.clear();
+            target.range_symbol.clear();
+            target.range_error = Some(error);
+        }
+    }
+}
+
 pub struct App {
     // theme & chrome
     pub th: Theme,
@@ -547,6 +660,8 @@ pub struct App {
     pub load_error: Option<String>,
     pub live_connected: bool,
     pub stream_status: String,
+    /// Currently active global FX sessions, evaluated against UTC market hours.
+    pub market_session: String,
     pub tickers: HashMap<String, Ticker>,
     pub last_seen: HashMap<String, f64>,
     pub watchlist: Vec<String>,
@@ -582,6 +697,9 @@ pub struct App {
     /// Last tool used inside each toolbar section (shown as the section icon).
     pub group_last: [Tool; ToolGroup::ALL.len()],
     pub drawings: DrawingStore,
+    /// Per-drawing alert edge state; prevents repeated notifications while price remains at a level.
+    pub drawing_alert_states: HashMap<u64, u8>,
+    pub tool_settings: ToolSettings,
     /// Saved drawing books for other symbols (active symbol lives in `drawings`).
     pub drawing_books: HashMap<String, DrawingStore>,
     pub undo: Vec<Vec<Drawing>>,
@@ -605,12 +723,14 @@ pub struct App {
     pub indicators: Vec<IndicatorInstance>,
     // alerts
     pub alerts: Vec<Alert>,
+    pub alert_history: Vec<AlertHistoryEntry>,
     pub next_alert_id: u64,
     pub last_price: Option<f64>,
     pub last_price_at: Option<std::time::Instant>,
     // replay
     pub replay: ReplayState,
     // paper form
+    pub paper_section: PaperSection,
     pub paper_side: Side,
     pub paper_type: OrderType,
     pub paper_qty: String,
@@ -619,6 +739,8 @@ pub struct App {
     pub paper_market_custom: bool,
     pub paper_sl: String,
     pub paper_tp: String,
+    /// Optional pre-submission partial take-profit ladder (price, UI quantity).
+    pub paper_tp_levels: Vec<(String, String)>,
     pub paper_msg: Option<(String, bool)>,
     /// Starting-balance input for the paper account reset/budget control.
     pub paper_balance_input: String,
@@ -629,6 +751,8 @@ pub struct App {
     pub paper_calc_entry: String,
     pub paper_calc_stop: String,
     pub paper_calc_rr: String,
+    /// Broker-defined units represented by one lot; blank when unknown.
+    pub paper_calc_contract_size: String,
     pub paper_editing: Option<u64>,
     pub paper_edit_sl: String,
     pub paper_edit_tp: String,
@@ -709,6 +833,7 @@ impl App {
             load_error: None,
             live_connected: false,
             stream_status: "connecting".to_string(),
+            market_session: market_session_label(now_ms()),
             tickers: HashMap::new(),
             last_seen: HashMap::new(),
             watchlist: def.watchlist.clone(),
@@ -747,6 +872,8 @@ impl App {
             tool_flyout: None,
             group_last: ToolGroup::ALL.map(|g| g.default_tool()),
             drawings: DrawingStore::default(),
+            tool_settings: def.tool_settings.clone(),
+            drawing_alert_states: HashMap::new(),
             drawing_books: HashMap::new(),
             undo: Vec::new(),
             redo: Vec::new(),
@@ -764,10 +891,12 @@ impl App {
             text_edit_id: None,
             indicators: Vec::new(),
             alerts: Vec::new(),
+            alert_history: Vec::new(),
             next_alert_id: def.next_alert_id,
             last_price: None,
             last_price_at: None,
             replay: ReplayState::default(),
+            paper_section: PaperSection::Overview,
             paper_side: Side::Buy,
             paper_type: OrderType::Market,
             paper_qty: "0.01".to_string(),
@@ -775,6 +904,7 @@ impl App {
             paper_market_custom: false,
             paper_sl: String::new(),
             paper_tp: String::new(),
+            paper_tp_levels: Vec::new(),
             paper_msg: None,
             paper_balance_input: fmt_balance_input(DEFAULT_BALANCE),
             paper_confirm_reset: false,
@@ -782,6 +912,7 @@ impl App {
             paper_calc_entry: String::new(),
             paper_calc_stop: String::new(),
             paper_calc_rr: "2".to_string(),
+            paper_calc_contract_size: String::new(),
             paper_editing: None,
             paper_edit_sl: String::new(),
             paper_edit_tp: String::new(),
@@ -830,10 +961,51 @@ impl App {
         self.start.elapsed().as_secs_f64()
     }
 
+    /// Refresh the active global forex-session label.
+    pub fn refresh_market_session(&mut self) {
+        self.market_session = if symbol_info(&self.symbol).is_crypto() {
+            "24/7 Market".into()
+        } else {
+            market_session_label(now_ms())
+        };
+    }
+
     fn initial_load(&mut self) {
         let sym = self.symbol.clone();
         let tf = self.timeframe;
         self.apply_symbol(sym, tf);
+        if self.workspaces.is_empty() {
+            self.workspaces.push(Workspace {
+                id: self.next_workspace_id,
+                name: self.symbol.clone(),
+                kind: WorkspaceKind::Chart,
+                symbol: self.symbol.clone(),
+                timeframe: self.timeframe,
+                account_index: Some(self.active_paper),
+                chart_type: Some(self.chart_type),
+                indicators: self
+                    .indicators
+                    .iter()
+                    .map(|i| PersistedIndicator {
+                        id: i.def.id.clone(),
+                        params: i.params.clone(),
+                        colors: i.colors.clone(),
+                        visible: i.visible,
+                    })
+                    .collect(),
+                drawings: self.drawings.snapshot(),
+                created_at: now_ms(),
+            });
+            self.next_workspace_id += 1;
+            self.active_workspace = Some(0);
+            self.mark_dirty();
+        } else {
+            let active = self
+                .active_workspace
+                .unwrap_or(0)
+                .min(self.workspaces.len() - 1);
+            self.switch_workspace(active);
+        }
     }
 
     // ------------------------------------------------------------------ persistence
@@ -905,6 +1077,8 @@ impl App {
         self.undo.clear();
         self.redo.clear();
         self.alerts = l.alerts;
+        self.alert_history = l.alert_history;
+        self.tool_settings = l.tool_settings;
         if !l.paper_accounts.is_empty() {
             self.paper_accounts = l.paper_accounts;
             self.active_paper = l
@@ -1021,6 +1195,7 @@ impl App {
             drawings: active_snapshot,
             drawings_by_symbol: books,
             alerts: self.alerts.clone(),
+            alert_history: self.alert_history.clone(),
             paper: Some(self.paper.clone()),
             paper_accounts: self.paper_accounts.clone(),
             active_paper: self.active_paper,
@@ -1041,6 +1216,7 @@ impl App {
             show_last_price: self.show_last_price,
             sub_pane_heights: self.sub_pane_heights.clone(),
             next_alert_id: self.next_alert_id,
+            tool_settings: self.tool_settings.clone(),
         };
         if let Ok(s) = serde_json::to_string_pretty(&layout) {
             if s != self.last_saved_json {
@@ -1068,6 +1244,19 @@ impl App {
     }
 
     // ------------------------------------------------------------------ toasts
+
+    pub fn record_alert_history(&mut self, symbol: String, message: String, timestamp: Ts) {
+        self.alert_history.push(AlertHistoryEntry {
+            timestamp,
+            symbol,
+            message,
+        });
+        if self.alert_history.len() > 100 {
+            let excess = self.alert_history.len() - 100;
+            self.alert_history.drain(0..excess);
+        }
+        self.mark_dirty();
+    }
 
     pub fn toast(&mut self, text: impl Into<String>) {
         let color = self.th.p.accent;
@@ -1160,7 +1349,7 @@ impl App {
         let _ = std::thread::Builder::new()
             .name("rchart-klines".into())
             .spawn(move || {
-                let result = fetch_klines(&sym_thread, tf, HISTORY_LIMIT);
+                let result = fetch_klines_cached(&sym_thread, tf, HISTORY_LIMIT);
                 let _ = tx.send(FetchMsg::Klines {
                     seq,
                     symbol: sym_thread,
@@ -1169,6 +1358,19 @@ impl App {
                 });
             });
         if changed {
+            // Historical ranges and reports belong to the previous symbol/timeframe.
+            // Invalidate in-flight requests so late responses cannot repopulate stale data.
+            for ui in [&mut self.backtest_ui, &mut self.strategy_lab_ui] {
+                ui.range_candles.clear();
+                ui.range_symbol.clear();
+                ui.range_loading = false;
+                ui.range_error = None;
+                ui.range_request_id = ui.range_request_id.wrapping_add(1);
+                ui.report = None;
+                ui.error = None;
+                ui.start_index = 0;
+                ui.end_index = 0;
+            }
             self.mark_dirty();
         }
         if !self.watchlist.contains(&sym) {
@@ -1210,16 +1412,19 @@ impl App {
         // rendering; the response is routed by this flag once the swap is done.
         let strategy_lab = self.dialog == Dialog::StrategyLab;
         let Some(start_ms) = parse_utc_date_ms(&self.backtest_ui.range_start_date) else {
-            self.backtest_ui.range_error = Some("Start date must use YYYY-MM-DD and be a valid calendar date.".into());
+            self.backtest_ui.range_error =
+                Some("Start date must use YYYY-MM-DD and be a valid calendar date.".into());
             return;
         };
         let Some(end_day_ms) = parse_utc_date_ms(&self.backtest_ui.range_end_date) else {
-            self.backtest_ui.range_error = Some("End date must use YYYY-MM-DD and be a valid calendar date.".into());
+            self.backtest_ui.range_error =
+                Some("End date must use YYYY-MM-DD and be a valid calendar date.".into());
             return;
         };
         let end_ms = end_day_ms.saturating_add(86_400_000 - 1);
         if end_ms < start_ms {
-            self.backtest_ui.range_error = Some("End date must be on or after the start date.".into());
+            self.backtest_ui.range_error =
+                Some("End date must be on or after the start date.".into());
             return;
         }
         let symbol = self.symbol.clone();
@@ -1236,11 +1441,18 @@ impl App {
             .name("rchart-backtest-range".into())
             .spawn(move || {
                 let result = fetch_klines_range(&symbol, tf, start_ms, end_ms, 100_000);
-                let _ = tx.send(FetchMsg::BacktestRange { request_id, strategy_lab, symbol, tf, result });
+                let _ = tx.send(FetchMsg::BacktestRange {
+                    request_id,
+                    strategy_lab,
+                    symbol,
+                    tf,
+                    result,
+                });
             })
         {
             self.backtest_ui.range_loading = false;
-            self.backtest_ui.range_error = Some(format!("Could not start historical download: {error}"));
+            self.backtest_ui.range_error =
+                Some(format!("Could not start historical download: {error}"));
         }
     }
 
@@ -1334,30 +1546,19 @@ impl App {
                         }
                     }
                 }
-                FetchMsg::BacktestRange { request_id, strategy_lab, symbol, tf, result } => {
-                    let target = if strategy_lab { &mut self.strategy_lab_ui } else { &mut self.backtest_ui };
-                    if request_id != target.range_request_id {
-                        continue;
-                    }
-                    target.range_loading = false;
-                    match result {
-                        Ok(candles) if candles.len() >= 2 => {
-                            target.range_candles = candles;
-                            target.range_symbol = symbol;
-                            target.range_timeframe = tf;
-                            target.start_index = 0;
-                            target.end_index = target.range_candles.len() - 1;
-                            target.range_error = None;
-                            target.report = None;
-                        }
-                        Ok(_) => {
-                            target.range_candles.clear();
-                            target.range_error = Some("The selected range returned fewer than two candles.".into());
-                        }
-                        Err(error) => {
-                            target.range_error = Some(error);
-                        }
-                    }
+                FetchMsg::BacktestRange {
+                    request_id,
+                    strategy_lab,
+                    symbol,
+                    tf,
+                    result,
+                } => {
+                    let target = if strategy_lab {
+                        &mut self.strategy_lab_ui
+                    } else {
+                        &mut self.backtest_ui
+                    };
+                    apply_backtest_range_msg(target, request_id, symbol, tf, result);
                 }
                 FetchMsg::Tickers { result } => {
                     if let Ok(list) = result {
@@ -1457,6 +1658,7 @@ impl App {
             }
         }
         let triggered = evaluate_alerts(&mut self.alerts, symbol, prev, last, ts);
+        self.evaluate_drawing_alerts(symbol, high, low, last, prev, ts);
         for id in triggered {
             if let Some((sym, cond, price, msg)) =
                 self.alerts.iter().find(|a| a.id == id).map(|a| {
@@ -1474,12 +1676,252 @@ impl App {
                     format!("Alert {sym}: {msg}")
                 };
                 let color = self.th.p.warning;
+                self.record_alert_history(sym.clone(), text.clone(), ts);
                 self.toast_colored(text, color);
                 self.mark_dirty();
             }
         }
     }
 
+    fn evaluate_drawing_alerts(
+        &mut self,
+        symbol: &str,
+        high: f64,
+        low: f64,
+        last: f64,
+        prev: Option<f64>,
+        ts: Ts,
+    ) {
+        if symbol != self.symbol || self.replay.active {
+            return;
+        }
+        let drawings = self.drawings.drawings.clone();
+        let settings = self.tool_settings.clone();
+        let mut notices = Vec::new();
+        let mut play_sound = false;
+        let mut seen = std::collections::HashSet::new();
+        for drawing in drawings
+            .iter()
+            .filter(|d| d.visible && !d.points.is_empty())
+        {
+            seen.insert(drawing.id);
+            let state = self.drawing_alert_states.entry(drawing.id).or_insert(0);
+            let p = &drawing.points;
+            match drawing.kind {
+                DrawingKind::TrendLine | DrawingKind::Ray | DrawingKind::ExtendedLine
+                    if p.len() >= 2 =>
+                {
+                    let dt = p[1].ts - p[0].ts;
+                    if dt.abs() <= f64::EPSILON {
+                        continue;
+                    }
+                    let now_ts = ts as f64;
+                    let in_range = match drawing.kind {
+                        DrawingKind::TrendLine => {
+                            now_ts >= p[0].ts.min(p[1].ts) && now_ts <= p[0].ts.max(p[1].ts)
+                        }
+                        DrawingKind::Ray => {
+                            if dt > 0.0 {
+                                now_ts >= p[0].ts
+                            } else {
+                                now_ts <= p[0].ts
+                            }
+                        }
+                        DrawingKind::ExtendedLine => true,
+                        _ => false,
+                    };
+                    if !in_range {
+                        *state = 0;
+                        continue;
+                    }
+                    let level = p[0].price + (now_ts - p[0].ts) / dt * (p[1].price - p[0].price);
+                    if !level.is_finite() {
+                        continue;
+                    }
+                    let touched = low <= level && high >= level;
+                    if touched
+                        && (drawing.alert_enabled || settings.trend_line.alert_on_touch)
+                        && (*state & 1 == 0)
+                    {
+                        notices.push(format!(
+                            "{} · Trend line touched at {}",
+                            symbol,
+                            fmt_price_auto(level)
+                        ));
+                        if drawing.alert_enabled && settings.trend_line.sound {
+                            play_sound = true;
+                        }
+                    }
+                    if touched {
+                        *state |= 1;
+                    } else {
+                        *state &= !1;
+                    }
+                    let crossed = prev
+                        .map(|v| (v < level && last >= level) || (v > level && last <= level))
+                        .unwrap_or(false);
+                    if crossed && settings.trend_line.alert_on_break && (*state & 2 == 0) {
+                        notices.push(format!(
+                            "{} · Trend line broken at {}",
+                            symbol,
+                            fmt_price_auto(last)
+                        ));
+                    }
+                    if crossed {
+                        *state |= 2;
+                    } else if !touched {
+                        *state &= !2;
+                    }
+                }
+                DrawingKind::HorizontalLine | DrawingKind::HorizontalRay
+                    if drawing.alert_enabled || settings.horizontal_line.alert_on_touch =>
+                {
+                    let level = p[0].price;
+                    let touched = low <= level && high >= level;
+                    if touched && *state & 1 == 0 {
+                        notices.push(format!(
+                            "{} · Horizontal level touched at {}",
+                            symbol,
+                            fmt_price_auto(level)
+                        ));
+                        if drawing.alert_enabled && settings.horizontal_line.sound {
+                            play_sound = true;
+                        }
+                    }
+                    if touched {
+                        *state |= 1;
+                    } else {
+                        *state &= !1;
+                    }
+                }
+                DrawingKind::ParallelChannel if p.len() >= 3 => {
+                    let dt = p[1].ts - p[0].ts;
+                    if dt.abs() <= f64::EPSILON {
+                        continue;
+                    }
+                    let base = p[0].price + (ts as f64 - p[0].ts) / dt * (p[1].price - p[0].price);
+                    let offset = p[2].price - p[0].price;
+                    let a = base.min(base + offset);
+                    let b = base.max(base + offset);
+                    let upper_touch = low <= b && high >= b;
+                    let lower_touch = low <= a && high >= a;
+                    if upper_touch
+                        && (drawing.alert_enabled || settings.channel.alert_on_upper_touch)
+                        && *state & 1 == 0
+                    {
+                        notices.push(format!(
+                            "{} · Channel upper boundary touched at {}",
+                            symbol,
+                            fmt_price_auto(b)
+                        ));
+                        if drawing.alert_enabled && settings.channel.sound {
+                            play_sound = true;
+                        }
+                    }
+                    if lower_touch
+                        && (drawing.alert_enabled || settings.channel.alert_on_lower_touch)
+                        && *state & 2 == 0
+                    {
+                        notices.push(format!(
+                            "{} · Channel lower boundary touched at {}",
+                            symbol,
+                            fmt_price_auto(a)
+                        ));
+                        if drawing.alert_enabled && settings.channel.sound {
+                            play_sound = true;
+                        }
+                    }
+                    if upper_touch {
+                        *state |= 1;
+                    } else {
+                        *state &= !1;
+                    }
+                    if lower_touch {
+                        *state |= 2;
+                    } else {
+                        *state &= !2;
+                    }
+                    if settings.channel.alert_on_breakout {
+                        if let Some(direction) = channel_breakout(state, prev, last, a, b) {
+                            notices.push(format!(
+                                "{} · Channel {} breakout at {}",
+                                symbol,
+                                direction,
+                                fmt_price_auto(last)
+                            ));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.drawing_alert_states.retain(|id, _| seen.contains(id));
+        let alert_color = self.th.p.warning;
+        for notice in notices {
+            self.record_alert_history(symbol.to_string(), notice.clone(), ts);
+            self.toast_colored(notice, alert_color);
+            self.mark_dirty();
+        }
+        if play_sound {
+            play_alert_sound();
+        }
+    }
+}
+
+/// Decide whether a parallel-channel breakout notice should be emitted.
+///
+/// `state` bit 4 latches the current excursion with hysteresis: once a
+/// breakout has fired, the price must move back inside the channel by a
+/// quarter of its width before another breakout can fire, so a price
+/// wobbling on the boundary cannot repeat the alert on every tick. There is
+/// no alarm on the very first update (no previous close to compare against)
+/// and none while the price simply stays outside a latched excursion.
+/// Returns the direction label ("upside"/"downside") or None when quiet.
+fn channel_breakout(
+    state: &mut u8,
+    prev: Option<f64>,
+    last: f64,
+    lower: f64,
+    upper: f64,
+) -> Option<&'static str> {
+    let inside = last >= lower && last <= upper;
+    let margin = (upper - lower).abs() * 0.25;
+    let deep_inside = last >= lower + margin && last <= upper - margin;
+    let latched = *state & 4 != 0;
+    let fired = match (prev, latched) {
+        (None, _) => None,
+        (Some(_), true) => None,
+        (Some(p), false) => {
+            let was_inside = p >= lower && p <= upper;
+            if was_inside && !inside {
+                if last > upper {
+                    Some("upside")
+                } else if last < lower {
+                    Some("downside")
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        }
+    };
+    if fired.is_some() {
+        *state |= 4;
+    } else if deep_inside {
+        *state &= !4;
+    }
+    fired
+}
+
+/// Whether the sum of a pre-submission TP ladder fits within the order's
+/// base-unit quantity (within a float tolerance).
+fn tp_ladder_within_order(order_qty: f64, targets: &[(f64, f64)]) -> bool {
+    let total: f64 = targets.iter().map(|(_, qty)| qty).sum();
+    total.is_finite() && total <= order_qty + 1e-9
+}
+
+impl App {
     pub fn current_price(&self) -> Option<f64> {
         self.last_price
             .or_else(|| self.tickers.get(&self.symbol).map(|t| t.last))
@@ -1852,6 +2294,36 @@ impl App {
         }
         let sl = optional_num(&self.paper_sl);
         let tp = optional_num(&self.paper_tp);
+        let mut tp_targets = Vec::new();
+        for (index, (price_text, qty_text)) in self.paper_tp_levels.iter().enumerate() {
+            if price_text.trim().is_empty() && qty_text.trim().is_empty() {
+                continue;
+            }
+            let Some(target_price) = parse_num(price_text).filter(|v| *v > 0.0) else {
+                self.paper_msg = Some((format!("Enter a valid price for TP {}", index + 1), false));
+                return;
+            };
+            let Some(target_qty_input) = parse_num(qty_text).filter(|v| *v > 0.0) else {
+                self.paper_msg = Some((
+                    format!("Enter a valid quantity for TP {}", index + 1),
+                    false,
+                ));
+                return;
+            };
+            let target_qty = contract.qty_to_base(target_qty_input);
+            if !target_qty.is_finite() || target_qty <= 0.0 {
+                self.paper_msg = Some((format!("Invalid quantity for TP {}", index + 1), false));
+                return;
+            }
+            tp_targets.push((target_price, target_qty));
+        }
+        if !tp_ladder_within_order(qty, &tp_targets) {
+            self.paper_msg = Some((
+                "The TP ladder quantities must not exceed the order quantity".into(),
+                false,
+            ));
+            return;
+        }
         let long = self.paper_side == Side::Buy;
         if let Some(sl) = sl {
             if (long && sl >= price) || (!long && sl <= price) {
@@ -1874,6 +2346,21 @@ impl App {
                     } else {
                         "Take profit for a short must be below the entry / trigger price".into()
                     },
+                    false,
+                ));
+                return;
+            }
+        }
+        if let Some(last_target) = tp_targets.last().map(|(target, _)| *target) {
+            if tp.is_some_and(|final_tp| {
+                if long {
+                    final_tp <= last_target
+                } else {
+                    final_tp >= last_target
+                }
+            }) {
+                self.paper_msg = Some((
+                    "The single take-profit must be beyond the final ladder target".into(),
                     false,
                 ));
                 return;
@@ -1909,11 +2396,22 @@ impl App {
         let res = match self.paper_type {
             OrderType::Market => self
                 .paper
-                .place_market_checked(&sym, self.paper_side, qty, price, ts, sl, tp, equity, 1.0)
+                .place_market_checked_with_ladder(
+                    &sym,
+                    self.paper_side,
+                    qty,
+                    price,
+                    ts,
+                    sl,
+                    tp,
+                    equity,
+                    1.0,
+                    tp_targets.clone(),
+                )
                 .map(|_| format!("Paper market order filled at {}", fmt_price_auto(price))),
             other => self
                 .paper
-                .place_pending_checked(
+                .place_pending_checked_with_ladder(
                     &sym,
                     self.paper_side,
                     other,
@@ -1924,6 +2422,7 @@ impl App {
                     tp,
                     equity,
                     1.0,
+                    tp_targets.clone(),
                 )
                 .map(|_| {
                     format!(
@@ -2196,14 +2695,18 @@ impl App {
             kind,
             symbol: self.symbol.clone(),
             timeframe: self.timeframe,
-            account_index: Some(self.active_paper),
+            account_index: (kind == WorkspaceKind::TradingAccount).then_some(self.active_paper),
             chart_type: Some(self.chart_type),
-            indicators: self.indicators.iter().map(|i| PersistedIndicator {
-                id: i.def.id.clone(),
-                params: i.params.clone(),
-                colors: i.colors.clone(),
-                visible: i.visible,
-            }).collect(),
+            indicators: self
+                .indicators
+                .iter()
+                .map(|i| PersistedIndicator {
+                    id: i.def.id.clone(),
+                    params: i.params.clone(),
+                    colors: i.colors.clone(),
+                    visible: i.visible,
+                })
+                .collect(),
             drawings: self.drawings.snapshot(),
             created_at: now_ms(),
         };
@@ -2212,6 +2715,19 @@ impl App {
         self.active_workspace = Some(self.workspaces.len() - 1);
         self.new_workspace_open = false;
         self.new_workspace_name.clear();
+        match kind {
+            WorkspaceKind::Chart => {
+                self.right_tab = RightTab::Details;
+                self.dialog = Dialog::None;
+            }
+            WorkspaceKind::TradingAccount => {
+                self.right_tab = RightTab::Paper;
+                self.paper_section = PaperSection::Overview;
+                self.dialog = Dialog::None;
+            }
+            WorkspaceKind::Backtesting => self.dialog = Dialog::Backtest,
+            WorkspaceKind::StrategyLab => self.dialog = Dialog::StrategyLab,
+        }
         self.mark_dirty();
     }
 
@@ -2219,16 +2735,24 @@ impl App {
         if let Some(active) = self.active_workspace {
             if active < self.workspaces.len() && active != excluded {
                 let current = &mut self.workspaces[active];
+                if current.name == current.symbol {
+                    current.name = self.symbol.clone();
+                }
                 current.symbol = self.symbol.clone();
                 current.timeframe = self.timeframe;
-                current.account_index = Some(self.active_paper);
+                current.account_index =
+                    (current.kind == WorkspaceKind::TradingAccount).then_some(self.active_paper);
                 current.chart_type = Some(self.chart_type);
-                current.indicators = self.indicators.iter().map(|i| PersistedIndicator {
-                    id: i.def.id.clone(),
-                    params: i.params.clone(),
-                    colors: i.colors.clone(),
-                    visible: i.visible,
-                }).collect();
+                current.indicators = self
+                    .indicators
+                    .iter()
+                    .map(|i| PersistedIndicator {
+                        id: i.def.id.clone(),
+                        params: i.params.clone(),
+                        colors: i.colors.clone(),
+                        visible: i.visible,
+                    })
+                    .collect();
                 current.drawings = self.drawings.snapshot();
             }
         }
@@ -2237,16 +2761,24 @@ impl App {
     fn capture_active_workspace(&mut self) {
         if let Some(active) = self.active_workspace {
             if let Some(current) = self.workspaces.get_mut(active) {
+                if current.name == current.symbol {
+                    current.name = self.symbol.clone();
+                }
                 current.symbol = self.symbol.clone();
                 current.timeframe = self.timeframe;
-                current.account_index = Some(self.active_paper);
+                current.account_index =
+                    (current.kind == WorkspaceKind::TradingAccount).then_some(self.active_paper);
                 current.chart_type = Some(self.chart_type);
-                current.indicators = self.indicators.iter().map(|i| PersistedIndicator {
-                    id: i.def.id.clone(),
-                    params: i.params.clone(),
-                    colors: i.colors.clone(),
-                    visible: i.visible,
-                }).collect();
+                current.indicators = self
+                    .indicators
+                    .iter()
+                    .map(|i| PersistedIndicator {
+                        id: i.def.id.clone(),
+                        params: i.params.clone(),
+                        colors: i.colors.clone(),
+                        visible: i.visible,
+                    })
+                    .collect();
                 current.drawings = self.drawings.snapshot();
             }
         }
@@ -2262,10 +2794,28 @@ impl App {
 
         let target = self.workspaces[idx].clone();
         self.active_workspace = Some(idx);
+        match target.kind {
+            WorkspaceKind::TradingAccount => {
+                self.right_open = true;
+                self.right_tab = RightTab::Paper;
+                self.dialog = Dialog::None;
+            }
+            WorkspaceKind::Backtesting => {
+                self.dialog = Dialog::Backtest;
+            }
+            WorkspaceKind::StrategyLab => {
+                self.dialog = Dialog::StrategyLab;
+            }
+            WorkspaceKind::Chart => {
+                self.dialog = Dialog::None;
+            }
+        }
 
-        if let Some(account) = target.account_index {
-            if account < self.paper_accounts.len() && account != self.active_paper {
-                self.switch_paper_account(account);
+        if target.kind == WorkspaceKind::TradingAccount {
+            if let Some(account) = target.account_index {
+                if account < self.paper_accounts.len() && account != self.active_paper {
+                    self.switch_paper_account(account);
+                }
             }
         }
         if !target.symbol.is_empty()
@@ -2276,20 +2826,46 @@ impl App {
         if let Some(chart_type) = target.chart_type {
             self.chart_type = chart_type;
         }
-        self.indicators = target.indicators.iter().filter_map(|pi| {
-            let mut inst = IndicatorInstance::new(&pi.id)?;
-            for (key, value) in &pi.params {
-                inst.params.insert(key.clone(), *value);
-            }
-            if !pi.colors.is_empty() {
-                inst.colors = pi.colors.clone();
-            }
-            inst.visible = pi.visible;
-            inst.recompute(&self.candles);
-            Some(inst)
-        }).collect();
+        self.indicators = target
+            .indicators
+            .iter()
+            .filter_map(|pi| {
+                let mut inst = IndicatorInstance::new(&pi.id)?;
+                for (key, value) in &pi.params {
+                    inst.params.insert(key.clone(), *value);
+                }
+                if !pi.colors.is_empty() {
+                    inst.colors = pi.colors.clone();
+                }
+                inst.visible = pi.visible;
+                inst.recompute(&self.candles);
+                Some(inst)
+            })
+            .collect();
         self.drawings.restore(target.drawings);
-        self.drawings.next_id = self.drawings.drawings.iter()
+        // Workspace kinds open their own working surface instead of all
+        // behaving like a generic chart with a label.
+        match target.kind {
+            WorkspaceKind::Chart => {
+                self.right_tab = RightTab::Details;
+                self.dialog = crate::dialogs::Dialog::None;
+            }
+            WorkspaceKind::TradingAccount => {
+                self.right_tab = RightTab::Paper;
+                self.paper_section = PaperSection::Overview;
+                self.dialog = crate::dialogs::Dialog::None;
+            }
+            WorkspaceKind::Backtesting => {
+                self.dialog = crate::dialogs::Dialog::Backtest;
+            }
+            WorkspaceKind::StrategyLab => {
+                self.dialog = crate::dialogs::Dialog::StrategyLab;
+            }
+        }
+        self.drawings.next_id = self
+            .drawings
+            .drawings
+            .iter()
             .map(|drawing| drawing.id)
             .max()
             .map(|max_id| max_id.saturating_add(1))
@@ -2374,6 +2950,45 @@ pub fn optional_num(s: &str) -> Option<f64> {
     parse_num(s).filter(|v| *v > 0.0)
 }
 
+/// Play a short system notification sound without blocking the market-data loop.
+fn play_alert_sound() {
+    #[cfg(target_os = "linux")]
+    {
+        if std::process::Command::new("canberra-gtk-play")
+            .args(["--id", "bell"])
+            .spawn()
+            .is_ok()
+        {
+            return;
+        }
+        for path in [
+            "/usr/share/sounds/freedesktop/stereo/bell.oga",
+            "/usr/share/sounds/freedesktop/stereo/message.oga",
+        ] {
+            if std::path::Path::new(path).exists()
+                && std::process::Command::new("paplay")
+                    .arg(path)
+                    .spawn()
+                    .is_ok()
+            {
+                return;
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("afplay")
+            .arg("/System/Library/Sounds/Ping.aiff")
+            .spawn();
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", "[console]::beep(880,180)"])
+            .spawn();
+    }
+}
+
 /// Register the bold family (DejaVu Sans Bold if present on the system, else egui default).
 pub fn setup_fonts(ctx: &egui::Context) {
     const ROBOTO_REGULAR: &[u8] = include_bytes!("../assets/Roboto-Regular.ttf");
@@ -2446,7 +3061,10 @@ mod tests {
 
     #[test]
     fn utc_date_parser_accepts_leap_days_and_rejects_invalid_calendar_dates() {
-        assert_eq!(parse_utc_date_ms("2024-02-29"), Some(rchart_core::ymd_to_ts(2024, 2, 29)));
+        assert_eq!(
+            parse_utc_date_ms("2024-02-29"),
+            Some(rchart_core::ymd_to_ts(2024, 2, 29))
+        );
         assert!(parse_utc_date_ms("2023-02-29").is_none());
         assert!(parse_utc_date_ms("2024-02-30").is_none());
         assert!(parse_utc_date_ms("2024-13-01").is_none());
@@ -2461,6 +3079,171 @@ mod tests {
         assert_eq!(forex.base_to_qty(123.456), 123.456);
         assert!(validate_contract_qty(forex.spec.as_ref(), 1.0).is_ok());
     }
+
+    #[test]
+    fn channel_breakout_has_no_false_alarm_on_the_first_update() {
+        let mut state = 0u8;
+        // Price starts outside the channel: no baseline, so no alarm.
+        assert_eq!(channel_breakout(&mut state, None, 110.0, 90.0, 100.0), None);
+        assert_eq!(state & 4, 0);
+        // Still outside with a baseline: it never was inside, so no alarm.
+        assert_eq!(
+            channel_breakout(&mut state, Some(110.0), 111.0, 90.0, 100.0),
+            None
+        );
+    }
+
+    #[test]
+    fn channel_breakout_fires_once_per_excursion_and_survives_boundary_wobble() {
+        let mut state = 0u8;
+        // Inside -> above the upper boundary: one upside alarm.
+        assert_eq!(
+            channel_breakout(&mut state, Some(99.0), 101.0, 90.0, 100.0),
+            Some("upside")
+        );
+        // Staying outside must not repeat the alert.
+        assert_eq!(
+            channel_breakout(&mut state, Some(101.0), 103.0, 90.0, 100.0),
+            None
+        );
+        // Wobbling just across the boundary stays within the hysteresis band,
+        // so it must not re-arm the alert either.
+        assert_eq!(
+            channel_breakout(&mut state, Some(103.0), 99.5, 90.0, 100.0),
+            None
+        );
+        assert_eq!(
+            channel_breakout(&mut state, Some(99.5), 100.5, 90.0, 100.0),
+            None
+        );
+        assert_eq!(
+            channel_breakout(&mut state, Some(100.5), 99.5, 90.0, 100.0),
+            None
+        );
+        assert_eq!(state & 4, 4);
+        // Only a move deep inside the channel re-arms the alert.
+        assert_eq!(
+            channel_breakout(&mut state, Some(99.5), 95.0, 90.0, 100.0),
+            None
+        );
+        assert_eq!(state & 4, 0);
+        assert_eq!(
+            channel_breakout(&mut state, Some(95.0), 101.0, 90.0, 100.0),
+            Some("upside")
+        );
+    }
+
+    #[test]
+    fn channel_breakout_reports_downside_and_zero_width_channels() {
+        let mut state = 0u8;
+        assert_eq!(
+            channel_breakout(&mut state, Some(91.0), 89.0, 90.0, 100.0),
+            Some("downside")
+        );
+        assert_eq!(
+            channel_breakout(&mut state, Some(89.0), 88.0, 90.0, 100.0),
+            None
+        );
+        // Zero-width channel: leaving the line is still a breakout, and any
+        // return to the line re-arms it.
+        let mut state = 0u8;
+        assert_eq!(
+            channel_breakout(&mut state, Some(100.0), 100.5, 100.0, 100.0),
+            Some("upside")
+        );
+        assert_eq!(
+            channel_breakout(&mut state, Some(100.5), 100.0, 100.0, 100.0),
+            None
+        );
+        assert_eq!(
+            channel_breakout(&mut state, Some(100.0), 100.5, 100.0, 100.0),
+            Some("upside")
+        );
+    }
+
+    #[test]
+    fn tp_ladder_quantities_must_fit_the_order_quantity() {
+        assert!(tp_ladder_within_order(1.0, &[]));
+        assert!(tp_ladder_within_order(1.0, &[(110.0, 0.5), (120.0, 0.5)]));
+        assert!(tp_ladder_within_order(1.0, &[(110.0, 0.999_999_9)]));
+        assert!(!tp_ladder_within_order(1.0, &[(110.0, 0.7), (120.0, 0.5)]));
+        assert!(!tp_ladder_within_order(1.0, &[(110.0, f64::NAN)]));
+    }
+}
+
+fn range_candle(ts: i64) -> Candle {
+    Candle {
+        ts,
+        open: 1.0,
+        high: 2.0,
+        low: 0.5,
+        close: 1.5,
+        volume: 10.0,
+    }
+}
+
+#[test]
+fn historical_range_responses_are_isolated_and_stale_results_are_ignored() {
+    let mut backtest = BacktestUiState::default();
+    let mut strategy_lab = BacktestUiState::default();
+    backtest.range_request_id = 1;
+    backtest.range_loading = true;
+    strategy_lab.range_request_id = 1;
+    strategy_lab.range_loading = true;
+
+    apply_backtest_range_msg(
+        &mut strategy_lab,
+        1,
+        "BTCUSDT".into(),
+        Timeframe::H1,
+        Ok(vec![range_candle(1), range_candle(2)]),
+    );
+    assert_eq!(strategy_lab.range_candles.len(), 2);
+    assert_eq!(strategy_lab.range_symbol, "BTCUSDT");
+    assert!(!strategy_lab.range_loading);
+    assert!(backtest.range_loading);
+    assert!(backtest.range_candles.is_empty());
+
+    strategy_lab.range_request_id = 2;
+    strategy_lab.range_loading = true;
+    apply_backtest_range_msg(
+        &mut strategy_lab,
+        1,
+        "BTCUSDT".into(),
+        Timeframe::H1,
+        Err("stale failure".into()),
+    );
+    assert_eq!(strategy_lab.range_candles.len(), 2);
+    assert!(strategy_lab.range_loading);
+    assert!(strategy_lab.range_error.is_none());
+
+    backtest.report = Some(rchart_core::BacktestReport {
+        initial_balance: 100.0,
+        final_balance: 100.0,
+        net_profit: 0.0,
+        return_pct: 0.0,
+        max_drawdown: 0.0,
+        max_drawdown_pct: 0.0,
+        total_trades: 0,
+        winning_trades: 0,
+        losing_trades: 0,
+        win_rate_pct: 0.0,
+        profit_factor: None,
+        equity_curve: Vec::new(),
+        trades: Vec::new(),
+    });
+    apply_backtest_range_msg(
+        &mut backtest,
+        1,
+        "BTCUSDT".into(),
+        Timeframe::H1,
+        Err("API down".into()),
+    );
+    assert!(backtest.report.is_none());
+    assert_eq!(backtest.start_index, 0);
+    assert_eq!(backtest.end_index, 0);
+    assert_eq!(backtest.range_error.as_deref(), Some("API down"));
+    assert_eq!(strategy_lab.range_candles.len(), 2);
 }
 
 // Re-export some core types for convenience in sibling modules.

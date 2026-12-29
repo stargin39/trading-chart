@@ -6,17 +6,22 @@
 //! `/home/stapa/OpenBot/Shared/rustchart-specs/CORE_API.md`.
 
 pub mod account_mode;
-pub mod backtest;
 pub mod alerts;
+pub mod backtest;
 pub mod candles;
 pub mod drawings;
 pub mod fmt;
 pub mod indicators;
 pub mod paper;
 pub mod time;
+pub mod tool_settings;
 
 pub use alerts::{evaluate_alerts, Alert, AlertCondition};
-pub use backtest::{ema_crossover_signals, rsi_reversal_signals, run_backtest, sma_crossover_signals, BacktestConfig, BacktestError, BacktestReport, BacktestSignal, BacktestTrade, EquityPoint, SmaCrossConfig, StrategyRiskConfig};
+pub use backtest::{
+    ema_crossover_signals, rsi_reversal_signals, run_backtest, sma_crossover_signals,
+    BacktestConfig, BacktestError, BacktestReport, BacktestSignal, BacktestTrade, EquityPoint,
+    SmaCrossConfig, StrategyRiskConfig,
+};
 pub use candles::{aggregate, heikin_ashi, merge_live_candle, Candle, Ts};
 pub use drawings::{
     fib_extension_price, fib_label, fib_price, gann_price, measure_info, position_risk_reward,
@@ -32,3 +37,9 @@ pub use indicators::{
 };
 pub use paper::{Fill, OrderType, PaperAccount, PendingOrder, Position, Side};
 pub use time::{align_ts, Timeframe};
+
+pub use tool_settings::{
+    calculate_position_size, CalculatorSettings, ChannelAlertSettings, FibonacciSettings,
+    LineAlertSettings, MeasureSettings, PositionSettings, PositionSize, PositionSizeError,
+    PositionSizeInput, PriceAlertSettings, ToolSettings,
+};

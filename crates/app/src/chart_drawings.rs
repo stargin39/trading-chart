@@ -18,6 +18,22 @@ pub fn screen_pts(geom: &Geom, data: &[Candle], tf: Timeframe, d: &Drawing) -> V
         .collect()
 }
 
+/// Keep a position tool's target anchor on the profit side of the entry.
+///
+/// The target of a Long Position is drawn above the entry and of a Short
+/// Position below it (drawing and hit-testing mirror with `abs()` for legacy
+/// points). Clamping the dragged price to that side means the stored anchor,
+/// the handle circle, the dashed target line and its label can never
+/// separate across the entry price.
+pub fn clamp_position_target(kind: DrawingKind, entry: f64, target: f64) -> f64 {
+    const EPSILON: f64 = 1e-9;
+    match kind {
+        DrawingKind::LongPosition => target.max(entry + EPSILON),
+        DrawingKind::ShortPosition => target.min(entry - EPSILON),
+        _ => target,
+    }
+}
+
 fn arrow_head(p: &Painter, tip: Pos2, from: Pos2, color: Color32, size: f32) {
     let d = tip - from;
     if d.length() < 1.0 {
@@ -487,7 +503,7 @@ pub fn draw_drawing(
                 p.text(
                     pos2(l + 6.0, stop_y + 4.0),
                     Align2::LEFT_TOP,
-                    format!("Stop {} (-{})", fmt_price(p1.price, dec), fmt_pct(risk_pct)),
+                    format!("Stop {} ({})", fmt_price(p1.price, dec), fmt_pct(-risk_pct)),
                     font(10.5, false),
                     th.p.down,
                 );
@@ -687,7 +703,14 @@ pub fn hit_drawing(
             }
             DrawingKind::LongPosition | DrawingKind::ShortPosition => {
                 if sp.len() >= 2 {
-                    let (_, reward_ps) = position_risk_reward(d.points[0], d.points[1]);
+                    let (_, default_reward) = position_risk_reward(d.points[0], d.points[1]);
+                    // Keep legacy 3-anchor drawings editable; new position drawings
+                    // use two anchors and derive a 2R target.
+                    let reward_ps = d
+                        .points
+                        .get(2)
+                        .map(|target| (target.price - d.points[0].price).abs())
+                        .unwrap_or(default_reward);
                     let target = if d.kind == DrawingKind::LongPosition {
                         d.points[0].price + reward_ps
                     } else {
@@ -713,4 +736,36 @@ pub fn hit_drawing(
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn position_target_stays_on_the_profit_side_of_entry() {
+        // A long target dragged across entry is clamped just above it.
+        assert_eq!(
+            clamp_position_target(DrawingKind::LongPosition, 100.0, 99.0),
+            100.0 + 1e-9
+        );
+        assert_eq!(
+            clamp_position_target(DrawingKind::LongPosition, 100.0, 104.0),
+            104.0
+        );
+        // A short target dragged across entry is clamped just below it.
+        assert_eq!(
+            clamp_position_target(DrawingKind::ShortPosition, 100.0, 101.0),
+            100.0 - 1e-9
+        );
+        assert_eq!(
+            clamp_position_target(DrawingKind::ShortPosition, 100.0, 96.0),
+            96.0
+        );
+        // Other kinds are untouched.
+        assert_eq!(
+            clamp_position_target(DrawingKind::TrendLine, 100.0, 99.0),
+            99.0
+        );
+    }
 }

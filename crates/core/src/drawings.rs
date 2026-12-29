@@ -80,8 +80,9 @@ impl DrawingKind {
             | DrawingKind::FibRetracement
             | DrawingKind::Arrow
             | DrawingKind::Measure => 2,
-            DrawingKind::LongPosition
-            | DrawingKind::ShortPosition => 3,
+            // Long/Short Position is a single press-drag-release gesture: entry to stop.
+            // The target is derived from the default 2R reward and can be edited later.
+            DrawingKind::LongPosition | DrawingKind::ShortPosition => 2,
             DrawingKind::Brush => 2,
         }
     }
@@ -103,6 +104,9 @@ pub struct Drawing {
     pub text: String,
     pub visible: bool,
     pub locked: bool,
+    /// Per-drawing price-touch alert toggle (used by line-like tools).
+    #[serde(default)]
+    pub alert_enabled: bool,
 }
 
 impl Drawing {
@@ -136,6 +140,7 @@ impl Drawing {
             text: String::new(),
             visible: true,
             locked: false,
+            alert_enabled: false,
         }
     }
 }
@@ -303,8 +308,8 @@ mod tests {
             assert_eq!(k.anchor_count(), 2, "{:?}", k);
             assert!(!k.is_polyline());
         }
-        assert_eq!(LongPosition.anchor_count(), 3);
-        assert_eq!(ShortPosition.anchor_count(), 3);
+        assert_eq!(LongPosition.anchor_count(), 2);
+        assert_eq!(ShortPosition.anchor_count(), 2);
         assert_eq!(ParallelChannel.anchor_count(), 3);
         assert!(!ParallelChannel.is_polyline());
         assert_eq!(TextNote.anchor_count(), 1);

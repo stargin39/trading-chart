@@ -1,5 +1,5 @@
 //! Left watchlist panel, laid out like a TradingView watchlist: sectioned by asset
-//! class with Symbol / Last / Chg / Chg% columns and round instrument badges.
+//! class with compact Symbol / Last columns and round instrument badges.
 
 use crate::dialogs::Dialog;
 use crate::icons::{paint_icon, Icon};
@@ -12,9 +12,7 @@ use egui::{
 use rchart_core::fmt_price;
 use rchart_data::{class_order, symbol_info};
 
-const LAST_COL: f32 = 112.0;
-const CHG_COL: f32 = 58.0;
-const PCT_COL: f32 = 8.0;
+const LAST_COL: f32 = 76.0;
 
 fn empty_note(ui: &mut egui::Ui, th: &Theme, text: &str) {
     ui.add_space(18.0);
@@ -28,23 +26,14 @@ fn empty_note(ui: &mut egui::Ui, th: &Theme, text: &str) {
     ui.add_space(12.0);
 }
 
-fn fmt_change(v: f64, dec: usize) -> String {
-    let d = dec.min(6);
-    if v > 0.0 {
-        format!("+{}", fmt_price(v, d))
-    } else if v < 0.0 {
-        format!("-{}", fmt_price(-v, d))
-    } else {
-        fmt_price(0.0, d)
-    }
-}
-
 pub fn watchlist(ctx: &Context, app: &mut App) {
     let th = app.th.clone();
     let frame = Frame::new().fill(th.p.panel).inner_margin(Margin::same(0));
     egui::SidePanel::left("rchart_watchlist")
-        .exact_width(292.0)
-        .resizable(false)
+        .default_width(220.0)
+        .min_width(185.0)
+        .max_width(320.0)
+        .resizable(true)
         .frame(frame)
         .show(ctx, |ui| {
             // right hairline
@@ -107,23 +96,9 @@ pub fn watchlist(ctx: &Context, app: &mut App) {
                 th.p.text_muted,
             );
             ui.painter().text(
-                pos2(cr.right() - LAST_COL, cy),
+                pos2(cr.right() - 12.0, cy),
                 Align2::RIGHT_CENTER,
                 "Last",
-                hf.clone(),
-                th.p.text_muted,
-            );
-            ui.painter().text(
-                pos2(cr.right() - CHG_COL, cy),
-                Align2::RIGHT_CENTER,
-                "Chg",
-                hf.clone(),
-                th.p.text_muted,
-            );
-            ui.painter().text(
-                pos2(cr.right() - PCT_COL, cy),
-                Align2::RIGHT_CENTER,
-                "Chg%",
                 hf,
                 th.p.text_muted,
             );
@@ -194,7 +169,6 @@ pub fn watchlist(ctx: &Context, app: &mut App) {
                             let info = symbol_info(sym);
                             let t = app.tickers.get(sym);
                             let last = t.map(|t| t.last).filter(|v| *v > 0.0);
-                            let change = t.map(|t| t.change_pct);
                             let (rect, resp) =
                                 ui.allocate_exact_size(vec2(w, 40.0), Sense::click());
                             let active = *sym == app.symbol;
@@ -217,86 +191,65 @@ pub fn watchlist(ctx: &Context, app: &mut App) {
                                 &info,
                             );
 
-                            // ticker + muted description
+                            // Keep the ticker inside its own column; hide secondary text
+                            // when the user narrows the watchlist.
                             let tick_col = if active { th.p.sel_text } else { th.p.text };
-                            ui.painter().text(
-                                pos2(rect.left() + 39.0, rect.top() + 14.0),
-                                Align2::LEFT_CENTER,
+                            let compact = rect.width() < 245.0;
+                            let ticker_left = rect.left() + if compact { 34.0 } else { 39.0 };
+                            let ticker_right = rect.right() - LAST_COL - 10.0;
+                            let ticker_width = (ticker_right - ticker_left).max(24.0);
+                            let ticker = truncate_to_width(
+                                ui.painter(),
                                 info.ticker(),
-                                font(12.5, active),
+                                font(12.0, active),
+                                ticker_width,
+                            );
+                            ui.painter().text(
+                                pos2(
+                                    ticker_left,
+                                    rect.center().y + if compact { 0.0 } else { -6.0 },
+                                ),
+                                Align2::LEFT_CENTER,
+                                ticker,
+                                font(12.0, active),
                                 tick_col,
                             );
-                            let desc_w = (rect.width() - LAST_COL - 39.0 - 8.0).max(30.0);
-                            let desc = truncate_to_width(
-                                ui.painter(),
-                                &info.description,
-                                font(10.0, false),
-                                desc_w,
-                            );
-                            ui.painter().text(
-                                pos2(rect.left() + 39.0, rect.top() + 28.0),
-                                Align2::LEFT_CENTER,
-                                desc,
-                                font(10.0, false),
-                                if active {
-                                    th.p.text_muted
-                                } else {
-                                    th.p.text_faint
-                                },
-                            );
+                            if !compact {
+                                let desc_w = (ticker_right - ticker_left).max(24.0);
+                                let desc = truncate_to_width(
+                                    ui.painter(),
+                                    &info.description,
+                                    font(9.5, false),
+                                    desc_w,
+                                );
+                                ui.painter().text(
+                                    pos2(ticker_left, rect.center().y + 9.0),
+                                    Align2::LEFT_CENTER,
+                                    desc,
+                                    font(9.5, false),
+                                    th.p.text_faint,
+                                );
+                            }
 
                             // last price
                             let price_txt = last
                                 .map(|v| fmt_price(v, info.price_decimals()))
                                 .unwrap_or_else(|| "—".to_string());
+                            // The price column is `LAST_COL` wide and ends 12px
+                            // from the row edge; clamp the text to that budget so
+                            // a long price cannot run over the ticker text.
+                            let price_txt = truncate_to_width(
+                                ui.painter(),
+                                &price_txt,
+                                font(12.0, false),
+                                LAST_COL - 2.0,
+                            );
                             ui.painter().text(
-                                pos2(rect.right() - LAST_COL, rect.center().y),
+                                pos2(rect.right() - 12.0, rect.center().y),
                                 Align2::RIGHT_CENTER,
                                 price_txt,
                                 font(12.0, false),
                                 if active { th.p.sel_text } else { th.p.text },
-                            );
-
-                            // change and change percent (coloured like the terminal candles)
-                            let (chg_txt, pct_txt, change_col) = match (last, change) {
-                                (Some(price), Some(c)) => {
-                                    let prev = if (1.0 + c / 100.0).abs() > 1e-9 {
-                                        price / (1.0 + c / 100.0)
-                                    } else {
-                                        price
-                                    };
-                                    let diff = price - prev;
-                                    (
-                                        fmt_change(diff, info.price_decimals()),
-                                        format!(
-                                            "{}{:.2}%",
-                                            if c >= 0.0 { "+" } else { "-" },
-                                            c.abs()
-                                        ),
-                                        if c > 0.0 {
-                                            th.p.up
-                                        } else if c < 0.0 {
-                                            th.p.down
-                                        } else {
-                                            th.p.text
-                                        },
-                                    )
-                                }
-                                _ => ("—".to_string(), "—".to_string(), th.p.text_faint),
-                            };
-                            ui.painter().text(
-                                pos2(rect.right() - CHG_COL, rect.center().y),
-                                Align2::RIGHT_CENTER,
-                                chg_txt,
-                                font(11.5, false),
-                                change_col,
-                            );
-                            ui.painter().text(
-                                pos2(rect.right() - PCT_COL, rect.center().y),
-                                Align2::RIGHT_CENTER,
-                                pct_txt,
-                                font(11.5, false),
-                                change_col,
                             );
 
                             if resp.clicked() {

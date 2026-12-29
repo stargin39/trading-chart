@@ -10,8 +10,8 @@ use crate::widgets::{
     text_field, truncate_to_width,
 };
 use egui::{
-    pos2, vec2, Align, Align2, Color32, CornerRadius, Id, Key, Layout, Order, Rect, RichText,
-    Sense, Stroke, Ui,
+    pos2, vec2, Align, Align2, Color32, CornerRadius, Frame, Id, Key, Layout, Margin, Order, Rect,
+    RichText, Sense, Stroke, Ui,
 };
 use rchart_core::{fmt_price, fmt_qty, fmt_utc_datetime, AlertCondition, IndicatorCategory};
 use rchart_data::{search_symbols, symbol_info};
@@ -28,6 +28,9 @@ pub enum Dialog {
     Workspace,
     Backtest,
     StrategyLab,
+    RiskCalculator,
+    Alerts,
+    ToolSettings,
 }
 
 fn window_frame(th: &Theme) -> egui::Frame {
@@ -97,10 +100,345 @@ pub fn show(ctx: &egui::Context, app: &mut App) {
             std::mem::swap(&mut app.backtest_ui, &mut app.strategy_lab_ui);
             backtest_dialog(ctx, app, true);
             std::mem::swap(&mut app.backtest_ui, &mut app.strategy_lab_ui);
-        },
+        }
+        Dialog::RiskCalculator => risk_calculator_dialog(ctx, app),
+        Dialog::Alerts => alerts_dialog(ctx, app),
+        Dialog::ToolSettings => tool_settings_dialog(ctx, app),
     }
 }
 
+fn alerts_dialog(ctx: &egui::Context, app: &mut App) {
+    let th = app.th.clone();
+    let mut close = false;
+    egui::Window::new("Alerts")
+        .id(egui::Id::new("alerts_window"))
+        .title_bar(false)
+        .collapsible(false)
+        .resizable(true)
+        .default_size([390.0, 560.0])
+        .min_width(330.0)
+        .frame(window_frame(&th))
+        .show(ctx, |ui| {
+            header(ui, "Alerts & recent triggers", &th, &mut close);
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| crate::sidebar::alerts_tab(ui, app, &th));
+        });
+    if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        app.dialog = Dialog::None;
+    }
+}
+
+fn risk_calculator_dialog(ctx: &egui::Context, app: &mut App) {
+    let th = app.th.clone();
+    let mut close = false;
+    egui::Window::new("Risk calculator")
+        .id(egui::Id::new("risk_calculator_window"))
+        .title_bar(false)
+        .collapsible(false)
+        .resizable(true)
+        .default_size([480.0, 520.0])
+        .min_width(410.0)
+        .frame(window_frame(&th))
+        .show(ctx, |ui| {
+            ui.spacing_mut().item_spacing.y = 7.0;
+            header(ui, "Risk & position size", &th, &mut close);
+            ui.label(format!("Paper account balance: {} USD", rchart_core::fmt_price(app.paper.balance, 2)));
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                label(ui, "Direction", 12.0, false, th.p.text_muted);
+                if btn_small(ui, "Long", app.paper_side == rchart_core::Side::Buy, true, &th).clicked() {
+                    app.paper_side = rchart_core::Side::Buy;
+                }
+                if btn_small(ui, "Short", app.paper_side == rchart_core::Side::Sell, true, &th).clicked() {
+                    app.paper_side = rchart_core::Side::Sell;
+                }
+            });
+            ui.horizontal(|ui| {
+                label(ui, "Risk %", 12.0, false, th.p.text_muted);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    text_field(ui, &mut app.paper_risk_percent, "1", 110.0, &th);
+                });
+            });
+            ui.horizontal(|ui| {
+                label(ui, "Entry", 12.0, false, th.p.text_muted);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    text_field(ui, &mut app.paper_calc_entry, "Live price", 150.0, &th);
+                });
+            });
+            ui.horizontal(|ui| {
+                label(ui, "Stop loss", 12.0, false, th.p.text_muted);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    text_field(ui, &mut app.paper_calc_stop, "Required", 150.0, &th);
+                });
+            });
+            let contract = crate::state::PaperContract::new(&app.symbol);
+            if contract.spec.is_none() {
+                ui.horizontal(|ui| {
+                    label(ui, "Units per lot", 12.0, false, th.p.text_muted);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        text_field(ui, &mut app.paper_calc_contract_size, "Broker contract size", 150.0, &th);
+                    });
+                });
+                label(ui, "Use the contract size specified by your broker (for example, units per standard lot).", 10.0, false, th.p.text_faint);
+            }
+            ui.horizontal(|ui| {
+                label(ui, "Reward / risk", 12.0, false, th.p.text_muted);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    text_field(ui, &mut app.paper_calc_rr, "2", 110.0, &th);
+                });
+            });
+            let entry = crate::state::parse_num(&app.paper_calc_entry)
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .or(app.current_price());
+            let stop = crate::state::parse_num(&app.paper_calc_stop)
+                .filter(|v| v.is_finite() && *v > 0.0);
+            let pct = crate::state::parse_num(&app.paper_risk_percent)
+                .filter(|v| v.is_finite() && *v > 0.0 && *v <= 100.0);
+            let rr = crate::state::parse_num(&app.paper_calc_rr)
+                .filter(|v| v.is_finite() && *v > 0.0);
+            let info = symbol_info(&app.symbol);
+            let quote_supported = info.quote == "USD" || info.quote == "USDT";
+            let units_per_lot = crate::state::parse_num(&app.paper_calc_contract_size)
+                .filter(|v| v.is_finite() && *v > 0.0);
+            let valid = entry.zip(stop).zip(pct).zip(rr).and_then(|(((entry, stop), pct), rr)| {
+                let correct_side = if app.paper_side == rchart_core::Side::Buy { stop < entry } else { stop > entry };
+                if !correct_side || (entry - stop).abs() <= f64::EPSILON || !quote_supported { return None; }
+                let risk_cash = app.paper.balance * pct / 100.0;
+                let qty_base = risk_cash / (entry - stop).abs();
+                let target = if app.paper_side == rchart_core::Side::Buy {
+                    entry + (entry - stop).abs() * rr
+                } else {
+                    entry - (entry - stop).abs() * rr
+                };
+                let lots = if info.class == "crypto" {
+                    None
+                } else {
+                    units_per_lot.map(|size| qty_base / size)
+                };
+                Some((risk_cash, qty_base, lots, target, qty_base * entry))
+            });
+            ui.add_space(8.0);
+            ui.separator();
+            if let Some((risk_cash, qty_base, lots, target, notional)) = valid {
+                label(ui, &format!("Maximum planned loss: {} USD", rchart_core::fmt_price(risk_cash, 2)), 12.0, true, th.p.down);
+                if info.class == "crypto" {
+                    label(ui, &format!("Estimated quantity: {} {}", rchart_core::fmt_qty(qty_base), info.base), 12.0, true, th.p.text);
+                } else if let Some(lots) = lots {
+                    label(ui, &format!("Estimated lot size: {}", rchart_core::fmt_qty(lots)), 12.0, true, th.p.text);
+                    label(ui, &format!("Calculated exposure: {} {}", rchart_core::fmt_qty(qty_base), info.base), 10.0, false, th.p.text_muted);
+                } else {
+                    label(ui, &format!("Required exposure: {} {}", rchart_core::fmt_qty(qty_base), info.base), 12.0, true, th.p.text);
+                    label(ui, "Lot size unavailable: enter your broker's units per lot above.", 10.0, false, th.p.warning);
+                }
+                label(ui, &format!("Take profit: {}", rchart_core::fmt_price_auto(target)), 12.0, true, th.p.up);
+                label(ui, &format!("Notional value: {} {}", rchart_core::fmt_price(notional, 2), info.quote), 11.0, false, th.p.text_muted);
+                if info.quote == "USDT" {
+                    label(ui, "USDT is treated as approximately USD for this estimate.", 10.0, false, th.p.text_faint);
+                }
+            } else if !quote_supported {
+                label(ui, "Risk sizing currently requires a USD- or USDT-quoted instrument; conversion to account currency is not available.", 11.0, false, th.p.warning);
+            } else {
+                label(ui, "Enter a valid entry, stop and risk. Stop must be below entry for Long and above entry for Short.", 11.0, false, th.p.warning);
+            }
+            ui.add_space(8.0);
+            if btn_primary(ui, "Close", th.p.accent, Color32::WHITE, 100.0, 30.0, true).clicked() {
+                close = true;
+            }
+        });
+    if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        app.dialog = Dialog::None;
+    }
+}
+
+fn tool_settings_dialog(ctx: &egui::Context, app: &mut App) {
+    let th = app.th.clone();
+    let mut close = false;
+    let mut changed = false;
+    egui::Window::new("Tool settings")
+        .id(egui::Id::new("tool_settings_dialog"))
+        .collapsible(false)
+        .resizable(true)
+        .default_size([520.0, 620.0])
+        .min_width(420.0)
+        .frame(window_frame(&th))
+        .show(ctx, |ui| {
+            header(ui, "Drawing tool settings", &th, &mut close);
+            ui.label("Configure alerts, levels and risk defaults used by chart tools.");
+            ui.separator();
+            egui::ScrollArea::vertical()
+                .max_height(510.0)
+                .show(ui, |ui| {
+                    ui.heading("Trend line");
+                    changed |= ui
+                        .checkbox(
+                            &mut app.tool_settings.trend_line.alert_on_touch,
+                            "Alert when price touches the line",
+                        )
+                        .changed();
+                    changed |= ui
+                        .checkbox(
+                            &mut app.tool_settings.trend_line.alert_on_break,
+                            "Alert when price breaks the line",
+                        )
+                        .changed();
+                    changed |= ui
+                        .checkbox(&mut app.tool_settings.trend_line.sound, "Play alert sound")
+                        .changed();
+
+                    ui.separator();
+                    ui.heading("Price channel");
+                    changed |= ui
+                        .checkbox(
+                            &mut app.tool_settings.channel.alert_on_upper_touch,
+                            "Alert on upper boundary touch",
+                        )
+                        .changed();
+                    changed |= ui
+                        .checkbox(
+                            &mut app.tool_settings.channel.alert_on_lower_touch,
+                            "Alert on lower boundary touch",
+                        )
+                        .changed();
+                    changed |= ui
+                        .checkbox(
+                            &mut app.tool_settings.channel.alert_on_breakout,
+                            "Alert on channel breakout",
+                        )
+                        .changed();
+                    changed |= ui
+                        .checkbox(&mut app.tool_settings.channel.sound, "Play alert sound")
+                        .changed();
+
+                    ui.separator();
+                    ui.heading("Horizontal line");
+                    changed |= ui
+                        .checkbox(
+                            &mut app.tool_settings.horizontal_line.alert_on_touch,
+                            "Alert when price touches the level",
+                        )
+                        .changed();
+                    changed |= ui
+                        .checkbox(
+                            &mut app.tool_settings.horizontal_line.sound,
+                            "Play alert sound",
+                        )
+                        .changed();
+
+                    ui.separator();
+                    ui.heading("Fibonacci");
+                    changed |= ui
+                        .checkbox(
+                            &mut app.tool_settings.fibonacci.show_prices,
+                            "Show price labels",
+                        )
+                        .changed();
+                    changed |= ui
+                        .checkbox(
+                            &mut app.tool_settings.fibonacci.extend_right,
+                            "Extend levels to the right",
+                        )
+                        .changed();
+                    ui.label("Fibonacci levels (drag to adjust)");
+                    for (index, level) in app.tool_settings.fibonacci.levels.iter_mut().enumerate()
+                    {
+                        changed |= ui
+                            .add(
+                                egui::Slider::new(level, 0.0..=1.0)
+                                    .text(format!("Level {}", index + 1)),
+                            )
+                            .changed();
+                    }
+
+                    ui.separator();
+                    ui.heading("Long / Short position");
+                    changed |= ui
+                        .add(
+                            egui::Slider::new(
+                                &mut app.tool_settings.position.risk_percent,
+                                0.1..=10.0,
+                            )
+                            .suffix("% risk"),
+                        )
+                        .changed();
+                    changed |= ui
+                        .add(
+                            egui::Slider::new(
+                                &mut app.tool_settings.position.reward_risk,
+                                0.25..=10.0,
+                            )
+                            .text("Reward / risk"),
+                        )
+                        .changed();
+                    changed |= ui
+                        .checkbox(
+                            &mut app.tool_settings.position.auto_size,
+                            "Calculate position size automatically",
+                        )
+                        .changed();
+                    changed |= ui
+                        .checkbox(
+                            &mut app.tool_settings.position.show_amounts,
+                            "Show estimated risk and reward amounts",
+                        )
+                        .changed();
+
+                    ui.separator();
+                    ui.heading("Measure");
+                    changed |= ui
+                        .checkbox(
+                            &mut app.tool_settings.measure.show_percent,
+                            "Show percentage change",
+                        )
+                        .changed();
+                    changed |= ui
+                        .checkbox(
+                            &mut app.tool_settings.measure.show_price_delta,
+                            "Show price difference",
+                        )
+                        .changed();
+                    changed |= ui
+                        .checkbox(
+                            &mut app.tool_settings.measure.show_bar_count,
+                            "Show candle count",
+                        )
+                        .changed();
+
+                    ui.separator();
+                    ui.heading("Risk calculator");
+                    changed |= ui
+                        .add(
+                            egui::Slider::new(
+                                &mut app.tool_settings.calculator.risk_percent,
+                                0.1..=10.0,
+                            )
+                            .suffix("% risk"),
+                        )
+                        .changed();
+                    changed |= ui
+                        .add(
+                            egui::Slider::new(
+                                &mut app.tool_settings.calculator.default_reward_risk,
+                                0.25..=10.0,
+                            )
+                            .text("Default reward / risk"),
+                        )
+                        .changed();
+                    changed |= ui
+                        .checkbox(
+                            &mut app.tool_settings.calculator.include_fees,
+                            "Include estimated fees in calculations",
+                        )
+                        .changed();
+                });
+        });
+    if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        app.dialog = Dialog::None;
+    }
+    if changed {
+        app.mark_dirty();
+    }
+}
 
 fn backtest_dialog(ctx: &egui::Context, app: &mut App, strategy_lab: bool) {
     let th = app.th.clone();
@@ -110,7 +448,11 @@ fn backtest_dialog(ctx: &egui::Context, app: &mut App, strategy_lab: bool) {
     let range_loaded = !app.backtest_ui.range_candles.is_empty()
         && app.backtest_ui.range_symbol == app.symbol
         && app.backtest_ui.range_timeframe == app.timeframe;
-    let candle_count = if range_loaded { app.backtest_ui.range_candles.len() } else { app.candles.len() };
+    let candle_count = if range_loaded {
+        app.backtest_ui.range_candles.len()
+    } else {
+        app.candles.len()
+    };
     if candle_count == 0 {
         app.backtest_ui.start_index = 0;
         app.backtest_ui.end_index = 0;
@@ -120,7 +462,10 @@ fn backtest_dialog(ctx: &egui::Context, app: &mut App, strategy_lab: bool) {
         if app.backtest_ui.end_index == 0 && last > 0 {
             app.backtest_ui.end_index = last;
         }
-        app.backtest_ui.end_index = app.backtest_ui.end_index.clamp(app.backtest_ui.start_index, last);
+        app.backtest_ui.end_index = app
+            .backtest_ui
+            .end_index
+            .clamp(app.backtest_ui.start_index, last);
     }
 
     egui::Window::new("dlg_backtest")
@@ -188,7 +533,26 @@ fn backtest_dialog(ctx: &egui::Context, app: &mut App, strategy_lab: bool) {
                 ui.text_edit_singleline(&mut app.backtest_ui.commission_bps);
             });
             ui.add_space(10.0);
-            ui.label(RichText::new("BINANCE DATE RANGE (UTC)").strong().color(th.p.text_faint));
+            ui.label(RichText::new("TRADING DAY · UTC").strong().color(th.p.text_faint));
+            ui.horizontal(|ui| {
+                let today_ms = crate::state::now_ms();
+                let today = fmt_utc_datetime(today_ms).chars().take(10).collect::<String>();
+                let yesterday = fmt_utc_datetime(today_ms - 86_400_000).chars().take(10).collect::<String>();
+                let two_days_ago = fmt_utc_datetime(today_ms - 2 * 86_400_000).chars().take(10).collect::<String>();
+                if btn_small(ui, "Today", app.backtest_ui.range_start_date == today && app.backtest_ui.range_end_date == today, true, &th).clicked() {
+                    app.backtest_ui.range_start_date = today.clone();
+                    app.backtest_ui.range_end_date = today;
+                }
+                if btn_small(ui, "Yesterday", app.backtest_ui.range_start_date == yesterday && app.backtest_ui.range_end_date == yesterday, true, &th).clicked() {
+                    app.backtest_ui.range_start_date = yesterday.clone();
+                    app.backtest_ui.range_end_date = yesterday;
+                }
+                if btn_small(ui, "2 days ago", app.backtest_ui.range_start_date == two_days_ago && app.backtest_ui.range_end_date == two_days_ago, true, &th).clicked() {
+                    app.backtest_ui.range_start_date = two_days_ago.clone();
+                    app.backtest_ui.range_end_date = two_days_ago;
+                }
+            });
+            ui.label(RichText::new("HISTORICAL DATE RANGE (UTC)").strong().color(th.p.text_faint));
             ui.horizontal(|ui| {
                 ui.label("From");
                 ui.add(egui::TextEdit::singleline(&mut app.backtest_ui.range_start_date).desired_width(92.0).hint_text("YYYY-MM-DD"));
@@ -253,8 +617,8 @@ fn backtest_dialog(ctx: &egui::Context, app: &mut App, strategy_lab: bool) {
                         }
                         ui.end_row();
                         for trade in report.trades.iter().rev().take(100) {
-                            ui.label(trade.entry_ts.to_string());
-                            ui.label(trade.exit_ts.to_string());
+                            ui.label(fmt_utc_datetime(trade.entry_ts));
+                            ui.label(fmt_utc_datetime(trade.exit_ts));
                             ui.label(format!("{:?}", trade.side));
                             ui.label(format!("{:.5}", trade.entry_price));
                             ui.label(format!("{:.5}", trade.exit_price));
@@ -306,13 +670,33 @@ fn backtest_dialog(ctx: &egui::Context, app: &mut App, strategy_lab: bool) {
             parse_f64(&slip_text),
             parse_f64(&commission_text),
         );
-        let (Some(fast), Some(slow), Some(rsi_period), Some(oversold), Some(overbought), Some(qty), Some(sl), Some(tp), Some(balance), Some(spread), Some(slip), Some(commission)) = parsed else {
-            app.backtest_ui.error = Some("Check all numeric inputs; values must be finite numbers.".into());
+        let (
+            Some(fast),
+            Some(slow),
+            Some(rsi_period),
+            Some(oversold),
+            Some(overbought),
+            Some(qty),
+            Some(sl),
+            Some(tp),
+            Some(balance),
+            Some(spread),
+            Some(slip),
+            Some(commission),
+        ) = parsed
+        else {
+            app.backtest_ui.error =
+                Some("Check all numeric inputs; values must be finite numbers.".into());
             app.backtest_ui.report = None;
             return;
         };
-        if candle_count < 2 || start_index >= candle_count || end_index >= candle_count || start_index >= end_index {
-            app.backtest_ui.error = Some("Select a valid historical range containing at least two candles.".into());
+        if candle_count < 2
+            || start_index >= candle_count
+            || end_index >= candle_count
+            || start_index >= end_index
+        {
+            app.backtest_ui.error =
+                Some("Select a valid historical range containing at least two candles.".into());
             app.backtest_ui.report = None;
             return;
         }
@@ -334,11 +718,19 @@ fn backtest_dialog(ctx: &egui::Context, app: &mut App, strategy_lab: bool) {
         };
         let signals = match mode.as_str() {
             "EMA" => rchart_core::ema_crossover_signals(candles, fast, slow, risk),
-            "RSI" => rchart_core::rsi_reversal_signals(candles, rsi_period, oversold, overbought, risk),
-            _ => rchart_core::sma_crossover_signals(candles, rchart_core::SmaCrossConfig {
-                fast_period: fast, slow_period: slow, qty,
-                stop_loss_pct: risk.stop_loss_pct, take_profit_pct: risk.take_profit_pct,
-            }),
+            "RSI" => {
+                rchart_core::rsi_reversal_signals(candles, rsi_period, oversold, overbought, risk)
+            }
+            _ => rchart_core::sma_crossover_signals(
+                candles,
+                rchart_core::SmaCrossConfig {
+                    fast_period: fast,
+                    slow_period: slow,
+                    qty,
+                    stop_loss_pct: risk.stop_loss_pct,
+                    take_profit_pct: risk.take_profit_pct,
+                },
+            ),
         };
         match signals.and_then(|signals| rchart_core::run_backtest(candles, &signals, config)) {
             Ok(report) => {
@@ -347,7 +739,18 @@ fn backtest_dialog(ctx: &egui::Context, app: &mut App, strategy_lab: bool) {
             }
             Err(error) => {
                 app.backtest_ui.report = None;
-                app.backtest_ui.error = Some(format!("Backtest could not run: {:?}", error));
+                let reason = match error {
+                    rchart_core::BacktestError::InvalidConfig => {
+                        "initial balance must be greater than 0 and spread, slippage and commission cannot be negative"
+                    }
+                    rchart_core::BacktestError::InvalidCandles => {
+                        "the candles in the selected range are not valid"
+                    }
+                    rchart_core::BacktestError::InvalidSignal => {
+                        "check the strategy settings: fast period must be below slow period, RSI period must be at least 2, oversold must be below overbought (both between 0 and 100), quantity must be positive, and stop loss / take profit must be greater than 0% and less than 100%"
+                    }
+                };
+                app.backtest_ui.error = Some(format!("Backtest could not run: {reason}."));
             }
         }
     }
@@ -606,7 +1009,7 @@ fn indicators_dialog(ctx: &egui::Context, app: &mut App) {
             let q = app.ind_query.trim().to_lowercase();
             ui.add_space(8.0);
             let defs = rchart_core::indicator_defs();
-            let filtered: Vec<_> = defs
+            let mut filtered: Vec<_> = defs
                 .into_iter()
                 .filter(|d| {
                     q.is_empty()
@@ -615,6 +1018,13 @@ fn indicators_dialog(ctx: &egui::Context, app: &mut App) {
                         || d.id.to_lowercase().contains(&q)
                 })
                 .collect();
+            // Keep each category contiguous so its heading is rendered exactly once.
+            filtered.sort_by_key(|d| match d.category {
+                IndicatorCategory::Trend => 0,
+                IndicatorCategory::Momentum => 1,
+                IndicatorCategory::Volatility => 2,
+                IndicatorCategory::Volume => 3,
+            });
             if filtered.is_empty() {
                 ui.add_space(24.0);
                 ui.vertical_centered(|ui| {
@@ -653,7 +1063,14 @@ fn indicators_dialog(ctx: &egui::Context, app: &mut App) {
                             th.p.text,
                         );
                         let tag = if d.overlay { "overlay" } else { "pane" };
-                        ui.painter().text(
+                        let short_clip = Rect::from_min_max(
+                            pos2(rect.left() + 190.0, rect.top()),
+                            pos2(
+                                (rect.right() - 70.0).max(rect.left() + 190.0),
+                                rect.bottom(),
+                            ),
+                        );
+                        ui.painter().with_clip_rect(short_clip).text(
                             pos2(rect.left() + 200.0, rect.center().y),
                             Align2::LEFT_CENTER,
                             d.short_name.as_str(),
@@ -967,7 +1384,7 @@ fn alert_dialog(ctx: &egui::Context, app: &mut App) {
                     app.alert_price_input.clear();
                     app.alert_message_input.clear();
                     app.dialog = Dialog::None;
-                    app.right_tab = crate::state::RightTab::Alerts;
+                    app.dialog = Dialog::Alerts;
                 }
             }
             _ => {
@@ -1164,82 +1581,190 @@ fn shortcuts_dialog(ctx: &egui::Context, app: &mut App) {
 
 fn workspace_dialog(ctx: &egui::Context, app: &mut crate::state::App) {
     let th = app.th.clone();
-    egui::Window::new("Workspaces")
+    let mut close = false;
+    egui::Window::new("Create workspace")
+        .id(egui::Id::new("workspace_manager_dialog"))
+        .title_bar(false)
         .collapsible(false)
         .resizable(true)
-        .default_width(420.0)
+        .default_size([600.0, 540.0])
+        .min_width(540.0)
+        .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+        .frame(window_frame(&th))
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
-                if ui.button("New Workspace").clicked() {
-                    app.new_workspace_open = true;
-                }
-                if ui.button("Close").clicked() {
-                    app.dialog = Dialog::None;
-                }
+                ui.vertical(|ui| {
+                    label(ui, "Create a workspace", 18.0, true, th.p.text);
+                    label(
+                        ui,
+                        "Choose a workspace type and give this tab a name.",
+                        11.5,
+                        false,
+                        th.p.text_muted,
+                    );
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if icon_btn(ui, Icon::Close, "Close", false, true, &th, 28.0).clicked() {
+                        close = true;
+                    }
+                });
             });
-            ui.separator();
-            if app.new_workspace_open {
-                ui.label("Name:");
-                ui.text_edit_singleline(&mut app.new_workspace_name);
-                ui.label("Type:");
-                ui.horizontal(|ui| {
-                    for k in [
-                        crate::state::WorkspaceKind::Chart,
-                        crate::state::WorkspaceKind::TradingAccount,
-                        crate::state::WorkspaceKind::Backtesting,
-                        crate::state::WorkspaceKind::StrategyLab,
-                    ] {
-                        if ui
-                            .selectable_label(app.new_workspace_kind == k, k.label())
-                            .clicked()
-                        {
-                            app.new_workspace_kind = k;
+            ui.add_space(12.0);
+            label(ui, "WORKSPACE NAME", 10.0, true, th.p.text_faint);
+            ui.add_space(4.0);
+            ui.add(
+                egui::TextEdit::singleline(&mut app.new_workspace_name)
+                    .desired_width(f32::INFINITY)
+                    .hint_text("e.g. Gold analysis"),
+            );
+            ui.add_space(14.0);
+            label(ui, "CHOOSE WORKSPACE TYPE", 10.0, true, th.p.text_faint);
+            ui.add_space(7.0);
+            let kinds = [
+                (
+                    crate::state::WorkspaceKind::Chart,
+                    "Chart",
+                    "Technical analysis · symbols · indicators",
+                ),
+                (
+                    crate::state::WorkspaceKind::TradingAccount,
+                    "Trading",
+                    "Paper account · orders · positions",
+                ),
+                (
+                    crate::state::WorkspaceKind::Backtesting,
+                    "Backtesting",
+                    "Historical strategy testing",
+                ),
+                (
+                    crate::state::WorkspaceKind::StrategyLab,
+                    "Strategy Lab",
+                    "Build and evaluate strategies",
+                ),
+            ];
+            egui::Grid::new("workspace_type_cards")
+                .num_columns(2)
+                .spacing([12.0, 12.0])
+                .show(ui, |ui| {
+                    for (idx, (kind, title, subtitle)) in kinds.iter().enumerate() {
+                        let selected = app.new_workspace_kind == *kind;
+                        Frame::new()
+                            .fill(if selected { th.p.selected } else { th.p.panel })
+                            .stroke(Stroke::new(
+                                if selected { 1.5 } else { 1.0 },
+                                if selected { th.p.accent } else { th.p.border },
+                            ))
+                            .corner_radius(CornerRadius::same(8))
+                            .inner_margin(Margin::same(12))
+                            .show(ui, |ui| {
+                                ui.set_min_width(220.0);
+                                let resp = ui.allocate_response(
+                                    vec2(ui.available_width(), 58.0),
+                                    Sense::click(),
+                                );
+                                ui.painter().text(
+                                    pos2(resp.rect.left(), resp.rect.top() + 12.0),
+                                    Align2::LEFT_CENTER,
+                                    *title,
+                                    font(13.0, true),
+                                    if selected { th.p.sel_text } else { th.p.text },
+                                );
+                                ui.painter().text(
+                                    pos2(resp.rect.left(), resp.rect.top() + 35.0),
+                                    Align2::LEFT_CENTER,
+                                    *subtitle,
+                                    font(10.0, false),
+                                    th.p.text_muted,
+                                );
+                                if resp.clicked() {
+                                    app.new_workspace_kind = *kind;
+                                }
+                                if selected {
+                                    ui.painter().circle_filled(
+                                        pos2(resp.rect.right() - 8.0, resp.rect.top() + 12.0),
+                                        4.0,
+                                        th.p.accent,
+                                    );
+                                }
+                            });
+                        if idx % 2 == 1 {
+                            ui.end_row();
                         }
                     }
                 });
-                ui.horizontal(|ui| {
-                    if ui.button("Create").clicked() && !app.new_workspace_name.is_empty() {
+            ui.add_space(14.0);
+            ui.horizontal(|ui| {
+                label(
+                    ui,
+                    &format!("{} saved workspace(s)", app.workspaces.len()),
+                    10.5,
+                    false,
+                    th.p.text_muted,
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if btn_primary(
+                        ui,
+                        "Create workspace",
+                        th.p.accent,
+                        Color32::WHITE,
+                        150.0,
+                        32.0,
+                        !app.new_workspace_name.trim().is_empty(),
+                    )
+                    .clicked()
+                    {
+                        // create_workspace opens the dialog matching the new
+                        // workspace kind (Backtest, Strategy Lab, ...) — do
+                        // not override it here.
                         app.create_workspace(
-                            app.new_workspace_name.clone(),
+                            app.new_workspace_name.trim().to_string(),
                             app.new_workspace_kind,
                         );
                     }
-                    if ui.button("Cancel").clicked() {
-                        app.new_workspace_open = false;
+                    if btn_small(ui, "Cancel", false, true, &th).clicked() {
+                        close = true;
                     }
                 });
-                ui.separator();
-            }
-            let mut to_delete = None;
-            let mut to_activate = None;
-            for (i, ws) in app.workspaces.iter().enumerate() {
-                ui.horizontal(|ui| {
-                    let active = app.active_workspace == Some(i);
-                    if ui.selectable_label(active, &ws.name).clicked() && !active {
-                        to_activate = Some(i);
-                    }
-                    ui.label(ws.kind.label());
-                    if let Some(account) = ws.account_index {
-                        let account_name = app
-                            .paper_account_names
-                            .get(account)
-                            .map(String::as_str)
-                            .unwrap_or("Unlinked");
-                        ui.label(format!("· {}", account_name));
-                    }
-                    if ui.small_button("Delete").clicked() {
-                        to_delete = Some(i);
-                    }
-                });
-            }
-            if let Some(i) = to_activate {
-                app.switch_workspace(i);
-            }
-            if let Some(i) = to_delete {
-                app.delete_workspace(i);
-            }
-            if app.workspaces.is_empty() {
-                ui.label("No workspaces yet.");
+            });
+            if !app.workspaces.is_empty() {
+                ui.add_space(12.0);
+                hsep(ui, &th);
+                ui.add_space(7.0);
+                label(ui, "EXISTING WORKSPACES", 10.0, true, th.p.text_faint);
+                let mut activate = None;
+                let mut delete = None;
+                egui::ScrollArea::vertical()
+                    .max_height(120.0)
+                    .show(ui, |ui| {
+                        for (i, ws) in app.workspaces.iter().enumerate() {
+                            ui.horizontal(|ui| {
+                                if ui
+                                    .selectable_label(app.active_workspace == Some(i), &ws.name)
+                                    .clicked()
+                                {
+                                    activate = Some(i);
+                                }
+                                label(ui, ws.kind.label(), 10.0, false, th.p.text_muted);
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if btn_small(ui, "×", false, true, &th).clicked() {
+                                        delete = Some(i);
+                                    }
+                                });
+                            });
+                        }
+                    });
+                if let Some(i) = activate {
+                    // switch_workspace opens the dialog matching the target
+                    // workspace kind, which also closes this manager.
+                    app.switch_workspace(i);
+                }
+                if let Some(i) = delete {
+                    app.delete_workspace(i);
+                }
             }
         });
+    if close {
+        app.new_workspace_open = false;
+        app.dialog = Dialog::None;
+    }
 }

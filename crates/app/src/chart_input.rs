@@ -1,7 +1,7 @@
 //! Pointer & keyboard interaction for the chart canvas: drawing tools, drawing
 //! selection / dragging, panning, axis scaling and shortcuts.
 
-use crate::chart_drawings::hit_drawing;
+use crate::chart_drawings::{clamp_position_target, hit_drawing};
 use crate::chart_geo::{anchor_from_screen, index_to_ts, ts_to_index, Geom};
 use crate::dialogs::Dialog;
 use crate::state::{App, DraftState, DragState};
@@ -29,6 +29,28 @@ pub fn finalize(
     {
         app.draft = None;
         return;
+    }
+    let mut points = points;
+    // Position tools expose three independently draggable anchors: entry, stop and target.
+    // The target starts at a 2R distance and can be adjusted immediately after placement.
+    if matches!(kind, DrawingKind::LongPosition | DrawingKind::ShortPosition) && points.len() == 2 {
+        let entry = points[0];
+        let risk = (points[0].price - points[1].price).abs();
+        if risk.is_finite() && risk > 0.0 {
+            let target_price = if kind == DrawingKind::LongPosition {
+                entry.price + risk * 2.0
+            } else {
+                entry.price - risk * 2.0
+            };
+            if target_price.is_finite() && target_price > 0.0 {
+                points.push(ChartPoint {
+                    // Anchor the target to the tool's right edge; the drag
+                    // handler keeps it there when entry or stop moves.
+                    ts: points[0].ts.max(points[1].ts),
+                    price: target_price,
+                });
+            }
+        }
     }
     app.push_undo();
     let mut d = Drawing::new(0, kind, points, color);
@@ -241,8 +263,7 @@ pub fn handle(
 
         if resp.drag_started_by(PointerButton::Primary) {
             let press = ptr - resp.drag_delta();
-            if press_draggable && plot.contains(ptr) && plot.contains(press) && app.draft.is_none()
-            {
+            if press_draggable && plot.contains(press) && app.draft.is_none() {
                 let magnet = app.magnet && kind != DrawingKind::Brush;
                 app.draft = Some(DraftState {
                     kind,
@@ -388,10 +409,11 @@ pub fn handle(
                 let h = drag.handle;
                 let orig = drag.orig.clone();
                 let mut moved = false;
+                let hh = h;
                 if let Some(d) = app.drawings.get_mut(drag.id) {
                     for (i, o) in orig.iter().enumerate() {
-                        if let Some(hh) = h {
-                            if hh != i {
+                        if let Some(handle_idx) = hh {
+                            if handle_idx != i {
                                 continue;
                             }
                         }
@@ -400,12 +422,44 @@ pub fn handle(
                         }
                         let ox = geom.x(ts_to_index(data, o.ts, tf));
                         let oy = geom.y(o.price);
-                        let nx = (ox + dx).clamp(plot.left(), plot.right());
+                        let is_position_target = matches!(
+                            d.kind,
+                            DrawingKind::LongPosition | DrawingKind::ShortPosition
+                        ) && hh == Some(2);
+                        // TP is a price-level handle, not a free corner: keep it on
+                        // the right edge of the position tool while dragging vertically.
+                        let nx = if is_position_target {
+                            ox
+                        } else {
+                            (ox + dx).clamp(plot.left(), plot.right())
+                        };
                         let ny = (oy + dy).clamp(plot.top(), plot.bottom());
-                        let np = geom.price_at(ny).max(1e-12);
-                        let nts = index_to_ts(data, geom.idx_at(nx), tf);
+                        let mut np = geom.price_at(ny).max(1e-12);
+                        if is_position_target {
+                            // The target always stays on the profit side of
+                            // entry, so the handle, target line and its label
+                            // cannot separate across the entry price.
+                            np = clamp_position_target(d.kind, d.points[0].price, np);
+                        }
+                        let nts = if is_position_target {
+                            o.ts
+                        } else {
+                            index_to_ts(data, geom.idx_at(nx), tf)
+                        };
                         if nts.is_finite() && np.is_finite() {
                             d.points[i] = ChartPoint { ts: nts, price: np };
+                            // Moving entry or stop re-anchors the target
+                            // handle to the tool's right edge so it never
+                            // drifts past the drawn box.
+                            if matches!(
+                                d.kind,
+                                DrawingKind::LongPosition | DrawingKind::ShortPosition
+                            ) && d.points.len() >= 3
+                                && (i == 0 || i == 1)
+                            {
+                                let right_ts = d.points[0].ts.max(d.points[1].ts);
+                                d.points[2].ts = right_ts;
+                            }
                             moved = true;
                         }
                     }

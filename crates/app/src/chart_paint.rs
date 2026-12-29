@@ -993,30 +993,35 @@ pub fn paint(
                     secs % 60
                 );
                 let g = p.layout_no_wrap(cd.clone(), font(10.5, false), th.p.text_muted);
-                // TradingView places the bar countdown in a small box right under the last-price tag.
-                let w = g.size().x + 10.0;
+                // Keep the countdown in its own full-width axis row. This avoids
+                // horizontal collisions with the price tag and tick labels.
                 let h = 16.0;
-                let top = if y + 11.0 + h <= price_axis.bottom() {
-                    y + 11.0
-                } else {
-                    y - 11.0 - h
-                };
-                let cr = Rect::from_min_max(
-                    pos2(price_axis.left() + 1.0, top),
-                    pos2(price_axis.left() + 1.0 + w, top + h),
-                );
-                p.rect_filled(cr, CornerRadius::same(2), with_alpha(col, 0.22));
-                p.text(
-                    cr.center(),
-                    Align2::CENTER_CENTER,
-                    cd,
-                    font(10.5, false),
-                    if th.p.is_dark() {
-                        th.p.text
-                    } else {
-                        with_alpha(col, 0.95)
-                    },
-                );
+                let gap = 2.0;
+                let top = countdown_box_top(y, h, gap, &price_axis);
+                let w = (g.size().x + 14.0).min((price_axis.width() - 4.0).max(24.0));
+                let cr = top.map(|top| {
+                    Rect::from_min_size(pos2(price_axis.center().x - w * 0.5, top), vec2(w, h))
+                });
+                if let Some(cr) = cr {
+                    p.rect_filled(cr, CornerRadius::same(2), th.p.elevated);
+                    p.rect_stroke(
+                        cr,
+                        CornerRadius::same(2),
+                        Stroke::new(1.0, th.p.border),
+                        StrokeKind::Inside,
+                    );
+                    p.text(
+                        cr.center(),
+                        Align2::CENTER_CENTER,
+                        cd,
+                        font(10.5, false),
+                        if th.p.is_dark() {
+                            th.p.text
+                        } else {
+                            with_alpha(col, 0.95)
+                        },
+                    );
+                }
             }
         }
     }
@@ -1230,4 +1235,59 @@ pub fn paint(
         Timeframe::M1,
         DrawingKind::Brush,
     );
+}
+
+/// Vertical placement of the candle-countdown box in the price axis.
+///
+/// The box sits below the last-price tag when it still fits in the axis,
+/// otherwise above it; `None` when neither fits. The last-price tag occupies
+/// the `[y - 10, y + 10]` band, so a returned top never overlaps it.
+fn countdown_box_top(y: f32, h: f32, gap: f32, axis: &Rect) -> Option<f32> {
+    let below = y + 10.0 + gap;
+    let above = y - 10.0 - gap - h;
+    if below + h <= axis.bottom() {
+        Some(below)
+    } else if above >= axis.top() {
+        Some(above)
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn countdown_box_never_overlaps_the_last_price_tag() {
+        let axis = Rect::from_min_max(pos2(900.0, 0.0), pos2(950.0, 800.0));
+        let (h, gap) = (16.0, 2.0);
+        for y in [
+            0.0, 5.0, 12.0, 40.0, 100.0, 400.0, 760.0, 790.0, 795.0, 800.0,
+        ] {
+            if let Some(top) = countdown_box_top(y, h, gap, &axis) {
+                let bottom = top + h;
+                assert!(
+                    bottom <= y - 10.0 - gap || top >= y + 10.0 + gap,
+                    "box [{top}, {bottom}] overlaps tag band [{}, {}] for y = {y}",
+                    y - 10.0,
+                    y + 10.0
+                );
+                assert!(top >= axis.top() && bottom <= axis.bottom());
+            }
+        }
+        // The regression case: last price near the axis bottom — the fallback
+        // must place the box fully above the tag, not overlapping it.
+        let y = 785.0;
+        let top = countdown_box_top(y, h, gap, &axis).expect("above the tag still fits");
+        assert!((top - (y - 10.0 - gap - h)).abs() < 1e-4);
+        assert!(top + h <= y - 10.0 - gap);
+    }
+
+    #[test]
+    fn countdown_box_skipped_when_neither_side_fits() {
+        // Axis too small for a box below or above the tag.
+        let axis = Rect::from_min_max(pos2(0.0, 50.0), pos2(40.0, 75.0));
+        assert_eq!(countdown_box_top(60.0, 16.0, 2.0, &axis), None);
+    }
 }
