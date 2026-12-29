@@ -2884,7 +2884,7 @@ impl App {
         self.finish_oanda_position_action(result, "Position protection updated");
     }
 
-    pub fn oanda_replace_pending_order(&mut self, order_id: &str, order_type: &str, side: &str, quantity: f64, price: f64) {
+    pub fn oanda_replace_pending_order(&mut self, order_id: &str, order_type: &str, side: &str, quantity: f64, price: f64, stop_loss: Option<f64>, take_profit: Option<f64>) {
         let parsed_type = match order_type {
             "LIMIT" => Some(rchart_broker::BrokerOrderType::Limit),
             "STOP" => Some(rchart_broker::BrokerOrderType::Stop),
@@ -2910,8 +2910,8 @@ impl App {
             order_type,
             quantity,
             limit_price: Some(price),
-            stop_loss: None,
-            take_profit: None,
+            stop_loss,
+            take_profit,
             time_in_force: rchart_broker::TimeInForce::GoodTillCancelled,
             client_order_id: None,
         };
