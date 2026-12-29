@@ -3,7 +3,7 @@
 use crate::dialogs::Dialog;
 use crate::theme::{Theme, ThemeMode};
 use crate::tools::{Tool, ToolGroup};
-use rchart_broker::{BrokerAdapter, BrokerPosition, BrokerTransaction, BrokerAccountId, BrokerExecution, BrokerOrderType, BrokerSide, CredentialStore, ExecutionEnvironment, OandaBroker, OrderRequest, TimeInForce};
+use rchart_broker::{BrokerAdapter, BrokerPendingOrder, BrokerPosition, BrokerTransaction, BrokerAccountId, BrokerExecution, BrokerOrderType, BrokerSide, CredentialStore, ExecutionEnvironment, OandaBroker, OrderRequest, TimeInForce};
 use rchart_core::{
     evaluate_alerts, fmt_price, fmt_price_auto, fmt_qty, merge_live_candle, Alert, AlertCondition,
     BacktestReport, Candle, ChartPoint, Drawing, DrawingKind, DrawingStore, Fill, IndicatorDef,
@@ -782,6 +782,7 @@ pub struct App {
     pub broker_equity: f64,
     pub broker_positions: Vec<String>,
     pub broker_open_trades: Vec<BrokerPosition>,
+    pub broker_pending_orders: Vec<BrokerPendingOrder>,
     pub broker_history: Vec<BrokerTransaction>,
     // risk settings
     pub stale_threshold_ms: i64,
@@ -940,6 +941,7 @@ impl App {
             broker_equity: 0.0,
             broker_positions: Vec::new(),
             broker_open_trades: Vec::new(),
+            broker_pending_orders: Vec::new(),
             broker_history: Vec::new(),
             search_query: String::new(),
             search_class: "all".to_string(),
@@ -2760,6 +2762,7 @@ impl App {
                     self.broker_positions = pos;
                 }
                 if let Ok(trades) = broker.open_trades() { self.broker_open_trades = trades; }
+                if let Ok(orders) = broker.pending_orders() { self.broker_pending_orders = orders; }
                 if let Ok(history) = broker.history() {
                     self.broker_history = history;
                 }
@@ -2834,6 +2837,7 @@ impl App {
                 if let Ok(history) = broker.history() { self.broker_history = history; }
                 if let Ok(positions) = broker.positions() { self.broker_positions = positions; }
                 if let Ok(trades) = broker.open_trades() { self.broker_open_trades = trades; }
+                if let Ok(orders) = broker.pending_orders() { self.broker_pending_orders = orders; }
                 if let Ok(account) = broker.account() { self.broker_balance = account.balance; self.broker_equity = account.equity; }
             }
             Err(error) => {
@@ -2880,12 +2884,30 @@ impl App {
         self.finish_oanda_position_action(result, "Position protection updated");
     }
 
+    pub fn oanda_cancel_pending_order(&mut self, order_id: &str) {
+        let result = self.with_oanda_practice_execution().and_then(|mut broker| {
+            let account = BrokerAccountId { provider: "oanda".into(), account_id: self.broker_account_id.clone() };
+            broker.cancel_order(&account, order_id).map_err(|e| e.to_string())
+        });
+        match result {
+            Ok(()) => {
+                self.paper_msg = Some(("Pending order cancelled".into(), true));
+                if let Ok(mut broker) = self.with_oanda_practice_execution() {
+                    if let Ok(orders) = broker.pending_orders() { self.broker_pending_orders = orders; }
+                    if let Ok(history) = broker.history() { self.broker_history = history; }
+                }
+            }
+            Err(error) => self.paper_msg = Some((format!("OANDA order cancellation failed: {error}"), false)),
+        }
+    }
+
     fn finish_oanda_position_action(&mut self, result: Result<(), String>, success: &str) {
         match result {
             Ok(()) => {
                 self.paper_msg = Some((success.into(), true));
                 if let Ok(mut broker) = self.with_oanda_practice_execution() {
                     if let Ok(trades) = broker.open_trades() { self.broker_open_trades = trades; }
+                    if let Ok(orders) = broker.pending_orders() { self.broker_pending_orders = orders; }
                     if let Ok(positions) = broker.positions() { self.broker_positions = positions; }
                     if let Ok(history) = broker.history() { self.broker_history = history; }
                     if let Ok(account) = broker.account() { self.broker_balance = account.balance; self.broker_equity = account.equity; }
@@ -2902,6 +2924,7 @@ impl App {
         self.broker_equity = 0.0;
         self.broker_positions.clear();
         self.broker_open_trades.clear();
+        self.broker_pending_orders.clear();
         self.broker_history.clear();
     }
 
