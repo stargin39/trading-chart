@@ -193,33 +193,54 @@ impl BrokerAdapter for OandaBroker {
         Ok(out)
     }
     fn contract_spec(&self, symbol: &str) -> Option<SymbolInfo> {
-        // OANDA instrument names use underscore (EUR_USD); map from our symbol.
-        let inst = if symbol.len() == 6 {
-            format!("{}_{}", &symbol[..3], &symbol[3..])
-        } else {
-            symbol.to_string()
-        };
-        let path = format!("/v3/instruments/{}", inst);
-        let v = self.get(&path).ok()?;
-        let inst_obj = v.get("instrument")?;
-        let pip = inst_obj
-            .get("pipLocation")
-            .and_then(|x| x.as_i64())
-            .unwrap_or(-4);
-        let tick_size = 10f64.powi(pip as i32);
+        if symbol.len() != 6 || !symbol.is_ascii() {
+            return None;
+        }
+        let instrument = Self::instrument_name(symbol);
+        // OANDA v20 exposes instrument metadata through the account-scoped
+        // instruments endpoint, not /v3/instruments/{name}.
+        let path = format!(
+            "/v3/accounts/{}/instruments?instruments={}",
+            self.account_id, instrument
+        );
+        let value = self.get(&path).ok()?;
+        let item = value
+            .get("instruments")?
+            .as_array()?
+            .iter()
+            .find(|item| item.get("name").and_then(Value::as_str) == Some(instrument.as_str()))?;
+
+        let pip_location = item.get("pipLocation").and_then(Value::as_i64)?;
+        let display_precision = item.get("displayPrecision").and_then(Value::as_u64)?;
+        let units_precision = item.get("tradeUnitsPrecision").and_then(Value::as_u64)?;
+        let min_qty = item
+            .get("minimumTradeSize")
+            .and_then(|v| v.as_str().and_then(|s| s.parse::<f64>().ok()).or_else(|| v.as_f64()))?;
+        if display_precision > 10 || units_precision > 10 || !min_qty.is_finite() || min_qty <= 0.0 {
+            return None;
+        }
+
+        let tick_size = 10_f64.powi(-(display_precision as i32));
+        let step_size = 10_f64.powi(-(units_precision as i32));
+        let pip_size = 10_f64.powi(pip_location as i32);
         Some(SymbolInfo {
             symbol: symbol.to_string(),
             ticker: symbol.to_string(),
             base: symbol[..3].to_string(),
             quote: symbol[3..].to_string(),
-            display: symbol.to_string(),
-            description: symbol.to_string(),
+            display: item.get("displayName").and_then(Value::as_str).unwrap_or(symbol).to_string(),
+            description: item.get("displayName").and_then(Value::as_str).unwrap_or(symbol).to_string(),
             tick_size,
-            step_size: tick_size,
+            step_size,
             provider: "oanda".into(),
             class: "forex".into(),
             exchange: "OANDA".into(),
-            contract: None,
+            contract: Some(rchart_data::ContractSpec {
+                contract_size: 1.0,
+                tick_value: pip_size,
+                min_qty,
+                source: "OANDA v20 instrument metadata".into(),
+            }),
         })
     }
     fn last_price(&self, symbol: &str) -> Option<f64> {
