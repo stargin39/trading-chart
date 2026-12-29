@@ -2862,7 +2862,7 @@ impl App {
     pub fn oanda_close_trade(&mut self, trade_id: &str) {
         let result = self.with_oanda_practice_execution().and_then(|mut broker| {
             let account = BrokerAccountId { provider: "oanda".into(), account_id: self.broker_account_id.clone() };
-            broker.close_position(&account, trade_id).map_err(|e| e.to_string())
+            broker.close_position(&account, trade_id).map(|_| ()).map_err(|e| e.to_string())
         });
         self.finish_oanda_position_action(result, "Position closed");
     }
