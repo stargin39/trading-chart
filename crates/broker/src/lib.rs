@@ -39,6 +39,43 @@ pub struct AccountSnapshot {
     pub currency: String,
 }
 
+/// Normalized transaction record shared by broker providers and the History UI.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BrokerTransaction {
+    pub id: String,
+    pub kind: String,
+    pub instrument: String,
+    pub units: Option<f64>,
+    pub price: Option<f64>,
+    pub realized_pl: Option<f64>,
+    /// Provider timestamp in RFC3339 form when available.
+    pub time: String,
+}
+
+impl BrokerTransaction {
+    pub fn matches_filter(&self, needle: &str) -> bool {
+        if needle.trim().is_empty() { return true; }
+        let query = needle.trim().to_ascii_lowercase();
+        self.id.to_ascii_lowercase().contains(&query)
+            || self.kind.to_ascii_lowercase().contains(&query)
+            || self.instrument.to_ascii_lowercase().contains(&query)
+            || self.time.to_ascii_lowercase().contains(&query)
+            || self.units.map(|v| v.to_string().contains(&query)).unwrap_or(false)
+            || self.price.map(|v| v.to_string().contains(&query)).unwrap_or(false)
+            || self.realized_pl.map(|v| v.to_string().contains(&query)).unwrap_or(false)
+    }
+
+    pub fn summary(&self) -> String {
+        let mut parts = vec![format!("{} · #{}", self.kind, self.id)];
+        if !self.instrument.is_empty() { parts.push(self.instrument.clone()); }
+        if let Some(units) = self.units { parts.push(format!("units {}", units)); }
+        if let Some(price) = self.price { parts.push(format!("price {}", price)); }
+        if let Some(pl) = self.realized_pl { parts.push(format!("P&L {}", pl)); }
+        if !self.time.is_empty() { parts.push(self.time.clone()); }
+        parts.join(" · ")
+    }
+}
+
 /// A broker data adapter. This interface is intentionally read-only; order
 /// routing is exposed separately through BrokerExecution.
 pub trait BrokerAdapter: Send + Sync {
@@ -48,7 +85,7 @@ pub trait BrokerAdapter: Send + Sync {
     fn connection_state(&self) -> ConnectionState;
     fn account(&self) -> Result<AccountSnapshot, BrokerError>;
     fn positions(&self) -> Result<Vec<String>, BrokerError>;
-    fn history(&self) -> Result<Vec<String>, BrokerError>;
+    fn history(&self) -> Result<Vec<BrokerTransaction>, BrokerError>;
     fn contract_spec(&self, symbol: &str) -> Option<SymbolInfo>;
     fn last_price(&self, symbol: &str) -> Option<f64>;
     fn paper_account(&self) -> Option<PaperAccount> {
@@ -220,7 +257,7 @@ impl BrokerAdapter for NullBroker {
     fn positions(&self) -> Result<Vec<String>, BrokerError> {
         Ok(vec![])
     }
-    fn history(&self) -> Result<Vec<String>, BrokerError> {
+    fn history(&self) -> Result<Vec<BrokerTransaction>, BrokerError> {
         Ok(vec![])
     }
     fn contract_spec(&self, _symbol: &str) -> Option<SymbolInfo> {
