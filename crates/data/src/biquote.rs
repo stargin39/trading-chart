@@ -290,6 +290,77 @@ fn parse_latest_ticker(symbol: &str, v: &Value) -> Option<Ticker> {
     })
 }
 
+/// Convert a Unix-millisecond timestamp to an ISO-8601 UTC timestamp accepted by Biquote.
+fn format_iso_ms(ts: i64) -> String {
+    let days = ts.div_euclid(86_400_000);
+    let day_ms = ts.rem_euclid(86_400_000);
+    let (year, month, day) = civil_from_days(days);
+    let hour = day_ms / 3_600_000;
+    let minute = (day_ms % 3_600_000) / 60_000;
+    let second = (day_ms % 60_000) / 1_000;
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
+}
+
+/// Fetch a bounded UTC date range from Biquote's public OHLC endpoint.
+///
+/// Biquote documents `from` and `to`, but retains only a rolling window per
+/// timeframe. This function therefore returns only candles the provider actually
+/// supplies and reports an explicit error when the requested range has no data.
+pub fn fetch_klines_range(
+    symbol: &str,
+    tf: Timeframe,
+    start_ms: i64,
+    end_ms: i64,
+    max_candles: usize,
+) -> Result<Vec<Candle>, String> {
+    if start_ms < 0 || end_ms <= start_ms || max_candles == 0 {
+        return Err("Invalid historical range: end must be after start and limit must be positive".into());
+    }
+
+    // Weekly and monthly candles are aggregated from daily bars, as in fetch_klines.
+    let interval = match tf {
+        Timeframe::W1 | Timeframe::MN1 => "1d",
+        _ => interval_for(tf),
+    };
+    let multiplier = match tf {
+        Timeframe::W1 => 7,
+        Timeframe::MN1 => 31,
+        _ => 1,
+    };
+    let limit = max_candles
+        .saturating_mul(multiplier)
+        .clamp(1, 1000);
+    let sym = symbol.to_ascii_uppercase();
+    let from = format_iso_ms(start_ms);
+    let to = format_iso_ms(end_ms);
+    let path = format!(
+        "/api/{sym}/ohlc?interval={interval}&limit={limit}&from={from}&to={to}"
+    );
+    let value = get_json(&path)?;
+    let bars = value.get("bars").and_then(Value::as_array).ok_or_else(|| {
+        value.get("message").and_then(Value::as_str)
+            .unwrap_or("unexpected historical OHLC response").to_string()
+    })?;
+
+    let mut candles: Vec<Candle> = bars
+        .iter()
+        .filter_map(parse_bar)
+        .filter(|c| c.ts >= start_ms && c.ts <= end_ms)
+        .collect();
+    candles.sort_by_key(|c| c.ts);
+    candles.dedup_by_key(|c| c.ts);
+
+    if matches!(tf, Timeframe::W1 | Timeframe::MN1) {
+        candles = aggregate_calendar(&candles, tf);
+    }
+    if candles.is_empty() {
+        return Err(format!(
+            "Biquote returned no {interval} candles for {sym} between {from} and {to}. Its public OHLC history is a limited rolling window; older dates require another historical-data provider."
+        ));
+    }
+    Ok(trim_tail(candles, max_candles))
+}
+
 /// Fetch the previous completed daily close. It remains stable between sessions.
 fn previous_daily_close(symbol: &str) -> Option<f64> {
     let v = get_json(&format!("/api/{symbol}/ohlc?interval=1d&limit=3")).ok()?;
@@ -609,6 +680,19 @@ mod tests {
         for x in &t {
             assert!(x.last > 0.0 && x.change_pct.is_finite(), "{x:?}");
         }
+    }
+
+    #[test]
+    fn formats_unix_milliseconds_as_utc_iso() {
+        assert_eq!(format_iso_ms(0), "1970-01-01T00:00:00Z");
+        assert_eq!(
+            format_iso_ms(parse_iso_ms("2026-12-24T21:00:00.250Z").unwrap()),
+            "2026-12-24T21:00:00Z"
+        );
+        assert_eq!(
+            format_iso_ms(parse_iso_ms("2024-02-29T23:59:59Z").unwrap()),
+            "2024-02-29T23:59:59Z"
+        );
     }
 
     #[test]
