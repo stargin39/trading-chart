@@ -1663,44 +1663,50 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
     ui.add_space(4.0);
     let mut cancel_id: Option<u64> = None;
     if app.paper.orders.is_empty() {
-        label(ui, "No pending orders.", 11.5, false, th.p.text_muted);
+        label(ui, "No pending orders.", 11.0, false, th.p.text_muted);
     }
     for o in app.paper.orders.clone() {
-        let col = if o.side == Side::Buy {
-            th.p.buy
-        } else {
-            th.p.sell
-        };
-        Frame::new()
-            .fill(th.p.panel_alt)
-            .stroke(Stroke::new(1.0, th.p.border))
-            .corner_radius(CornerRadius::same(7))
-            .inner_margin(Margin::symmetric(10, 6))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    label(
-                        ui,
-                        &format!(
-                            "{} {}  {} {} @ {}",
-                            otype_name(o.order_type),
-                            symbol_info(&o.symbol).pair_label(),
-                            side_name(o.side),
-                            rchart_core::fmt_qty(o.qty),
-                            fmt_price_auto(o.price)
-                        ),
-                        11.5,
-                        true,
-                        col,
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if btn_small(ui, "Cancel", false, true, th).clicked() {
-                            cancel_id = Some(o.id);
-                        }
-                    });
-                });
-            });
-        ui.add_space(4.0);
+        let col = if o.side == Side::Buy { th.p.buy } else { th.p.sell };
+        let row_width = ui.available_width();
+        let (row_rect, response) = ui.allocate_exact_size(vec2(row_width, 27.0), Sense::click());
+        if response.hovered() {
+            ui.painter().rect_filled(row_rect, CornerRadius::same(2), th.p.selected);
+        }
+        let symbol = symbol_info(&o.symbol).pair_label();
+        ui.painter().text(
+            pos2(row_rect.left() + 5.0, row_rect.center().y),
+            Align2::LEFT_CENTER,
+            format!("{} {}", otype_name(o.order_type), symbol),
+            font(10.0, true),
+            col,
+        );
+        ui.painter().text(
+            pos2(row_rect.left() + row_width * 0.53, row_rect.center().y),
+            Align2::LEFT_CENTER,
+            format!("{} {}", side_name(o.side), rchart_core::fmt_qty(o.qty)),
+            font(10.0, false),
+            th.p.text_muted,
+        );
+        ui.painter().text(
+            pos2(row_rect.right() - 5.0, row_rect.center().y),
+            Align2::RIGHT_CENTER,
+            fmt_price_auto(o.price),
+            font(10.0, true),
+            th.p.text,
+        );
+        ui.painter().line_segment(
+            [row_rect.left_bottom(), row_rect.right_bottom()],
+            Stroke::new(1.0, th.p.border),
+        );
+        response.context_menu(|ui| {
+            ui.set_min_width(150.0);
+            label(ui, &format!("{} · {}", symbol, rchart_core::fmt_qty(o.qty)), 10.5, true, th.p.text);
+            ui.separator();
+            if ui.button("Cancel pending order").clicked() {
+                cancel_id = Some(o.id);
+                ui.close();
+            }
+        });
     }
     if let Some(id) = cancel_id {
         if app.paper.cancel_order(id) {
