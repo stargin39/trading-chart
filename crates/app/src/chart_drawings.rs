@@ -34,6 +34,32 @@ pub fn clamp_position_target(kind: DrawingKind, entry: f64, target: f64) -> f64 
     }
 }
 
+/// Hit-test the actual ellipse rather than its rectangular bounding box.
+/// The tolerance expands the radii in screen-space pixels, keeping the outline easy to grab.
+fn ellipse_hit_test(point: Pos2, rect: Rect, tolerance: f32) -> bool {
+    let center = rect.center();
+    let rx = rect.width() * 0.5;
+    let ry = rect.height() * 0.5;
+
+    if rx <= f32::EPSILON && ry <= f32::EPSILON {
+        return (point - center).length() <= tolerance;
+    }
+    if rx <= f32::EPSILON {
+        return (point.x - center.x).abs() <= tolerance
+            && point.y >= rect.top() - tolerance
+            && point.y <= rect.bottom() + tolerance;
+    }
+    if ry <= f32::EPSILON {
+        return (point.y - center.y).abs() <= tolerance
+            && point.x >= rect.left() - tolerance
+            && point.x <= rect.right() + tolerance;
+    }
+
+    let nx = (point.x - center.x) / (rx + tolerance);
+    let ny = (point.y - center.y) / (ry + tolerance);
+    nx * nx + ny * ny <= 1.0
+}
+
 fn arrow_head(p: &Painter, tip: Pos2, from: Pos2, color: Color32, size: f32) {
     let d = tip - from;
     if d.length() < 1.0 {
@@ -671,8 +697,12 @@ pub fn hit_drawing(
                     false
                 }
             }
-            DrawingKind::Rectangle | DrawingKind::Ellipse => {
+            DrawingKind::Rectangle => {
                 sp.len() >= 2 && Rect::from_two_pos(sp[0], sp[1]).expand(4.0).contains(p)
+            }
+            DrawingKind::Ellipse => {
+                sp.len() >= 2
+                    && ellipse_hit_test(p, Rect::from_two_pos(sp[0], sp[1]), 4.0)
             }
             DrawingKind::FibRetracement => {
                 sp.len() >= 2 && Rect::from_two_pos(sp[0], sp[1]).expand(6.0).contains(p)
@@ -741,6 +771,32 @@ pub fn hit_drawing(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ellipse_hit_test_matches_ellipse_shape_not_its_bounding_box() {
+        let rect = Rect::from_min_max(pos2(10.0, 10.0), pos2(110.0, 70.0));
+
+        assert!(ellipse_hit_test(pos2(60.0, 40.0), rect, 4.0));
+        assert!(ellipse_hit_test(pos2(109.0, 40.0), rect, 4.0));
+        // These points are inside the bounding rectangle but outside the ellipse.
+        assert!(!ellipse_hit_test(pos2(11.0, 11.0), rect, 4.0));
+        assert!(!ellipse_hit_test(pos2(109.0, 69.0), rect, 4.0));
+    }
+
+    #[test]
+    fn ellipse_hit_test_handles_degenerate_shapes() {
+        let horizontal = Rect::from_min_max(pos2(10.0, 20.0), pos2(110.0, 20.0));
+        assert!(ellipse_hit_test(pos2(60.0, 23.0), horizontal, 4.0));
+        assert!(!ellipse_hit_test(pos2(60.0, 30.0), horizontal, 4.0));
+
+        let vertical = Rect::from_min_max(pos2(30.0, 10.0), pos2(30.0, 70.0));
+        assert!(ellipse_hit_test(pos2(33.0, 40.0), vertical, 4.0));
+        assert!(!ellipse_hit_test(pos2(40.0, 40.0), vertical, 4.0));
+
+        let point = Rect::from_min_max(pos2(50.0, 50.0), pos2(50.0, 50.0));
+        assert!(ellipse_hit_test(pos2(53.0, 50.0), point, 4.0));
+        assert!(!ellipse_hit_test(pos2(60.0, 50.0), point, 4.0));
+    }
 
     #[test]
     fn position_target_stays_on_the_profit_side_of_entry() {
