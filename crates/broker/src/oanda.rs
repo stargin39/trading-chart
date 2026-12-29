@@ -370,7 +370,6 @@ fn symbol_info_from_oanda_instrument(symbol: &str, item: &Value) -> Option<Symbo
     }
     let tick_size = 10_f64.powi(-(display_precision as i32));
     let step_size = 10_f64.powi(-(units_precision as i32));
-    let pip_size = 10_f64.powi(pip_location as i32);
     let display = item.get("displayName").and_then(Value::as_str).unwrap_or(symbol).to_string();
     Some(SymbolInfo {
         symbol: symbol.to_string(),
@@ -386,7 +385,8 @@ fn symbol_info_from_oanda_instrument(symbol: &str, item: &Value) -> Option<Symbo
         exchange: "OANDA".into(),
         contract: Some(rchart_data::ContractSpec {
             contract_size: 1.0,
-            tick_value: pip_size,
+            // One tradable price tick for one base unit, expressed in quote currency.
+            tick_value: tick_size,
             min_qty,
             source: "OANDA v20 instrument metadata".into(),
         }),
@@ -677,7 +677,7 @@ mod execution_tests {
         assert_eq!(info.step_size, 1.0);
         let spec = info.contract.unwrap();
         assert_eq!(spec.min_qty, 1.0);
-        assert_eq!(spec.tick_value, 0.0001);
+        assert_eq!(spec.tick_value, 0.00001);
     }
 
     #[test]
