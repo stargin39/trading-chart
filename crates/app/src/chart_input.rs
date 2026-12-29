@@ -31,6 +31,36 @@ fn position_levels(kind: DrawingKind, entry: f64, requested_risk: f64) -> Option
         .then_some((stop, target))
 }
 
+
+/// Resize the two panes adjacent to a divider while preserving their total height.
+fn resize_adjacent_panes(
+    heights: &[f32],
+    divider_index: usize,
+    delta_y: f32,
+    requested_min: f32,
+) -> Option<Vec<f32>> {
+    let below = divider_index.checked_add(1)?;
+    if below >= heights.len()
+        || !delta_y.is_finite()
+        || !heights.iter().all(|h| h.is_finite() && *h >= 0.0)
+    {
+        return None;
+    }
+
+    let above_h = heights[divider_index];
+    let below_h = heights[below];
+    let pair_total = above_h + below_h;
+    let min_h = requested_min.max(0.0).min(pair_total * 0.5);
+    let min_delta = min_h - above_h;
+    let max_delta = below_h - min_h;
+    let delta = delta_y.clamp(min_delta, max_delta);
+
+    let mut resized = heights.to_vec();
+    resized[divider_index] = above_h + delta;
+    resized[below] = below_h - delta;
+    Some(resized)
+}
+
 /// Commit a new drawing to the store (with undo snapshot), select it and return to cursor.
 pub fn finalize(
     app: &mut App,
@@ -400,19 +430,55 @@ pub fn handle(
                 app.panning = true;
                 app.pan_last = Some(ptr);
             }
-        } else if geom.price_axis.contains(press) {
-            app.axis_drag = Some((ptr, geom.pmin, geom.pmax));
-        } else if geom.time_axis.contains(press) {
-            app.panning = true;
-            app.pan_last = Some(ptr);
         } else if let Some((di, _)) = geom
             .dividers
             .iter()
             .enumerate()
             .find(|(_, d)| d.contains(press))
         {
-            let heights: Vec<f32> = app.sub_pane_heights.clone();
-            app.sub_pane_drag = Some((di, press.y, heights));
+            // Dividers overlap the plot bounds; prioritize them so the first
+            // pane separator cannot accidentally start a chart pan/drawing drag.
+            let heights: Vec<f32> = geom.subs.iter().map(|pane| pane.rect.height()).collect();
+            if di + 1 < heights.len() {
+                app.sub_pane_drag = Some((di, press.y, heights));
+            }
+        } else if plot.contains(press) {
+            let hit = hit_drawing(
+                geom,
+                data,
+                tf,
+                &app.drawings.drawings,
+                app.selected,
+                app.hide_drawings,
+                press,
+            );
+            if let Some((id, handle)) = hit {
+                app.selected = Some(id);
+                let (locked, pts) = app
+                    .drawings
+                    .get(id)
+                    .map(|d| (d.locked, d.points.clone()))
+                    .unwrap_or((true, Vec::new()));
+                if !locked && !pts.is_empty() {
+                    app.drag = Some(DragState {
+                        id,
+                        handle,
+                        start: ptr,
+                        orig: pts,
+                        moved: false,
+                    });
+                    app.drag_range = Some((geom.pmin, geom.pmax));
+                }
+            } else {
+                app.selected = None;
+                app.panning = true;
+                app.pan_last = Some(ptr);
+            }
+        } else if geom.price_axis.contains(press) {
+            app.axis_drag = Some((ptr, geom.pmin, geom.pmax));
+        } else if geom.time_axis.contains(press) {
+            app.panning = true;
+            app.pan_last = Some(ptr);
         }
     }
 
@@ -511,19 +577,11 @@ pub fn handle(
             }
         } else if let Some((di, start_y, ref heights)) = app.sub_pane_drag {
             let dy = ptr.y - start_y;
-            let m = heights.len();
-            if m > 0 && di < m {
-                let total_available: f32 = heights.iter().sum();
-                let mut new_heights = heights.clone();
-                // Take from the pane below the divider, give to the pane above (or vice versa)
-                let pane_above = di;
-                let pane_below = (di + 1).min(m - 1);
-                let change = dy.clamp(-total_available * 0.5, total_available * 0.5);
-                let move_amount = change.clamp(-new_heights[pane_below], new_heights[pane_above]);
-                new_heights[pane_above] = (new_heights[pane_above] + move_amount).max(40.0);
-                new_heights[pane_below] = (new_heights[pane_below] - move_amount).max(40.0);
-                app.sub_pane_heights = new_heights;
-                app.mark_dirty();
+            if di + 1 < heights.len() {
+                if let Some(new_heights) = resize_adjacent_panes(heights, di, dy, 40.0) {
+                    app.sub_pane_heights = new_heights;
+                    app.mark_dirty();
+                }
             }
         }
     }
@@ -591,6 +649,40 @@ pub fn handle(
 #[cfg(test)]
 mod position_level_tests {
     use super::*;
+
+    #[test]
+    fn pane_resize_uses_actual_auto_heights_and_preserves_pair_total() {
+        let original = [96.0, 72.0, 64.0];
+        let resized = resize_adjacent_panes(&original, 0, 20.0, 40.0).unwrap();
+        assert!((resized[0] + resized[1] - original[0] - original[1]).abs() < 1e-5);
+        assert!((resized[2] - original[2]).abs() < 1e-5);
+        assert!(resized[0] > original[0]);
+        assert!(resized[1] < original[1]);
+    }
+
+    #[test]
+    fn pane_resize_respects_minimum_height_without_changing_total() {
+        let original = [70.0, 50.0];
+        let resized = resize_adjacent_panes(&original, 0, 500.0, 40.0).unwrap();
+        assert!((resized[0] - 80.0).abs() < 1e-5);
+        assert!((resized[1] - 40.0).abs() < 1e-5);
+        assert!((resized.iter().sum::<f32>() - 120.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn pane_resize_handles_viewports_too_small_for_two_minimum_panes() {
+        let resized = resize_adjacent_panes(&[30.0, 20.0], 0, 100.0, 40.0).unwrap();
+        assert!((resized[0] - 25.0).abs() < 1e-5);
+        assert!((resized[1] - 25.0).abs() < 1e-5);
+        assert!((resized.iter().sum::<f32>() - 50.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn pane_resize_rejects_invalid_indices_and_non_finite_values() {
+        assert!(resize_adjacent_panes(&[80.0], 0, 10.0, 40.0).is_none());
+        assert!(resize_adjacent_panes(&[80.0, f32::NAN], 0, 10.0, 40.0).is_none());
+        assert!(resize_adjacent_panes(&[80.0, 60.0], 1, 10.0, 40.0).is_none());
+    }
 
     #[test]
     fn long_position_keeps_stop_and_target_positive_for_large_risk() {
