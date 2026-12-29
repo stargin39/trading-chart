@@ -305,7 +305,16 @@ pub fn fetch_klines_range(
         return Err("The requested range is outside the public closed-year archive".into());
     }
     let (source_tf, needs_aggregation) = source_timeframe(tf);
-    let first_year = rchart_core::ts_to_ymd(start_ms).0;
+
+    // Fetch from the beginning of the first target bucket, not the user's
+    // exact timestamp. Otherwise a range beginning mid-week/month would build
+    // a misleading partial W1/MN1 candle from only the days after start_ms.
+    let aggregation_start = if needs_aggregation {
+        rchart_core::align_ts(start_ms, tf)
+    } else {
+        start_ms
+    };
+    let first_year = rchart_core::ts_to_ymd(aggregation_start).0;
     let last_year = rchart_core::ts_to_ymd(effective_end - 1).0;
     let mut candles = Vec::new();
 
@@ -314,7 +323,7 @@ pub fn fetch_klines_range(
         candles.extend(
             year_bars
                 .into_iter()
-                .filter(|c| c.ts >= start_ms && c.ts < effective_end),
+                .filter(|c| c.ts >= aggregation_start && c.ts < effective_end),
         );
     }
 
@@ -322,10 +331,26 @@ pub fn fetch_klines_range(
     candles.dedup_by_key(|c| c.ts);
     if needs_aggregation {
         candles = rchart_core::candles::aggregate(&candles, tf);
-        // Do not present the final partial week as a completed weekly candle
-        // when the public archive stops at the year boundary.
-        if tf == Timeframe::W1 {
-            candles.retain(|c| c.ts + 7 * 86_400_000 <= effective_end);
+        // Keep only complete target buckets at the right edge. A selected
+        // range may begin mid-week/month, but its first candle is still built
+        // from the complete source bucket above.
+        match tf {
+            Timeframe::W1 => {
+                const WEEK_MS: i64 = 7 * 86_400_000;
+                candles.retain(|c| c.ts + WEEK_MS <= effective_end);
+            }
+            Timeframe::MN1 => {
+                candles.retain(|c| {
+                    let (year, month, _) = rchart_core::ts_to_ymd(c.ts);
+                    let (next_year, next_month) = if month == 12 {
+                        (year + 1, 1)
+                    } else {
+                        (year, month + 1)
+                    };
+                    rchart_core::ymd_to_ts(next_year, next_month, 1) <= effective_end
+                });
+            }
+            _ => {}
         }
     }
     if candles.is_empty() {
