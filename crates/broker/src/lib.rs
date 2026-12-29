@@ -57,6 +57,17 @@ impl BrokerPosition {
     pub fn quantity(&self) -> f64 { self.units.abs() }
 }
 
+/// A normalized working order returned by a broker.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BrokerPendingOrder {
+    pub id: String,
+    pub instrument: String,
+    pub order_type: String,
+    pub side: String,
+    pub quantity: f64,
+    pub price: Option<f64>,
+}
+
 /// Normalized transaction record shared by broker providers and the History UI.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BrokerTransaction {
@@ -105,6 +116,8 @@ pub trait BrokerAdapter: Send + Sync {
     fn positions(&self) -> Result<Vec<String>, BrokerError>;
     /// Structured open trades. Older/data-only adapters may leave this empty.
     fn open_trades(&self) -> Result<Vec<BrokerPosition>, BrokerError> { Ok(Vec::new()) }
+    /// Working orders; older adapters may leave this empty.
+    fn pending_orders(&self) -> Result<Vec<BrokerPendingOrder>, BrokerError> { Ok(Vec::new()) }
     fn history(&self) -> Result<Vec<BrokerTransaction>, BrokerError>;
     fn contract_spec(&self, symbol: &str) -> Option<SymbolInfo>;
     fn last_price(&self, symbol: &str) -> Option<f64>;
