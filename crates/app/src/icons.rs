@@ -275,9 +275,19 @@ pub fn paint_icon(painter: &Painter, icon: Icon, rect: Rect, color: Color32, bg:
             let reward = Rect::from_min_max(p(0.22, 0.12), p(0.78, 0.46));
             let loss = Rect::from_min_max(p(0.22, 0.54), p(0.78, 0.88));
             painter.rect_filled(reward, CornerRadius::same(2), alpha(profit, 0.20));
-            painter.rect_stroke(reward, CornerRadius::same(2), Stroke::new(sw, profit), egui::StrokeKind::Middle);
+            painter.rect_stroke(
+                reward,
+                CornerRadius::same(2),
+                Stroke::new(sw, profit),
+                egui::StrokeKind::Middle,
+            );
             painter.rect_filled(loss, CornerRadius::same(2), alpha(risk, 0.16));
-            painter.rect_stroke(loss, CornerRadius::same(2), Stroke::new(sw, risk), egui::StrokeKind::Middle);
+            painter.rect_stroke(
+                loss,
+                CornerRadius::same(2),
+                Stroke::new(sw, risk),
+                egui::StrokeKind::Middle,
+            );
             line(p(0.12, 0.50), p(0.88, 0.50));
             line(p(0.50, 0.08), p(0.50, 0.92));
             handle(p(0.50, 0.50), r * 0.075);
@@ -289,21 +299,22 @@ pub fn paint_icon(painter: &Painter, icon: Icon, rect: Rect, color: Color32, bg:
             let loss = Rect::from_min_max(p(0.22, 0.12), p(0.78, 0.46));
             let reward = Rect::from_min_max(p(0.22, 0.54), p(0.78, 0.88));
             painter.rect_filled(loss, CornerRadius::same(2), alpha(risk, 0.16));
-            painter.rect_stroke(loss, CornerRadius::same(2), Stroke::new(sw, risk), egui::StrokeKind::Middle);
+            painter.rect_stroke(
+                loss,
+                CornerRadius::same(2),
+                Stroke::new(sw, risk),
+                egui::StrokeKind::Middle,
+            );
             painter.rect_filled(reward, CornerRadius::same(2), alpha(profit, 0.20));
-            painter.rect_stroke(reward, CornerRadius::same(2), Stroke::new(sw, profit), egui::StrokeKind::Middle);
+            painter.rect_stroke(
+                reward,
+                CornerRadius::same(2),
+                Stroke::new(sw, profit),
+                egui::StrokeKind::Middle,
+            );
             line(p(0.12, 0.50), p(0.88, 0.50));
             line(p(0.50, 0.08), p(0.50, 0.92));
             handle(p(0.50, 0.50), r * 0.075);
-        }
-        Icon::Arrow => {
-            let a = p(0.14, 0.86);
-            let tip = p(0.86, 0.14);
-            let d = tip - a;
-            let base = tip - d.normalized() * r * 0.30;
-            line(a, base);
-            filled_head(tip, a, r * 0.32);
-            dot(a, r * 0.05);
         }
         Icon::Brush => {
             // Smooth paint stroke with brush tip.
@@ -623,10 +634,20 @@ pub fn paint_icon(painter: &Painter, icon: Icon, rect: Rect, color: Color32, bg:
         Icon::Calculator => {
             // Compact calculator glyph with a clear display and tactile keypad.
             let body = Rect::from_min_max(p(0.16, 0.08), p(0.84, 0.92));
-            painter.rect_stroke(body, CornerRadius::same(3), stroke, egui::StrokeKind::Middle);
+            painter.rect_stroke(
+                body,
+                CornerRadius::same(3),
+                stroke,
+                egui::StrokeKind::Middle,
+            );
             let display = Rect::from_min_max(p(0.25, 0.17), p(0.75, 0.34));
             painter.rect_filled(display, CornerRadius::same(2), alpha(color, 0.16));
-            painter.rect_stroke(display, CornerRadius::same(2), thin, egui::StrokeKind::Middle);
+            painter.rect_stroke(
+                display,
+                CornerRadius::same(2),
+                thin,
+                egui::StrokeKind::Middle,
+            );
             line(p(0.61, 0.27), p(0.70, 0.27));
             for row in 0..3 {
                 for col in 0..3 {

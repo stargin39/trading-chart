@@ -31,6 +31,8 @@ pub enum Dialog {
     RiskCalculator,
     Alerts,
     ToolSettings,
+    OrderTicket,
+    BrokerRegister,
 }
 
 fn window_frame(th: &Theme) -> egui::Frame {
@@ -104,10 +106,145 @@ pub fn show(ctx: &egui::Context, app: &mut App) {
         Dialog::RiskCalculator => risk_calculator_dialog(ctx, app),
         Dialog::Alerts => alerts_dialog(ctx, app),
         Dialog::ToolSettings => tool_settings_dialog(ctx, app),
+        Dialog::OrderTicket => order_ticket_dialog(ctx, app),
+        Dialog::BrokerRegister => broker_register_dialog(ctx, app),
     }
 }
 
+fn order_ticket_dialog(ctx: &egui::Context, app: &mut App) {
+    let th = app.th.clone();
+    let mut close = false;
+    egui::Window::new("Order ticket")
+        .id(egui::Id::new("order_ticket_window"))
+        .title_bar(false)
+        .collapsible(false)
+        .resizable(true)
+        .default_size([520.0, 760.0])
+        .min_size([420.0, 480.0])
+        .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+        .frame(window_frame(&th))
+        .show(ctx, |ui| {
+            header(ui, if app.broker_order_route { "New Order · OANDA Practice" } else { "New Order · Paper Account" }, &th, &mut close);
+            ui.label(
+                RichText::new(if app.broker_order_route { "Orders are sent to your connected OANDA Practice account. Live execution is disabled." } else { "This ticket sends simulated orders to the selected Paper account." })
+                    .size(10.5)
+                    .color(th.p.text_muted),
+            );
+            ui.add_space(6.0);
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| crate::sidebar::paper_order_ticket(ui, app, &th));
+        });
+    if close {
+        app.dialog = Dialog::None;
+    }
+}
 
+fn broker_register_dialog(ctx: &egui::Context, app: &mut App) {
+    let th = app.th.clone();
+    let mut close = false;
+    let mut connect = false;
+    let id = |key: &str| Id::new(("broker_register", key));
+    let mut provider = ctx.data(|d| d.get_temp::<String>(id("provider")).unwrap_or_else(|| "MetaTrader 5".into()));
+    let mut server = ctx.data(|d| d.get_temp::<String>(id("server")).unwrap_or_default());
+    let mut login = ctx.data(|d| d.get_temp::<String>(id("login")).unwrap_or_default());
+    let mut password = ctx.data(|d| d.get_temp::<String>(id("password")).unwrap_or_default());
+    let mut account_id = ctx.data(|d| d.get_temp::<String>(id("account_id")).unwrap_or_default());
+    let mut token = ctx.data(|d| d.get_temp::<String>(id("token")).unwrap_or_default());
+    let mut practice = ctx.data(|d| d.get_temp::<bool>(id("practice")).unwrap_or(true));
+
+    egui::Window::new("Register broker")
+        .id(Id::new("broker_register_dialog"))
+        .title_bar(false)
+        .collapsible(false)
+        .resizable(false)
+        .fixed_size([480.0, 0.0])
+        .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+        .frame(window_frame(&th))
+        .show(ctx, |ui| {
+            header(ui, "Register a trading account", &th, &mut close);
+            label(ui, "BROKER / PLATFORM", 9.5, true, th.p.text_faint);
+            egui::ComboBox::from_id_salt("register_broker_provider")
+                .selected_text(&provider)
+                .width(ui.available_width())
+                .show_ui(ui, |ui| {
+                    for name in ["MetaTrader 5", "cTrader", "OANDA v20", "FIX connection"] {
+                        ui.selectable_value(&mut provider, name.to_string(), name);
+                    }
+                });
+            ui.add_space(9.0);
+            if provider == "OANDA v20" {
+                label(ui, "ENVIRONMENT", 9.5, true, th.p.text_faint);
+                ui.horizontal(|ui| {
+                    if btn_small(ui, "Practice / Demo", practice, true, &th).clicked() {
+                        practice = true;
+                    }
+                    if btn_small(ui, "Live · data only", !practice, true, &th).clicked() {
+                        practice = false;
+                    }
+                });
+                ui.add_space(7.0);
+                label(ui, "ACCOUNT ID", 9.5, true, th.p.text_faint);
+                ui.add(egui::TextEdit::singleline(&mut account_id).desired_width(f32::INFINITY).hint_text("OANDA account ID"));
+                ui.add_space(6.0);
+                label(ui, "API ACCESS TOKEN", 9.5, true, th.p.text_faint);
+                ui.add(egui::TextEdit::singleline(&mut token).password(true).desired_width(f32::INFINITY).hint_text("Paste API token"));
+                label(ui, "OANDA authenticates with an API token, not a username/password.", 9.5, false, th.p.text_muted);
+                if !practice {
+                    label(ui, "Live connection is read-only in this build. Order execution is disabled.", 9.5, false, th.p.warning);
+                }
+            } else {
+                label(ui, "TRADING SERVER", 9.5, true, th.p.text_faint);
+                ui.add(egui::TextEdit::singleline(&mut server).desired_width(f32::INFINITY).hint_text("Broker server name"));
+                ui.add_space(6.0);
+                label(ui, "LOGIN / ACCOUNT NUMBER", 9.5, true, th.p.text_faint);
+                ui.add(egui::TextEdit::singleline(&mut login).desired_width(f32::INFINITY).hint_text("Trading account login"));
+                ui.add_space(6.0);
+                label(ui, "PASSWORD", 9.5, true, th.p.text_faint);
+                ui.add(egui::TextEdit::singleline(&mut password).password(true).desired_width(f32::INFINITY).hint_text("Trading password"));
+                ui.add_space(5.0);
+                label(ui, "Connection adapter unavailable in this build. Credentials are not sent or saved for this platform.", 9.5, false, th.p.warning);
+            }
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                label(ui, "Credentials are masked while typing.", 9.0, false, th.p.text_faint);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if btn_primary(ui, "Connect", th.p.accent, Color32::WHITE, 100.0, 30.0, provider == "OANDA v20").clicked() {
+                        connect = true;
+                    }
+                    if btn(ui, "Cancel", false, true, &th).clicked() { close = true; }
+                });
+            });
+        });
+
+    ctx.data_mut(|d| {
+        d.insert_temp(id("provider"), provider.clone());
+        d.insert_temp(id("server"), server);
+        d.insert_temp(id("login"), login);
+        d.insert_temp(id("password"), password);
+        d.insert_temp(id("account_id"), account_id.clone());
+        d.insert_temp(id("token"), token.clone());
+        d.insert_temp(id("practice"), practice);
+    });
+    if connect {
+        app.broker_account_id = account_id;
+        app.broker_token_input = token;
+        app.broker_practice = practice;
+        app.broker_connect();
+        app.dialog = Dialog::None;
+        ctx.data_mut(|d| {
+            d.remove::<String>(id("password"));
+            d.remove::<String>(id("token"));
+        });
+    }
+    if close {
+        app.dialog = Dialog::None;
+        ctx.data_mut(|d| {
+            d.remove::<String>(id("password"));
+            d.remove::<String>(id("token"));
+        });
+    }
+}
 
 fn alerts_dialog(ctx: &egui::Context, app: &mut App) {
     let th = app.th.clone();
@@ -122,6 +259,37 @@ fn alerts_dialog(ctx: &egui::Context, app: &mut App) {
         .frame(window_frame(&th))
         .show(ctx, |ui| {
             header(ui, "Alerts & recent triggers", &th, &mut close);
+            let (mut sound_enabled, mut sound_volume) = crate::sounds::get_preferences();
+            let mut sound_settings_changed = false;
+            ui.horizontal(|ui| {
+                sound_settings_changed |= ui.checkbox(&mut sound_enabled, "Alert sounds").changed();
+                ui.label(RichText::new("Enable / disable").size(10.0).color(th.p.text_muted));
+            });
+            ui.horizontal(|ui| {
+                label(ui, "Volume", 10.5, true, th.p.text_muted);
+                sound_settings_changed |= ui.add(egui::Slider::new(&mut sound_volume, 0.0..=1.0)
+                    .show_value(true).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)))
+                    .changed();
+            });
+            if sound_settings_changed {
+                crate::sounds::set_preferences(sound_enabled, sound_volume);
+            }
+            ui.horizontal_wrapped(|ui| {
+                label(ui, "Sound test", 10.5, true, th.p.text_muted);
+                for (title, sound) in [
+                    ("Price", crate::sounds::SoundKind::PriceAlert),
+                    ("Drawing", crate::sounds::SoundKind::DrawingAlert),
+                    ("Fill", crate::sounds::SoundKind::OrderFilled),
+                    ("TP", crate::sounds::SoundKind::TakeProfit),
+                    ("SL", crate::sounds::SoundKind::StopLoss),
+                    ("Close", crate::sounds::SoundKind::PositionClosed),
+                ] {
+                    if ui.small_button(title).on_hover_text(format!("Preview {title} sound")).clicked() {
+                        crate::sounds::preview(sound);
+                    }
+                }
+            });
+            ui.add_space(4.0);
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .show(ui, |ui| crate::sidebar::alerts_tab(ui, app, &th));
@@ -268,52 +436,171 @@ fn tool_settings_dialog(ctx: &egui::Context, app: &mut App) {
             header(ui, "Drawing tool settings", &th, &mut close);
             ui.label("Configure alerts, levels and risk defaults used by chart tools.");
             ui.separator();
-            egui::ScrollArea::vertical().max_height(510.0).show(ui, |ui| {
-                ui.heading("Trend line");
-                changed |= ui.checkbox(&mut app.tool_settings.trend_line.alert_on_touch, "Alert when price touches the line").changed();
-                changed |= ui.checkbox(&mut app.tool_settings.trend_line.alert_on_break, "Alert when price breaks the line").changed();
-                changed |= ui.checkbox(&mut app.tool_settings.trend_line.sound, "Play alert sound").changed();
+            egui::ScrollArea::vertical()
+                .max_height(510.0)
+                .show(ui, |ui| {
+                    ui.heading("Trend line");
+                    changed |= ui
+                        .checkbox(
+                            &mut app.tool_settings.trend_line.alert_on_touch,
+                            "Alert when price touches the line",
+                        )
+                        .changed();
+                    changed |= ui
+                        .checkbox(
+                            &mut app.tool_settings.trend_line.alert_on_break,
+                            "Alert when price breaks the line",
+                        )
+                        .changed();
+                    changed |= ui
+                        .checkbox(&mut app.tool_settings.trend_line.sound, "Play alert sound")
+                        .changed();
 
-                ui.separator();
-                ui.heading("Price channel");
-                changed |= ui.checkbox(&mut app.tool_settings.channel.alert_on_upper_touch, "Alert on upper boundary touch").changed();
-                changed |= ui.checkbox(&mut app.tool_settings.channel.alert_on_lower_touch, "Alert on lower boundary touch").changed();
-                changed |= ui.checkbox(&mut app.tool_settings.channel.alert_on_breakout, "Alert on channel breakout").changed();
-                changed |= ui.checkbox(&mut app.tool_settings.channel.sound, "Play alert sound").changed();
+                    ui.separator();
+                    ui.heading("Price channel");
+                    changed |= ui
+                        .checkbox(
+                            &mut app.tool_settings.channel.alert_on_upper_touch,
+                            "Alert on upper boundary touch",
+                        )
+                        .changed();
+                    changed |= ui
+                        .checkbox(
+                            &mut app.tool_settings.channel.alert_on_lower_touch,
+                            "Alert on lower boundary touch",
+                        )
+                        .changed();
+                    changed |= ui
+                        .checkbox(
+                            &mut app.tool_settings.channel.alert_on_breakout,
+                            "Alert on channel breakout",
+                        )
+                        .changed();
+                    changed |= ui
+                        .checkbox(&mut app.tool_settings.channel.sound, "Play alert sound")
+                        .changed();
 
-                ui.separator();
-                ui.heading("Horizontal line");
-                changed |= ui.checkbox(&mut app.tool_settings.horizontal_line.alert_on_touch, "Alert when price touches the level").changed();
-                changed |= ui.checkbox(&mut app.tool_settings.horizontal_line.sound, "Play alert sound").changed();
+                    ui.separator();
+                    ui.heading("Horizontal line");
+                    changed |= ui
+                        .checkbox(
+                            &mut app.tool_settings.horizontal_line.alert_on_touch,
+                            "Alert when price touches the level",
+                        )
+                        .changed();
+                    changed |= ui
+                        .checkbox(
+                            &mut app.tool_settings.horizontal_line.sound,
+                            "Play alert sound",
+                        )
+                        .changed();
 
-                ui.separator();
-                ui.heading("Fibonacci");
-                changed |= ui.checkbox(&mut app.tool_settings.fibonacci.show_prices, "Show price labels").changed();
-                changed |= ui.checkbox(&mut app.tool_settings.fibonacci.extend_right, "Extend levels to the right").changed();
-                ui.label("Fibonacci levels (drag to adjust)");
-                for (index, level) in app.tool_settings.fibonacci.levels.iter_mut().enumerate() {
-                    changed |= ui.add(egui::Slider::new(level, 0.0..=1.0).text(format!("Level {}", index + 1))).changed();
-                }
+                    ui.separator();
+                    ui.heading("Fibonacci");
+                    changed |= ui
+                        .checkbox(
+                            &mut app.tool_settings.fibonacci.show_prices,
+                            "Show price labels",
+                        )
+                        .changed();
+                    changed |= ui
+                        .checkbox(
+                            &mut app.tool_settings.fibonacci.extend_right,
+                            "Extend levels to the right",
+                        )
+                        .changed();
+                    ui.label("Fibonacci levels (drag to adjust)");
+                    for (index, level) in app.tool_settings.fibonacci.levels.iter_mut().enumerate()
+                    {
+                        changed |= ui
+                            .add(
+                                egui::Slider::new(level, 0.0..=1.0)
+                                    .text(format!("Level {}", index + 1)),
+                            )
+                            .changed();
+                    }
 
-                ui.separator();
-                ui.heading("Long / Short position");
-                changed |= ui.add(egui::Slider::new(&mut app.tool_settings.position.risk_percent, 0.1..=10.0).suffix("% risk")).changed();
-                changed |= ui.add(egui::Slider::new(&mut app.tool_settings.position.reward_risk, 0.25..=10.0).text("Reward / risk")).changed();
-                changed |= ui.checkbox(&mut app.tool_settings.position.auto_size, "Calculate position size automatically").changed();
-                changed |= ui.checkbox(&mut app.tool_settings.position.show_amounts, "Show estimated risk and reward amounts").changed();
+                    ui.separator();
+                    ui.heading("Long / Short position");
+                    changed |= ui
+                        .add(
+                            egui::Slider::new(
+                                &mut app.tool_settings.position.risk_percent,
+                                0.1..=10.0,
+                            )
+                            .suffix("% risk"),
+                        )
+                        .changed();
+                    changed |= ui
+                        .add(
+                            egui::Slider::new(
+                                &mut app.tool_settings.position.reward_risk,
+                                0.25..=10.0,
+                            )
+                            .text("Reward / risk"),
+                        )
+                        .changed();
+                    changed |= ui
+                        .checkbox(
+                            &mut app.tool_settings.position.auto_size,
+                            "Calculate position size automatically",
+                        )
+                        .changed();
+                    changed |= ui
+                        .checkbox(
+                            &mut app.tool_settings.position.show_amounts,
+                            "Show estimated risk and reward amounts",
+                        )
+                        .changed();
 
-                ui.separator();
-                ui.heading("Measure");
-                changed |= ui.checkbox(&mut app.tool_settings.measure.show_percent, "Show percentage change").changed();
-                changed |= ui.checkbox(&mut app.tool_settings.measure.show_price_delta, "Show price difference").changed();
-                changed |= ui.checkbox(&mut app.tool_settings.measure.show_bar_count, "Show candle count").changed();
+                    ui.separator();
+                    ui.heading("Measure");
+                    changed |= ui
+                        .checkbox(
+                            &mut app.tool_settings.measure.show_percent,
+                            "Show percentage change",
+                        )
+                        .changed();
+                    changed |= ui
+                        .checkbox(
+                            &mut app.tool_settings.measure.show_price_delta,
+                            "Show price difference",
+                        )
+                        .changed();
+                    changed |= ui
+                        .checkbox(
+                            &mut app.tool_settings.measure.show_bar_count,
+                            "Show candle count",
+                        )
+                        .changed();
 
-                ui.separator();
-                ui.heading("Risk calculator");
-                changed |= ui.add(egui::Slider::new(&mut app.tool_settings.calculator.risk_percent, 0.1..=10.0).suffix("% risk")).changed();
-                changed |= ui.add(egui::Slider::new(&mut app.tool_settings.calculator.default_reward_risk, 0.25..=10.0).text("Default reward / risk")).changed();
-                changed |= ui.checkbox(&mut app.tool_settings.calculator.include_fees, "Include estimated fees in calculations").changed();
-            });
+                    ui.separator();
+                    ui.heading("Risk calculator");
+                    changed |= ui
+                        .add(
+                            egui::Slider::new(
+                                &mut app.tool_settings.calculator.risk_percent,
+                                0.1..=10.0,
+                            )
+                            .suffix("% risk"),
+                        )
+                        .changed();
+                    changed |= ui
+                        .add(
+                            egui::Slider::new(
+                                &mut app.tool_settings.calculator.default_reward_risk,
+                                0.25..=10.0,
+                            )
+                            .text("Default reward / risk"),
+                        )
+                        .changed();
+                    changed |= ui
+                        .checkbox(
+                            &mut app.tool_settings.calculator.include_fees,
+                            "Include estimated fees in calculations",
+                        )
+                        .changed();
+                });
         });
     if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
         app.dialog = Dialog::None;
@@ -321,6 +608,72 @@ fn tool_settings_dialog(ctx: &egui::Context, app: &mut App) {
     if changed {
         app.mark_dirty();
     }
+}
+
+fn equity_curve_plot(ui: &mut Ui, report: &rchart_core::BacktestReport, th: &Theme) {
+    ui.label(RichText::new("EQUITY CURVE").strong().color(th.p.text_faint));
+    let width = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 126.0), Sense::hover());
+    ui.painter().rect_filled(rect, CornerRadius::same(6), th.p.panel);
+    if report.equity_curve.len() < 2 {
+        ui.painter().text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            "Complete trades to build the equity curve",
+            font(10.5, false),
+            th.p.text_muted,
+        );
+        return;
+    }
+
+    let min_balance = report
+        .equity_curve
+        .iter()
+        .map(|point| point.balance)
+        .fold(report.initial_balance, f64::min);
+    let max_balance = report
+        .equity_curve
+        .iter()
+        .map(|point| point.balance)
+        .fold(report.initial_balance, f64::max);
+    let span = (max_balance - min_balance).max(1e-9);
+    let top = max_balance + span * 0.08;
+    let bottom = min_balance - span * 0.08;
+    let chart = rect.shrink2(vec2(8.0, 8.0));
+    let y_at = |value: f64| {
+        chart.bottom() - ((value - bottom) / (top - bottom)) as f32 * chart.height()
+    };
+    let baseline_y = y_at(report.initial_balance);
+    ui.painter().line_segment(
+        [pos2(chart.left(), baseline_y), pos2(chart.right(), baseline_y)],
+        Stroke::new(1.0, th.p.text_faint),
+    );
+
+    let count = report.equity_curve.len();
+    let mut previous = None;
+    for (index, point) in report.equity_curve.iter().enumerate() {
+        let x = chart.left() + index as f32 / (count - 1) as f32 * chart.width();
+        let current = pos2(x, y_at(point.balance));
+        if let Some(from) = previous {
+            ui.painter()
+                .line_segment([from, current], Stroke::new(2.0, th.p.accent));
+        }
+        previous = Some(current);
+    }
+    ui.painter().text(
+        pos2(chart.left(), rect.top() + 2.0),
+        Align2::LEFT_TOP,
+        format!("High {:.2}", max_balance),
+        font(9.0, false),
+        th.p.text_muted,
+    );
+    ui.painter().text(
+        pos2(chart.right(), rect.bottom() - 2.0),
+        Align2::RIGHT_BOTTOM,
+        format!("Low {:.2}", min_balance),
+        font(9.0, false),
+        th.p.text_muted,
+    );
 }
 
 fn backtest_dialog(ctx: &egui::Context, app: &mut App, strategy_lab: bool) {
@@ -492,6 +845,8 @@ fn backtest_dialog(ctx: &egui::Context, app: &mut App, strategy_lab: bool) {
                     ui.label("Wins / losses"); ui.label(format!("{} / {}", report.winning_trades, report.losing_trades)); ui.end_row();
                 });
                 ui.add_space(8.0);
+                equity_curve_plot(ui, report, &th);
+                ui.add_space(8.0);
                 ui.label(RichText::new("TRADE LOG").strong().color(th.p.text_faint));
                 egui::ScrollArea::vertical().max_height(190.0).show(ui, |ui| {
                     egui::Grid::new("backtest_trade_log").striped(true).num_columns(6).show(ui, |ui| {
@@ -500,8 +855,8 @@ fn backtest_dialog(ctx: &egui::Context, app: &mut App, strategy_lab: bool) {
                         }
                         ui.end_row();
                         for trade in report.trades.iter().rev().take(100) {
-                            ui.label(trade.entry_ts.to_string());
-                            ui.label(trade.exit_ts.to_string());
+                            ui.label(fmt_utc_datetime(trade.entry_ts));
+                            ui.label(fmt_utc_datetime(trade.exit_ts));
                             ui.label(format!("{:?}", trade.side));
                             ui.label(format!("{:.5}", trade.entry_price));
                             ui.label(format!("{:.5}", trade.exit_price));
@@ -622,7 +977,18 @@ fn backtest_dialog(ctx: &egui::Context, app: &mut App, strategy_lab: bool) {
             }
             Err(error) => {
                 app.backtest_ui.report = None;
-                app.backtest_ui.error = Some(format!("Backtest could not run: {:?}", error));
+                let reason = match error {
+                    rchart_core::BacktestError::InvalidConfig => {
+                        "initial balance must be greater than 0 and spread, slippage and commission cannot be negative"
+                    }
+                    rchart_core::BacktestError::InvalidCandles => {
+                        "the candles in the selected range are not valid"
+                    }
+                    rchart_core::BacktestError::InvalidSignal => {
+                        "check the strategy settings: fast period must be below slow period, RSI period must be at least 2, oversold must be below overbought (both between 0 and 100), quantity must be positive, and stop loss / take profit must be greater than 0% and less than 100%"
+                    }
+                };
+                app.backtest_ui.error = Some(format!("Backtest could not run: {reason}."));
             }
         }
     }
@@ -903,13 +1269,6 @@ fn indicators_dialog(ctx: &egui::Context, app: &mut App) {
                     label(ui, "No indicators match", 13.0, false, th.p.text_muted)
                 });
             }
-            let mut filtered = filtered;
-            filtered.sort_by_key(|d| match d.category {
-                IndicatorCategory::Trend => 0,
-                IndicatorCategory::Momentum => 1,
-                IndicatorCategory::Volatility => 2,
-                IndicatorCategory::Volume => 3,
-            });
             let row_w = ui.available_width();
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
@@ -941,12 +1300,27 @@ fn indicators_dialog(ctx: &egui::Context, app: &mut App) {
                             font(13.0, true),
                             th.p.text,
                         );
-                        ui.painter().text(
-                            pos2(rect.left() + 250.0, rect.center().y),
+                        let tag = if d.overlay { "overlay" } else { "pane" };
+                        let short_clip = Rect::from_min_max(
+                            pos2(rect.left() + 190.0, rect.top()),
+                            pos2(
+                                (rect.right() - 70.0).max(rect.left() + 190.0),
+                                rect.bottom(),
+                            ),
+                        );
+                        ui.painter().with_clip_rect(short_clip).text(
+                            pos2(rect.left() + 200.0, rect.center().y),
                             Align2::LEFT_CENTER,
                             d.short_name.as_str(),
                             font(11.0, false),
                             th.p.text_muted,
+                        );
+                        ui.painter().text(
+                            pos2(rect.right() - 40.0, rect.center().y),
+                            Align2::RIGHT_CENTER,
+                            tag,
+                            font(10.0, false),
+                            th.p.text_faint,
                         );
                         let plus = Rect::from_center_size(
                             pos2(rect.right() - 18.0, rect.center().y),
@@ -1498,7 +1872,7 @@ fn workspace_dialog(ctx: &egui::Context, app: &mut crate::state::App) {
                 (
                     crate::state::WorkspaceKind::Backtesting,
                     "Backtesting",
-                    "Manual market replay with a practice account",
+                    "Historical strategy testing",
                 ),
                 (
                     crate::state::WorkspaceKind::StrategyLab,
@@ -1577,13 +1951,15 @@ fn workspace_dialog(ctx: &egui::Context, app: &mut crate::state::App) {
                     )
                     .clicked()
                     {
+                        // create_workspace opens the dialog matching the new
+                        // workspace kind (Backtest, Strategy Lab, ...) — do
+                        // not override it here.
                         let name = app.new_workspace_name.trim().to_string();
                         if app.new_workspace_kind == crate::state::WorkspaceKind::Backtesting {
                             app.open_bt_wizard(name);
                         } else {
                             app.create_workspace(name, app.new_workspace_kind);
                         }
-                        app.dialog = Dialog::None;
                     }
                     if btn_small(ui, "Cancel", false, true, &th).clicked() {
                         close = true;
@@ -1618,8 +1994,9 @@ fn workspace_dialog(ctx: &egui::Context, app: &mut crate::state::App) {
                         }
                     });
                 if let Some(i) = activate {
+                    // switch_workspace opens the dialog matching the target
+                    // workspace kind, which also closes this manager.
                     app.switch_workspace(i);
-                    app.dialog = Dialog::None;
                 }
                 if let Some(i) = delete {
                     app.delete_workspace(i);

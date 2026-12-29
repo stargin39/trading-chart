@@ -110,10 +110,13 @@ impl App {
             return;
         };
         let Some(session) = ws.backtest else { return };
-        if let Some(account) = ws.account_index {
-            if account < self.paper_accounts.len() && account != self.active_paper {
-                self.switch_paper_account(account);
-            }
+        let Some(account) = ws.account_index.filter(|a| *a < self.paper_accounts.len()) else {
+            self.bt_failed = true;
+            self.toast("This backtest has no practice account");
+            return;
+        };
+        if account != self.active_paper {
+            self.switch_paper_account(account);
         }
         self.replay.active = false;
         self.replay.playing = false;
@@ -121,6 +124,7 @@ impl App {
         self.dialog = Dialog::None;
         self.right_open = true;
         self.right_tab = RightTab::Paper;
+        self.broker_order_route = false;
         self.load_history(session.start_ts);
     }
 

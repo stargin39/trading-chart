@@ -27,7 +27,7 @@ use egui::{
     Order, Painter, Rect, Response, Sense, Stroke, TopBottomPanel, ViewportCommand,
 };
 
-use rchart_core::{fmt_price, fmt_utc_datetime, AlertCondition, Timeframe};
+use rchart_core::{fmt_utc_datetime, Timeframe};
 
 use rchart_data::symbol_info;
 
@@ -351,8 +351,7 @@ fn window_titlebar(ctx: &Context, app: &mut App, th: &Theme) {
                 // grouped on the far right and can no longer pull the tabs beside them.
                 render_workspace_tabs(ui, ctx, app, th);
 
-                let (r, drag) =
-                    ui.allocate_exact_size(vec2(118.0, 30.0), Sense::click_and_drag());
+                let (r, drag) = ui.allocate_exact_size(vec2(118.0, 30.0), Sense::click_and_drag());
                 ui.painter().text(
                     r.left_center() + vec2(5.0, 0.0),
                     Align2::LEFT_CENTER,
@@ -686,27 +685,21 @@ pub fn top_bar(ctx: &Context, app: &mut App) {
                     app.ind_query.clear();
                 }
 
-                // ---- alert
-
-                let alert_resp =
-                    glyph_button(ui, &th, "Alert", false, false, !compact, |p, r, fg, bg| {
+                let alert_resp = glyph_button(
+                    ui,
+                    &th,
+                    "Alert",
+                    app.dialog == Dialog::Alerts,
+                    false,
+                    !compact,
+                    |p, r, fg, bg| {
                         paint_icon(p, Icon::Bell, r, fg, bg, 1.4);
-                    });
+                    },
+                );
 
                 if alert_resp.clicked() {
-                    if let Some(p) = app.current_price() {
-                        let dec = symbol_info(&app.symbol).price_decimals();
-
-                        app.alert_price_input = fmt_price(p, dec).replace(',', "");
-                    } else {
-                        app.alert_price_input.clear();
-                    }
-
-                    app.alert_message_input.clear();
-
-                    app.alert_condition = AlertCondition::Crossing;
-
-                    app.dialog = Dialog::Alert;
+                    // One bell opens the alert center; creation is available inside it.
+                    app.dialog = Dialog::Alerts;
                 }
 
                 // ---- replay
@@ -876,12 +869,6 @@ pub fn top_bar(ctx: &Context, app: &mut App) {
                         }
                     }
 
-                    if text_btn(ui, "Alert list", app.dialog == Dialog::Alerts, true, &th)
-                    .clicked()
-                    {
-                        app.right_tab = crate::state::RightTab::Alerts;
-                        app.dialog = Dialog::None;
-                    }
                 });
             });
         });
@@ -1737,10 +1724,8 @@ pub fn status_bar(ctx: &Context, app: &mut App) {
                         th.p.text_muted,
                     );
 
-                    if !rchart_data::symbol_info(&app.symbol).is_crypto() {
-                        label(ui, &app.market_session, 10.5, true, th.p.accent);
-                        divider(ui, &th, 24.0, 9.0);
-                    }
+                    label(ui, &app.market_session, 10.5, true, th.p.accent);
+                    divider(ui, &th, 24.0, 9.0);
 
                     let (txt, col) = if app.replay.active {
                         ("Replay mode".to_string(), th.p.accent)

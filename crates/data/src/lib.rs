@@ -342,41 +342,80 @@ pub fn fetch_klines_cached(
         return fetch_klines(symbol, tf, limit);
     };
 
-    let fresh = if symbol_info(symbol).is_crypto() {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis() as i64)
-            .unwrap_or(last_ts);
-        if now > last_ts {
-            binance::fetch_klines_range(symbol, tf, last_ts, now, 100_000)?
-        } else {
-            Vec::new()
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis().min(i64::MAX as u128) as i64)
+        .unwrap_or(last_ts);
+    let bar_ms = tf.as_secs().saturating_mul(1000).max(1);
+    let is_crypto = symbol_info(symbol).is_crypto();
+    // Binance kline streams keep crypto candles current between REST refreshes.
+    // Biquote only streams tickers, not candles, so its cached OHLC bars must
+    // still be refreshed even when the latest candle belongs to the current TF.
+    if cached_crypto_tail_is_fresh(is_crypto, now, last_ts, bar_ms) {
+        return Ok(merge_candle_cache(Vec::new(), cached, limit));
+    }
+
+    let fresh = if is_crypto {
+        let start = refresh_start_ms(last_ts, now, bar_ms, 100_000);
+        match binance::fetch_klines_range(symbol, tf, start, now, 100_000) {
+            Ok(candles) => candles,
+            Err(error) => {
+                eprintln!("Using cached {symbol} candles after Binance refresh failed: {error}");
+                Vec::new()
+            }
         }
     } else {
         // Biquote currently exposes only a latest-bars endpoint, not start/end
         // pagination. Refresh the tail and preserve the older cached candles.
-        fetch_klines(symbol, tf, limit)?
+        match fetch_klines(symbol, tf, limit) {
+            Ok(candles) => candles,
+            Err(error) => {
+                eprintln!("Using cached {symbol} candles after market-data refresh failed: {error}");
+                Vec::new()
+            }
+        }
     };
 
-    Ok(merge_candles(cached, fresh, limit))
+    Ok(merge_candle_cache(fresh, cached, limit))
 }
 
-/// Merge refreshed candles into the cache. Refreshed bars replace cached ones
-/// (the cached copy may be half-formed). If the refresh does not reach back to
-/// the cached tail, the cache is dropped rather than leaving a silent gap.
-fn merge_candles(mut cached: Vec<Candle>, mut fresh: Vec<Candle>, limit: usize) -> Vec<Candle> {
-    let cached_end = cached.iter().map(|c| c.ts).max();
-    let fresh_start = fresh.iter().map(|c| c.ts).min();
-    if matches!((cached_end, fresh_start), (Some(end), Some(start)) if start > end) {
-        cached.clear();
+
+/// Whether a recent cached candle tail can be reused without a REST refresh.
+/// Only crypto has a live kline stream; other providers stream ticks only.
+fn cached_crypto_tail_is_fresh(is_crypto: bool, now: i64, last_ts: i64, bar_ms: i64) -> bool {
+    is_crypto && now.saturating_sub(last_ts) <= bar_ms.saturating_add(30_000)
+}
+
+/// Start timestamp for a cache-refresh backfill.
+///
+/// Normally the backfill starts at the last cached candle. After a very long
+/// absence the gap can exceed the fetch cap, so the start is clamped forward
+/// to the newest `max_candles - 1` bars: a capped response keeps its oldest
+/// candles, so without this clamp the most recent data would be truncated
+/// away and the chart would end in the middle of the gap.
+fn refresh_start_ms(last_ts: i64, now: i64, bar_ms: i64, max_candles: usize) -> i64 {
+    let span = (max_candles.max(2) as i64 - 1).saturating_mul(bar_ms);
+    last_ts.max(now.saturating_sub(span))
+}
+
+/// Merge freshly downloaded candles into the local cache.
+///
+/// On a duplicate timestamp the freshly downloaded candle wins: the cached
+/// copy is often a partial snapshot of a candle that was still forming when
+/// the app last saved. Deduplication keeps the first of equal timestamps, so
+/// `fresh` must come first after the stable sort. The result is trimmed to
+/// `limit` candles, always keeping the newest.
+fn merge_candle_cache(fresh: Vec<Candle>, cached: Vec<Candle>, limit: usize) -> Vec<Candle> {
+    let mut merged = fresh;
+    merged.extend(cached);
+    merged.sort_by_key(|c| c.ts);
+    merged.dedup_by_key(|c| c.ts);
+    let keep = limit.max(1);
+    if merged.len() > keep {
+        let keep_from = merged.len() - keep;
+        merged.drain(0..keep_from);
     }
-    // Stable sort + dedup keeps the first of each timestamp, so fresh goes first.
-    fresh.extend(cached);
-    fresh.sort_by_key(|c| c.ts);
-    fresh.dedup_by_key(|c| c.ts);
-    let excess = fresh.len().saturating_sub(limit.max(1));
-    fresh.drain(0..excess);
-    fresh
+    merged
 }
 
 static CATALOG: OnceLock<Vec<SymbolInfo>> = OnceLock::new();
@@ -691,6 +730,62 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_crypto_with_live_klines_skips_a_recent_rest_refresh() {
+        assert!(cached_crypto_tail_is_fresh(true, 1_000_000, 970_000, 60_000));
+        assert!(!cached_crypto_tail_is_fresh(false, 1_000_000, 970_000, 60_000));
+        assert!(!cached_crypto_tail_is_fresh(true, 1_000_000, 900_000, 60_000));
+    }
+
+    fn candle(ts: i64, close: f64) -> Candle {
+        Candle {
+            ts,
+            open: close,
+            high: close,
+            low: close,
+            close,
+            volume: 1.0,
+        }
+    }
+
+    #[test]
+    fn cache_merge_prefers_fresh_candles_on_duplicate_timestamps() {
+        // The cached candle is a partial snapshot saved while the candle was
+        // still forming; the fresh download holds the completed candle.
+        let cached = vec![candle(100, 1.0), candle(101, 1.1)];
+        let fresh = vec![candle(100, 1.2), candle(102, 1.3)];
+        let merged = merge_candle_cache(fresh, cached, 100);
+        assert_eq!(merged.len(), 3);
+        assert_eq!(merged[0].ts, 100);
+        assert_eq!(
+            merged[0].close, 1.2,
+            "fresh candle must win on duplicate ts"
+        );
+    }
+
+    #[test]
+    fn cache_merge_trims_to_limit_keeping_newest() {
+        let cached = vec![candle(1, 1.0), candle(2, 2.0)];
+        let fresh = vec![candle(3, 3.0), candle(4, 4.0)];
+        let merged = merge_candle_cache(fresh, cached, 2);
+        assert_eq!(merged.iter().map(|c| c.ts).collect::<Vec<_>>(), vec![3, 4]);
+    }
+
+    #[test]
+    fn refresh_start_bounds_backfill_window_so_newest_survive_truncation() {
+        let bar_ms = 60_000i64;
+        let now = 1_000_000_000_000i64;
+        // Short absence: backfill from the last cached candle, unchanged.
+        let last_ts = now - 500 * bar_ms;
+        assert_eq!(refresh_start_ms(last_ts, now, bar_ms, 100_000), last_ts);
+        // Very long absence (500k bars back): clamp forward so the capped
+        // fetch keeps the newest candles instead of truncating them away.
+        let ancient = now - 500_000 * bar_ms;
+        let start = refresh_start_ms(ancient, now, bar_ms, 100_000);
+        assert_eq!(start, now - 99_999 * bar_ms);
+        assert!(start > ancient);
+    }
+
+    #[test]
     fn catalog_has_unique_symbols() {
         let all = catalog();
         assert!(all.len() >= 40);
@@ -825,24 +920,5 @@ mod tests {
         assert!(wl.iter().any(|s| s.class == "stocks"));
         assert!(wl.iter().any(|s| s.class == "indices"));
         assert!(wl.iter().any(|s| s.class == "crypto"));
-    }
-}
-
-#[cfg(test)]
-mod merge_tests {
-    use super::*;
-    fn c(ts: i64, close: f64) -> Candle {
-        Candle { ts, open: close, high: close, low: close, close, volume: 1.0 }
-    }
-    #[test]
-    fn refreshed_bar_replaces_cached_bar() {
-        let out = merge_candles(vec![c(1, 1.0), c(2, 2.0)], vec![c(2, 9.0), c(3, 3.0)], 10);
-        assert_eq!(out.iter().map(|x| x.close).collect::<Vec<_>>(), vec![1.0, 9.0, 3.0]);
-    }
-    #[test]
-    fn gap_drops_stale_cache() {
-        let out = merge_candles(vec![c(1, 1.0)], vec![c(5, 5.0)], 10);
-        assert_eq!(out.len(), 1);
-        assert_eq!(out[0].ts, 5);
     }
 }

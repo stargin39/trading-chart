@@ -3,16 +3,16 @@
 use crate::dialogs::Dialog;
 use crate::theme::{Theme, ThemeMode};
 use crate::tools::{Tool, ToolGroup};
-use rchart_broker::{BrokerAdapter, CredentialStore, OandaBroker};
+use rchart_broker::{BrokerAdapter, BrokerPendingOrder, BrokerPosition, BrokerTransaction, BrokerAccountId, BrokerExecution, BrokerOrderType, BrokerSide, CredentialStore, ExecutionEnvironment, OandaBroker, OrderRequest, TimeInForce};
 use rchart_core::{
     evaluate_alerts, fmt_price, fmt_price_auto, fmt_qty, merge_live_candle, Alert, AlertCondition,
     BacktestReport, Candle, ChartPoint, Drawing, DrawingKind, DrawingStore, Fill, IndicatorDef,
     OrderType, PaperAccount, PendingOrder, Plot, Position, Side, Timeframe, ToolSettings, Ts,
 };
 use rchart_data::{
-    config_dir, default_watchlist, fetch_klines, fetch_klines_cached, fetch_klines_range, fetch_tickers,
-    load_cached_klines, save_cached_klines, spawn_stream, symbol_info, validate_contract_qty,
-    ContractSpec, StreamEvent, StreamHandle, Ticker,
+    config_dir, default_watchlist, fetch_klines, fetch_klines_cached, fetch_klines_range,
+    fetch_tickers, load_cached_klines, save_cached_klines, spawn_stream, symbol_info,
+    validate_contract_qty, ContractSpec, StreamEvent, StreamHandle, Ticker,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -161,14 +161,21 @@ pub enum RightTab {
 }
 
 impl RightTab {
-    pub const ALL: [RightTab; 4] = [RightTab::Details, RightTab::Paper, RightTab::History, RightTab::Broker];
+    /// The right dock is an execution workspace, not a symbol-details panel.
+    /// Keep the user-facing order stable: open trades, closed trades, alerts, account.
+    pub const ALL: [RightTab; 4] = [
+        RightTab::Paper,
+        RightTab::History,
+        RightTab::Alerts,
+        RightTab::Broker,
+    ];
     pub fn label(self) -> &'static str {
         match self {
             RightTab::Details => "Details",
             RightTab::Alerts => "Alerts",
-            RightTab::Paper => "Paper",
+            RightTab::Paper => "Trade",
             RightTab::History => "History",
-            RightTab::Broker => "Broker",
+            RightTab::Broker => "Account",
         }
     }
 }
@@ -404,7 +411,7 @@ pub struct PersistedLayout {
 impl Default for PersistedLayout {
     fn default() -> Self {
         Self {
-            version: 3,
+            version: 4,
             theme: ThemeMode::Dark,
             symbol: "BTCUSDT".to_string(),
             timeframe: Timeframe::H1,
@@ -431,8 +438,8 @@ impl Default for PersistedLayout {
             max_risk_per_trade: 0.02,
             daily_loss_limit: 0.05,
             margin_call_threshold: 100.0,
-            right_tab: RightTab::Details,
-            right_open: false,
+            right_tab: RightTab::Paper,
+            right_open: true,
             magnet: false,
             show_grid: true,
             log_scale: false,
@@ -602,6 +609,46 @@ impl Default for BacktestUiState {
     }
 }
 
+/// Apply an async historical-range response to one section's state.
+/// Responses for stale request IDs are ignored, so a slow download cannot
+/// overwrite a newer range or leak between Historical Backtest and Strategy Lab.
+fn apply_backtest_range_msg(
+    target: &mut BacktestUiState,
+    request_id: u64,
+    symbol: String,
+    tf: Timeframe,
+    result: Result<Vec<Candle>, String>,
+) {
+    if request_id != target.range_request_id {
+        return;
+    }
+    target.range_loading = false;
+    target.report = None;
+    target.error = None;
+    target.start_index = 0;
+    target.end_index = 0;
+    match result {
+        Ok(candles) if candles.len() >= 2 => {
+            target.range_candles = candles;
+            target.range_symbol = symbol;
+            target.range_timeframe = tf;
+            target.start_index = 0;
+            target.end_index = target.range_candles.len() - 1;
+            target.range_error = None;
+        }
+        Ok(_) => {
+            target.range_candles.clear();
+            target.range_symbol.clear();
+            target.range_error = Some("The selected range returned fewer than two candles.".into());
+        }
+        Err(error) => {
+            target.range_candles.clear();
+            target.range_symbol.clear();
+            target.range_error = Some(error);
+        }
+    }
+}
+
 pub struct App {
     // theme & chrome
     pub th: Theme,
@@ -625,7 +672,6 @@ pub struct App {
     pub market_session: String,
     pub tickers: HashMap<String, Ticker>,
     pub last_seen: HashMap<String, f64>,
-    last_stream_candle: Option<(String, Timeframe, Candle)>,
     pub watchlist: Vec<String>,
     pub watch_filter: String,
     pub watch_candles: HashMap<String, Vec<Candle>>,
@@ -645,6 +691,7 @@ pub struct App {
     bt_live_rx: Option<Receiver<(String, Vec<Candle>)>>,
     bt_max: usize,
     bt_failed: bool,
+    last_stream_candle: Option<(String, Timeframe, Candle)>,
     // view
     pub bar_width: f32,
     pub right_edge: f64,
@@ -735,6 +782,8 @@ pub struct App {
     pub strategy_lab_ui: BacktestUiState,
     // broker
     pub broker_practice: bool,
+    /// False by default: order tickets route to Paper until explicitly switched.
+    pub broker_order_route: bool,
     pub broker_token_input: String,
     pub broker_account_id: String,
     pub broker_status: String,
@@ -744,6 +793,9 @@ pub struct App {
     pub broker_balance: f64,
     pub broker_equity: f64,
     pub broker_positions: Vec<String>,
+    pub broker_open_trades: Vec<BrokerPosition>,
+    pub broker_pending_orders: Vec<BrokerPendingOrder>,
+    pub broker_history: Vec<BrokerTransaction>,
     // risk settings
     pub stale_threshold_ms: i64,
     pub max_risk_per_trade: f64,
@@ -803,12 +855,6 @@ impl App {
             market_session: market_session_label(now_ms()),
             tickers: HashMap::new(),
             last_seen: HashMap::new(),
-            last_stream_candle: None,
-            bt_wizard: None,
-            bt_job: None,
-            bt_live_rx: None,
-            bt_max: 0,
-            bt_failed: false,
             watchlist: def.watchlist.clone(),
             watch_filter: String::new(),
             watch_candles: HashMap::new(),
@@ -823,9 +869,9 @@ impl App {
             max_risk_per_trade: 0.02,
             daily_loss_limit: 0.05,
             margin_call_threshold: 100.0,
-            stale_threshold_input: "60".to_string(),
-            max_risk_input: "2".to_string(),
-            daily_loss_input: "5".to_string(),
+            stale_threshold_input: "60000".to_string(),
+            max_risk_input: "0.02".to_string(),
+            daily_loss_input: "0.05".to_string(),
             margin_call_input: "100".to_string(),
             data_tx,
             data_rx,
@@ -833,6 +879,12 @@ impl App {
             stream_rx,
             stream: None,
             seq: 0,
+            bt_wizard: None,
+            bt_job: None,
+            bt_live_rx: None,
+            bt_max: 0,
+            bt_failed: false,
+            last_stream_candle: None,
             bar_width: 8.0,
             right_edge: 0.0,
             plot_w: 800.0,
@@ -896,6 +948,7 @@ impl App {
             backtest_ui: BacktestUiState::default(),
             strategy_lab_ui: BacktestUiState::default(),
             broker_practice: true,
+            broker_order_route: false,
             broker_token_input: String::new(),
             broker_account_id: String::new(),
             broker_status: "Disconnected".to_string(),
@@ -905,6 +958,9 @@ impl App {
             broker_balance: 0.0,
             broker_equity: 0.0,
             broker_positions: Vec::new(),
+            broker_open_trades: Vec::new(),
+            broker_pending_orders: Vec::new(),
+            broker_history: Vec::new(),
             search_query: String::new(),
             search_class: "all".to_string(),
             search_autofocus: false,
@@ -1104,8 +1160,13 @@ impl App {
                 .saturating_add(1),
         );
         self.paper_balance_input = fmt_balance_input(self.paper.initial_balance);
-        self.right_tab = l.right_tab;
-        self.right_open = l.right_open;
+        // v4 introduces the Trade-first dock; migrate existing v3 layouts once.
+        self.right_tab = if l.version < 4 || l.right_tab == RightTab::Details {
+            RightTab::Paper
+        } else {
+            l.right_tab
+        };
+        self.right_open = if l.version < 4 { true } else { l.right_open };
         self.magnet = l.magnet;
         self.show_grid = l.show_grid;
         self.log_scale = l.log_scale;
@@ -1134,13 +1195,13 @@ impl App {
                 next_id: self.drawings.next_id,
             },
         );
-        if let Ok(v) = self.stale_threshold_input.parse::<i64>().map(|v| v.saturating_mul(1000)) {
+        if let Ok(v) = self.stale_threshold_input.parse::<i64>() {
             self.stale_threshold_ms = v;
         }
-        if let Ok(v) = self.max_risk_input.parse::<f64>().map(|v| v / 100.0) {
+        if let Ok(v) = self.max_risk_input.parse::<f64>() {
             self.max_risk_per_trade = v;
         }
-        if let Ok(v) = self.daily_loss_input.parse::<f64>().map(|v| v / 100.0) {
+        if let Ok(v) = self.daily_loss_input.parse::<f64>() {
             self.daily_loss_limit = v;
         }
         if let Ok(v) = self.margin_call_input.parse::<f64>() {
@@ -1150,7 +1211,7 @@ impl App {
             self.paper_accounts[self.active_paper] = self.paper.clone();
         }
         let layout = PersistedLayout {
-            version: 3,
+            version: 4,
             theme: self.th.mode,
             symbol: self.symbol.clone(),
             timeframe: self.timeframe,
@@ -1220,7 +1281,11 @@ impl App {
     // ------------------------------------------------------------------ toasts
 
     pub fn record_alert_history(&mut self, symbol: String, message: String, timestamp: Ts) {
-        self.alert_history.push(AlertHistoryEntry { timestamp, symbol, message });
+        self.alert_history.push(AlertHistoryEntry {
+            timestamp,
+            symbol,
+            message,
+        });
         if self.alert_history.len() > 100 {
             let excess = self.alert_history.len() - 100;
             self.alert_history.drain(0..excess);
@@ -1332,6 +1397,19 @@ impl App {
                 });
             });
         if changed {
+            // Historical ranges and reports belong to the previous symbol/timeframe.
+            // Invalidate in-flight requests so late responses cannot repopulate stale data.
+            for ui in [&mut self.backtest_ui, &mut self.strategy_lab_ui] {
+                ui.range_candles.clear();
+                ui.range_symbol.clear();
+                ui.range_loading = false;
+                ui.range_error = None;
+                ui.range_request_id = ui.range_request_id.wrapping_add(1);
+                ui.report = None;
+                ui.error = None;
+                ui.start_index = 0;
+                ui.end_index = 0;
+            }
             self.mark_dirty();
         }
         if !self.watchlist.contains(&sym) {
@@ -1502,12 +1580,12 @@ impl App {
                             }
                         }
                         Err(e) => {
-                            eprintln!("market data: {e}");
-                            self.load_error = Some(if self.candles.is_empty() {
-                                "Could not reach the data provider".into()
+                            if self.candles.is_empty() {
+                                self.load_error = Some(e);
                             } else {
-                                "Offline — showing cached data".into()
-                            });
+                                self.load_error =
+                                    Some(format!("Offline — showing cached data ({e})"));
+                            }
                         }
                     }
                 }
@@ -1523,29 +1601,7 @@ impl App {
                     } else {
                         &mut self.backtest_ui
                     };
-                    if request_id != target.range_request_id {
-                        continue;
-                    }
-                    target.range_loading = false;
-                    match result {
-                        Ok(candles) if candles.len() >= 2 => {
-                            target.range_candles = candles;
-                            target.range_symbol = symbol;
-                            target.range_timeframe = tf;
-                            target.start_index = 0;
-                            target.end_index = target.range_candles.len() - 1;
-                            target.range_error = None;
-                            target.report = None;
-                        }
-                        Ok(_) => {
-                            target.range_candles.clear();
-                            target.range_error =
-                                Some("The selected range returned fewer than two candles.".into());
-                        }
-                        Err(error) => {
-                            target.range_error = Some(error);
-                        }
-                    }
+                    apply_backtest_range_msg(target, request_id, symbol, tf, result);
                 }
                 FetchMsg::Tickers { result } => {
                     if let Ok(list) = result {
@@ -1644,7 +1700,21 @@ impl App {
             };
             let had_positions = !self.paper.positions.is_empty();
             let had_orders = !self.paper.orders.is_empty();
+            let history_before = self.paper.history.len();
             self.paper.on_price(symbol, h, l, last, ts);
+            let new_fills = self.paper.history.get(history_before..).unwrap_or(&[]).to_vec();
+            for fill in new_fills {
+                let sound = match fill.kind.as_str() {
+                    "sl" => Some(crate::sounds::SoundKind::StopLoss),
+                    "tp" | "tp_partial" => Some(crate::sounds::SoundKind::TakeProfit),
+                    "order" | "open" => Some(crate::sounds::SoundKind::OrderFilled),
+                    "close" | "partial_close" => Some(crate::sounds::SoundKind::PositionClosed),
+                    _ => None,
+                };
+                if let Some(sound) = sound {
+                    crate::sounds::play(sound);
+                }
+            }
             if had_positions || had_orders {
                 self.mark_dirty();
             }
@@ -1670,13 +1740,21 @@ impl App {
                 let color = self.th.p.warning;
                 self.record_alert_history(sym.clone(), text.clone(), ts);
                 self.toast_colored(text, color);
+                crate::sounds::play(crate::sounds::SoundKind::PriceAlert);
                 self.mark_dirty();
             }
         }
     }
 
-
-    fn evaluate_drawing_alerts(&mut self, symbol: &str, high: f64, low: f64, last: f64, prev: Option<f64>, ts: Ts) {
+    fn evaluate_drawing_alerts(
+        &mut self,
+        symbol: &str,
+        high: f64,
+        low: f64,
+        last: f64,
+        prev: Option<f64>,
+        ts: Ts,
+    ) {
         if symbol != self.symbol || self.replay.active {
             return;
         }
@@ -1685,40 +1763,78 @@ impl App {
         let mut notices = Vec::new();
         let mut play_sound = false;
         let mut seen = std::collections::HashSet::new();
-        for drawing in drawings.iter().filter(|d| d.visible && !d.points.is_empty()) {
+        for drawing in drawings
+            .iter()
+            .filter(|d| d.visible && !d.points.is_empty())
+        {
             seen.insert(drawing.id);
             let state = self.drawing_alert_states.entry(drawing.id).or_insert(0);
             let p = &drawing.points;
             match drawing.kind {
-                DrawingKind::TrendLine | DrawingKind::Ray | DrawingKind::ExtendedLine if p.len() >= 2 => {
+                DrawingKind::TrendLine | DrawingKind::Ray | DrawingKind::ExtendedLine
+                    if p.len() >= 2 =>
+                {
                     let dt = p[1].ts - p[0].ts;
-                    if dt.abs() <= f64::EPSILON { continue; }
+                    if dt.abs() <= f64::EPSILON {
+                        continue;
+                    }
                     let now_ts = ts as f64;
                     let in_range = match drawing.kind {
-                        DrawingKind::TrendLine => now_ts >= p[0].ts.min(p[1].ts) && now_ts <= p[0].ts.max(p[1].ts),
-                        DrawingKind::Ray => if dt > 0.0 { now_ts >= p[0].ts } else { now_ts <= p[0].ts },
+                        DrawingKind::TrendLine => {
+                            now_ts >= p[0].ts.min(p[1].ts) && now_ts <= p[0].ts.max(p[1].ts)
+                        }
+                        DrawingKind::Ray => {
+                            if dt > 0.0 {
+                                now_ts >= p[0].ts
+                            } else {
+                                now_ts <= p[0].ts
+                            }
+                        }
                         DrawingKind::ExtendedLine => true,
                         _ => false,
                     };
-                    if !in_range { *state = 0; continue; }
+                    if !in_range {
+                        *state = 0;
+                        continue;
+                    }
                     let level = p[0].price + (now_ts - p[0].ts) / dt * (p[1].price - p[0].price);
-                    if !level.is_finite() { continue; }
+                    if !level.is_finite() {
+                        continue;
+                    }
                     let touched = low <= level && high >= level;
                     if touched
                         && (drawing.alert_enabled || settings.trend_line.alert_on_touch)
                         && (*state & 1 == 0)
                     {
-                        notices.push(format!("{} · Trend line touched at {}", symbol, fmt_price_auto(level)));
+                        notices.push(format!(
+                            "{} · Trend line touched at {}",
+                            symbol,
+                            fmt_price_auto(level)
+                        ));
                         if drawing.alert_enabled && settings.trend_line.sound {
                             play_sound = true;
                         }
                     }
-                    if touched { *state |= 1; } else { *state &= !1; }
-                    let crossed = prev.map(|v| (v < level && last >= level) || (v > level && last <= level)).unwrap_or(false);
-                    if crossed && settings.trend_line.alert_on_break && (*state & 2 == 0) {
-                        notices.push(format!("{} · Trend line broken at {}", symbol, fmt_price_auto(last)));
+                    if touched {
+                        *state |= 1;
+                    } else {
+                        *state &= !1;
                     }
-                    if crossed { *state |= 2; } else if !touched { *state &= !2; }
+                    let crossed = prev
+                        .map(|v| (v < level && last >= level) || (v > level && last <= level))
+                        .unwrap_or(false);
+                    if crossed && settings.trend_line.alert_on_break && (*state & 2 == 0) {
+                        notices.push(format!(
+                            "{} · Trend line broken at {}",
+                            symbol,
+                            fmt_price_auto(last)
+                        ));
+                    }
+                    if crossed {
+                        *state |= 2;
+                    } else if !touched {
+                        *state &= !2;
+                    }
                 }
                 DrawingKind::HorizontalLine | DrawingKind::HorizontalRay
                     if drawing.alert_enabled || settings.horizontal_line.alert_on_touch =>
@@ -1726,16 +1842,26 @@ impl App {
                     let level = p[0].price;
                     let touched = low <= level && high >= level;
                     if touched && *state & 1 == 0 {
-                        notices.push(format!("{} · Horizontal level touched at {}", symbol, fmt_price_auto(level)));
+                        notices.push(format!(
+                            "{} · Horizontal level touched at {}",
+                            symbol,
+                            fmt_price_auto(level)
+                        ));
                         if drawing.alert_enabled && settings.horizontal_line.sound {
                             play_sound = true;
                         }
                     }
-                    if touched { *state |= 1; } else { *state &= !1; }
+                    if touched {
+                        *state |= 1;
+                    } else {
+                        *state &= !1;
+                    }
                 }
                 DrawingKind::ParallelChannel if p.len() >= 3 => {
                     let dt = p[1].ts - p[0].ts;
-                    if dt.abs() <= f64::EPSILON { continue; }
+                    if dt.abs() <= f64::EPSILON {
+                        continue;
+                    }
                     let base = p[0].price + (ts as f64 - p[0].ts) / dt * (p[1].price - p[0].price);
                     let offset = p[2].price - p[0].price;
                     let a = base.min(base + offset);
@@ -1746,7 +1872,11 @@ impl App {
                         && (drawing.alert_enabled || settings.channel.alert_on_upper_touch)
                         && *state & 1 == 0
                     {
-                        notices.push(format!("{} · Channel upper boundary touched at {}", symbol, fmt_price_auto(b)));
+                        notices.push(format!(
+                            "{} · Channel upper boundary touched at {}",
+                            symbol,
+                            fmt_price_auto(b)
+                        ));
                         if drawing.alert_enabled && settings.channel.sound {
                             play_sound = true;
                         }
@@ -1755,19 +1885,34 @@ impl App {
                         && (drawing.alert_enabled || settings.channel.alert_on_lower_touch)
                         && *state & 2 == 0
                     {
-                        notices.push(format!("{} · Channel lower boundary touched at {}", symbol, fmt_price_auto(a)));
+                        notices.push(format!(
+                            "{} · Channel lower boundary touched at {}",
+                            symbol,
+                            fmt_price_auto(a)
+                        ));
                         if drawing.alert_enabled && settings.channel.sound {
                             play_sound = true;
                         }
                     }
-                    if upper_touch { *state |= 1; } else { *state &= !1; }
-                    if lower_touch { *state |= 2; } else { *state &= !2; }
-                    let was_inside = prev.map(|v| v >= a && v <= b).unwrap_or(true);
-                    let is_above = last > b;
-                    let is_below = last < a;
-                    if settings.channel.alert_on_breakout && was_inside && (is_above || is_below) {
-                        let label = if is_above { "upside" } else { "downside" };
-                        notices.push(format!("{} · Channel {} breakout at {}", symbol, label, fmt_price_auto(last)));
+                    if upper_touch {
+                        *state |= 1;
+                    } else {
+                        *state &= !1;
+                    }
+                    if lower_touch {
+                        *state |= 2;
+                    } else {
+                        *state &= !2;
+                    }
+                    if settings.channel.alert_on_breakout {
+                        if let Some(direction) = channel_breakout(state, prev, last, a, b) {
+                            notices.push(format!(
+                                "{} · Channel {} breakout at {}",
+                                symbol,
+                                direction,
+                                fmt_price_auto(last)
+                            ));
+                        }
                     }
                 }
                 _ => {}
@@ -1781,10 +1926,65 @@ impl App {
             self.mark_dirty();
         }
         if play_sound {
-            play_alert_sound();
+            crate::sounds::play(crate::sounds::SoundKind::DrawingAlert);
         }
     }
+}
 
+/// Decide whether a parallel-channel breakout notice should be emitted.
+///
+/// `state` bit 4 latches the current excursion with hysteresis: once a
+/// breakout has fired, the price must move back inside the channel by a
+/// quarter of its width before another breakout can fire, so a price
+/// wobbling on the boundary cannot repeat the alert on every tick. There is
+/// no alarm on the very first update (no previous close to compare against)
+/// and none while the price simply stays outside a latched excursion.
+/// Returns the direction label ("upside"/"downside") or None when quiet.
+fn channel_breakout(
+    state: &mut u8,
+    prev: Option<f64>,
+    last: f64,
+    lower: f64,
+    upper: f64,
+) -> Option<&'static str> {
+    let inside = last >= lower && last <= upper;
+    let margin = (upper - lower).abs() * 0.25;
+    let deep_inside = last >= lower + margin && last <= upper - margin;
+    let latched = *state & 4 != 0;
+    let fired = match (prev, latched) {
+        (None, _) => None,
+        (Some(_), true) => None,
+        (Some(p), false) => {
+            let was_inside = p >= lower && p <= upper;
+            if was_inside && !inside {
+                if last > upper {
+                    Some("upside")
+                } else if last < lower {
+                    Some("downside")
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        }
+    };
+    if fired.is_some() {
+        *state |= 4;
+    } else if deep_inside {
+        *state &= !4;
+    }
+    fired
+}
+
+/// Whether the sum of a pre-submission TP ladder fits within the order's
+/// base-unit quantity (within a float tolerance).
+fn tp_ladder_within_order(order_qty: f64, targets: &[(f64, f64)]) -> bool {
+    let total: f64 = targets.iter().map(|(_, qty)| qty).sum();
+    total.is_finite() && total <= order_qty + 1e-9
+}
+
+impl App {
     pub fn current_price(&self) -> Option<f64> {
         if self.in_backtest() {
             return self.replay_price();
@@ -2198,6 +2398,13 @@ impl App {
             }
             tp_targets.push((target_price, target_qty));
         }
+        if !tp_ladder_within_order(qty, &tp_targets) {
+            self.paper_msg = Some((
+                "The TP ladder quantities must not exceed the order quantity".into(),
+                false,
+            ));
+            return;
+        }
         let long = self.paper_side == Side::Buy;
         if let Some(sl) = sl {
             if (long && sl >= price) || (!long && sl <= price) {
@@ -2313,6 +2520,9 @@ impl App {
         match res {
             Some(msg) => {
                 self.paper_msg = Some((msg.clone(), true));
+                if matches!(self.paper_type, OrderType::Market) {
+                    crate::sounds::play(crate::sounds::SoundKind::OrderFilled);
+                }
                 self.toast(msg);
                 self.mark_dirty();
                 // Make sure price updates reach this symbol even if it is not
@@ -2328,20 +2538,46 @@ impl App {
     }
 
     pub fn close_paper_position(&mut self, id: u64) {
-        let Some(price) = self
-            .paper
-            .positions
-            .iter()
-            .find(|p| p.id == id)
-            .and_then(|p| self.symbol_price(&p.symbol))
-        else {
-            self.toast("No live price for this position's symbol");
+        let Some(pos) = self.paper.positions.iter().find(|p| p.id == id).cloned() else {
             return;
         };
         let ts = self.clock_ms();
+        let Some(price) = self.symbol_price(&pos.symbol).filter(|p| p.is_finite() && *p > 0.0) else {
+            self.paper_msg = Some(("No valid quote is available for this position".into(), false));
+            return;
+        };
+        if self.paper.quote_is_stale(&pos.symbol, ts, self.stale_threshold_ms.max(1)) {
+            self.paper_msg = Some(("Position quote is stale; wait for a fresh price before closing".into(), false));
+            return;
+        }
         if self.paper.close_position(id, price, ts) {
+            self.paper_msg = Some(("Paper position closed".into(), true));
+            crate::sounds::play(crate::sounds::SoundKind::PositionClosed);
             self.mark_dirty();
             self.toast("Paper position closed");
+        }
+    }
+
+    pub fn partial_close_paper_position(&mut self, id: u64, qty: f64) {
+        let Some(pos) = self.paper.positions.iter().find(|p| p.id == id).cloned() else {
+            return;
+        };
+        let ts = self.clock_ms();
+        let Some(price) = self.symbol_price(&pos.symbol).filter(|p| p.is_finite() && *p > 0.0) else {
+            self.paper_msg = Some(("No valid quote is available for this position".into(), false));
+            return;
+        };
+        if self.paper.quote_is_stale(&pos.symbol, ts, self.stale_threshold_ms.max(1)) {
+            self.paper_msg = Some(("Position quote is stale; wait for a fresh price before closing".into(), false));
+            return;
+        }
+        if self.paper.close_position_partial(id, qty, price, ts) {
+            self.paper_msg = Some(("Partial close completed".into(), true));
+            crate::sounds::play(crate::sounds::SoundKind::PositionClosed);
+            self.mark_dirty();
+            self.toast("Partial close");
+        } else {
+            self.paper_msg = Some(("Invalid partial quantity".into(), false));
         }
     }
 
@@ -2356,26 +2592,95 @@ impl App {
         }
     }
 
+    pub fn resize_paper_position(&mut self, id: u64, new_qty: f64) {
+        let Some(pos) = self.paper.positions.iter().find(|p| p.id == id).cloned() else {
+            return;
+        };
+        if !new_qty.is_finite() || new_qty <= 0.0 {
+            self.paper_msg = Some(("Volume must be a positive number".into(), false));
+            return;
+        }
+        let contract = PaperContract::new(&pos.symbol);
+        if let Err(msg) = validate_contract_qty(contract.spec.as_ref(), new_qty) {
+            self.paper_msg = Some((msg, false));
+            return;
+        }
+        let ts = self.clock_ms();
+        let Some(price) = self.symbol_price(&pos.symbol).filter(|p| p.is_finite() && *p > 0.0) else {
+            self.paper_msg = Some(("No valid quote is available for this position".into(), false));
+            return;
+        };
+        if self.paper.quote_is_stale(&pos.symbol, ts, self.stale_threshold_ms.max(1)) {
+            self.paper_msg = Some(("Position quote is stale; wait for a fresh price before resizing".into(), false));
+            return;
+        }
+        if new_qty > pos.qty {
+            let added_notional = (new_qty - pos.qty) * price;
+            let available = self.paper_available();
+            if !added_notional.is_finite() || added_notional > available + 1e-6 {
+                self.paper_msg = Some((
+                    format!(
+                        "Not enough paper buying power: increase needs {} USD, available {} USD",
+                        fmt_price(added_notional.max(0.0), 2),
+                        fmt_price(available, 2)
+                    ),
+                    false,
+                ));
+                return;
+            }
+        }
+        if self.paper.resize_position(id, new_qty, price, ts) {
+            self.paper_msg = Some(("Position volume updated".into(), true));
+            if new_qty < pos.qty {
+                crate::sounds::play(crate::sounds::SoundKind::PositionClosed);
+            }
+            self.mark_dirty();
+            self.toast("Position volume updated");
+        } else {
+            self.paper_msg = Some(("Invalid volume or the new average entry conflicts with SL/TP".into(), false));
+        }
+    }
+
     /// Close every open paper position at its latest known price.
     pub fn close_all_paper(&mut self) {
         let positions = self.paper.positions.clone();
         let ts = self.clock_ms();
         let mut closed = 0usize;
-        for p in positions {
-            if let Some(price) = self.symbol_price(&p.symbol) {
-                if self.paper.close_position(p.id, price, ts) {
+        let mut skipped_stale = 0usize;
+        for pos in positions {
+            if self.paper.quote_is_stale(&pos.symbol, ts, self.stale_threshold_ms.max(1)) {
+                skipped_stale += 1;
+                continue;
+            }
+            if let Some(price) = self
+                .symbol_price(&pos.symbol)
+                .filter(|p| p.is_finite() && *p > 0.0)
+            {
+                if self.paper.close_position(pos.id, price, ts) {
                     closed += 1;
                 }
             }
         }
         if closed > 0 {
+            crate::sounds::play(crate::sounds::SoundKind::PositionClosed);
             self.mark_dirty();
             self.toast(format!(
-                "Closed {closed} paper position{}",
-                if closed == 1 { "" } else { "s" }
+                "Closed {closed} paper position{}{}",
+                if closed == 1 { "" } else { "s" },
+                if skipped_stale > 0 {
+                    format!(" · skipped {skipped_stale} with stale quotes")
+                } else {
+                    String::new()
+                }
             ));
+        } else if skipped_stale > 0 {
+            self.paper_msg = Some((
+                format!("No positions closed: {skipped_stale} quote(s) are stale"),
+                false,
+            ));
+            self.toast("Waiting for fresh prices before closing positions");
         } else {
-            self.toast("No live prices to close positions");
+            self.toast("No fresh live prices available to close positions");
         }
     }
 
@@ -2417,6 +2722,14 @@ impl App {
     /// Reset the paper account while preserving its audit history.
     pub fn reset_paper(&mut self, initial_balance: f64) {
         self.close_all_paper();
+        // Never discard still-open positions when their symbols lack fresh exit quotes.
+        if !self.paper.positions.is_empty() {
+            self.paper_msg = Some((
+                "Account reset cancelled: close all remaining positions after fresh quotes arrive".into(),
+                false,
+            ));
+            return;
+        }
         if !self.paper.reset(initial_balance, now_ms()) {
             self.paper_msg = Some(("Starting balance must be a positive number".into(), false));
             return;
@@ -2435,19 +2748,21 @@ impl App {
     }
 
     pub fn broker_connect(&mut self) {
-        // Save token to keyring if provided
+        // Keep one encrypted token per OANDA environment. Account IDs are
+        // discovered from the provider and selected independently below.
         if !self.broker_token_input.is_empty() {
-            if let Err(e) =
-                CredentialStore::save_token(&self.broker_account_id, &self.broker_token_input)
-            {
+            if let Err(e) = CredentialStore::save_default_token(&self.broker_token_input, self.broker_practice) {
                 self.broker_status = format!("Keyring error: {}", e);
                 return;
             }
         }
-        let token = match CredentialStore::load_token(&self.broker_account_id) {
+        let token = match CredentialStore::load_token_for_environment(
+            &self.broker_account_id,
+            self.broker_practice,
+        ) {
             Ok(Some(t)) => t,
             Ok(None) => {
-                self.broker_status = "No token stored".into();
+                self.broker_status = "No OANDA token stored".into();
                 return;
             }
             Err(e) => {
@@ -2455,6 +2770,34 @@ impl App {
                 return;
             }
         };
+
+        let accounts = match OandaBroker::list_accounts(&token, self.broker_practice) {
+            Ok(accounts) => accounts,
+            Err(e) => {
+                self.broker_connected = false;
+                self.broker_status = format!("Account discovery failed: {}", e);
+                return;
+            }
+        };
+        self.broker_accounts = accounts;
+        if self.broker_account_id.trim().is_empty() {
+            let Some(first) = self.broker_accounts.first().cloned() else {
+                self.broker_status = "No accessible OANDA accounts".into();
+                return;
+            };
+            self.broker_account_id = first;
+        }
+        let Some(selected) = self
+            .broker_accounts
+            .iter()
+            .position(|id| id == &self.broker_account_id)
+        else {
+            self.broker_connected = false;
+            self.broker_status = "Selected account is not accessible with this token".into();
+            return;
+        };
+        self.broker_selected = selected;
+
         let mut broker =
             OandaBroker::new(token, self.broker_account_id.clone(), self.broker_practice);
         match broker.connect() {
@@ -2468,6 +2811,11 @@ impl App {
                 if let Ok(pos) = broker.positions() {
                     self.broker_positions = pos;
                 }
+                if let Ok(trades) = broker.open_trades() { self.broker_open_trades = trades; }
+                if let Ok(orders) = broker.pending_orders() { self.broker_pending_orders = orders; }
+                if let Ok(history) = broker.history() {
+                    self.broker_history = history;
+                }
                 self.broker_token_input.clear();
             }
             Err(e) => {
@@ -2477,12 +2825,209 @@ impl App {
         }
     }
 
+    /// Submit the current ticket to the connected OANDA Practice account.
+    /// Live routing is rejected both here and by the provider adapter.
+    pub fn submit_oanda_practice_order(&mut self) {
+        if self.in_backtest() || self.account_is_backtest() {
+            self.paper_msg = Some(("Backtest orders are never sent to a broker".into(), false));
+            return;
+        }
+        if !self.broker_connected || !self.broker_practice {
+            self.paper_msg = Some(("Connect an OANDA Practice account before sending broker orders.".into(), false));
+            return;
+        }
+        let token = match CredentialStore::load_token_for_environment(&self.broker_account_id, true) {
+            Ok(Some(token)) => token,
+            Ok(None) => { self.paper_msg = Some(("OANDA Practice token is missing. Reconnect from Account.".into(), false)); return; }
+            Err(error) => { self.paper_msg = Some((format!("Could not read broker credential: {error}"), false)); return; }
+        };
+        let quantity_input = match parse_num(&self.paper_qty).filter(|v| v.is_finite() && *v > 0.0) {
+            Some(value) => value,
+            None => { self.paper_msg = Some(("Quantity must be a positive number.".into(), false)); return; }
+        };
+        let contract = PaperContract::new(&self.symbol);
+        let quantity = contract.qty_to_base(quantity_input);
+        let order_type = match self.paper_type {
+            OrderType::Market => BrokerOrderType::Market,
+            OrderType::Limit => BrokerOrderType::Limit,
+            OrderType::Stop => BrokerOrderType::Stop,
+        };
+        let trigger = if self.paper_type == OrderType::Market { None } else {
+            match parse_num(&self.paper_price).filter(|v| v.is_finite() && *v > 0.0) {
+                Some(value) => Some(value),
+                None => { self.paper_msg = Some(("Enter a valid pending-order price.".into(), false)); return; }
+            }
+        };
+        let stop_loss = optional_num(&self.paper_sl);
+        let take_profit = optional_num(&self.paper_tp);
+        let request = OrderRequest {
+            account: BrokerAccountId { provider: "oanda".into(), account_id: self.broker_account_id.clone() },
+            environment: ExecutionEnvironment::Demo,
+            symbol: self.symbol.clone(),
+            side: if self.paper_side == Side::Buy { BrokerSide::Buy } else { BrokerSide::Sell },
+            order_type,
+            quantity,
+            limit_price: trigger,
+            stop_loss,
+            take_profit,
+            time_in_force: if self.paper_type == OrderType::Market { TimeInForce::ImmediateOrCancel } else { TimeInForce::GoodTillCancelled },
+            client_order_id: None,
+        };
+        if let Err(error) = request.validate() {
+            self.paper_msg = Some((error.to_string(), false));
+            return;
+        }
+        let mut broker = OandaBroker::new(token, self.broker_account_id.clone(), true);
+        if let Err(error) = broker.connect() {
+            self.broker_connected = false;
+            self.broker_status = format!("Reconnect required: {error}");
+            self.paper_msg = Some((self.broker_status.clone(), false));
+            return;
+        }
+        match broker.submit_order(request) {
+            Ok(receipt) => {
+                self.paper_msg = Some((format!("OANDA Practice order {} · {} · filled {}", receipt.broker_order_id, receipt.status, fmt_qty(receipt.filled_quantity)), true));
+                self.broker_status = format!("Practice order submitted · {}", receipt.broker_order_id);
+                if let Ok(history) = broker.history() { self.broker_history = history; }
+                if let Ok(positions) = broker.positions() { self.broker_positions = positions; }
+                if let Ok(trades) = broker.open_trades() { self.broker_open_trades = trades; }
+                if let Ok(orders) = broker.pending_orders() { self.broker_pending_orders = orders; }
+                if let Ok(account) = broker.account() { self.broker_balance = account.balance; self.broker_equity = account.equity; }
+            }
+            Err(error) => {
+                self.paper_msg = Some((format!("OANDA rejected order: {error}"), false));
+                self.broker_status = format!("Order failed: {error}");
+            }
+        }
+    }
+
+    fn with_oanda_practice_execution(&self) -> Result<OandaBroker, String> {
+        if !self.broker_connected || !self.broker_practice {
+            return Err("Connect an OANDA Practice account first.".into());
+        }
+        let token = CredentialStore::load_token_for_environment(&self.broker_account_id, true)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "OANDA Practice token is missing.".to_string())?;
+        let mut broker = OandaBroker::new(token, self.broker_account_id.clone(), true);
+        broker.connect().map_err(|e| e.to_string())?;
+        Ok(broker)
+    }
+
+    pub fn oanda_close_trade(&mut self, trade_id: &str) {
+        let result = self.with_oanda_practice_execution().and_then(|mut broker| {
+            let account = BrokerAccountId { provider: "oanda".into(), account_id: self.broker_account_id.clone() };
+            broker.close_position(&account, trade_id).map(|_| ()).map_err(|e| e.to_string())
+        });
+        self.finish_oanda_position_action(result, "Position closed");
+    }
+
+    pub fn oanda_reduce_trade(&mut self, trade_id: &str, quantity: f64) {
+        let result = self.with_oanda_practice_execution().and_then(|mut broker| {
+            let account = BrokerAccountId { provider: "oanda".into(), account_id: self.broker_account_id.clone() };
+            broker.reduce_position(&account, trade_id, quantity).map(|_| ()).map_err(|e| e.to_string())
+        });
+        self.finish_oanda_position_action(result, "Partial close submitted");
+    }
+
+    pub fn oanda_modify_trade_protection(&mut self, trade_id: &str, stop_loss: Option<f64>, take_profit: Option<f64>) {
+        let result = self.with_oanda_practice_execution().and_then(|mut broker| {
+            let account = BrokerAccountId { provider: "oanda".into(), account_id: self.broker_account_id.clone() };
+            broker.modify_position_protection(&account, trade_id, rchart_broker::PositionProtection { stop_loss, take_profit })
+                .map_err(|e| e.to_string())
+        });
+        self.finish_oanda_position_action(result, "Position protection updated");
+    }
+
+    pub fn oanda_replace_pending_order(&mut self, order_id: &str, order_type: &str, side: &str, quantity: f64, price: f64, stop_loss: Option<f64>, take_profit: Option<f64>) {
+        let parsed_type = match order_type {
+            "LIMIT" => Some(rchart_broker::BrokerOrderType::Limit),
+            "STOP" => Some(rchart_broker::BrokerOrderType::Stop),
+            _ => None,
+        };
+        let parsed_side = match side {
+            "BUY" => Some(rchart_broker::BrokerSide::Buy),
+            "SELL" => Some(rchart_broker::BrokerSide::Sell),
+            _ => None,
+        };
+        let (Some(order_type), Some(side)) = (parsed_type, parsed_side) else {
+            self.paper_msg = Some(("Only OANDA LIMIT and STOP orders can be modified.".into(), false));
+            return;
+        };
+        let account = BrokerAccountId { provider: "oanda".into(), account_id: self.broker_account_id.clone() };
+        let request = rchart_broker::OrderRequest {
+            account: account.clone(),
+            environment: rchart_broker::ExecutionEnvironment::Demo,
+            symbol: self.broker_pending_orders.iter().find(|order| order.id == order_id)
+                .map(|order| order.instrument.replace('_', ""))
+                .unwrap_or_default(),
+            side,
+            order_type,
+            quantity,
+            limit_price: Some(price),
+            stop_loss,
+            take_profit,
+            time_in_force: rchart_broker::TimeInForce::GoodTillCancelled,
+            client_order_id: None,
+        };
+        let result = request.validate().map_err(|e| e.to_string()).and_then(|_| {
+            self.with_oanda_practice_execution().and_then(|mut broker| {
+                broker.replace_pending_order(&account, order_id, request).map(|_| ()).map_err(|e| e.to_string())
+            })
+        });
+        match result {
+            Ok(()) => {
+                self.paper_msg = Some(("Pending order replaced successfully".into(), true));
+                if let Ok(mut broker) = self.with_oanda_practice_execution() {
+                    if let Ok(orders) = broker.pending_orders() { self.broker_pending_orders = orders; }
+                    if let Ok(history) = broker.history() { self.broker_history = history; }
+                }
+            }
+            Err(error) => self.paper_msg = Some((format!("OANDA order modification failed: {error}"), false)),
+        }
+    }
+
+    pub fn oanda_cancel_pending_order(&mut self, order_id: &str) {
+        let result = self.with_oanda_practice_execution().and_then(|mut broker| {
+            let account = BrokerAccountId { provider: "oanda".into(), account_id: self.broker_account_id.clone() };
+            broker.cancel_order(&account, order_id).map_err(|e| e.to_string())
+        });
+        match result {
+            Ok(()) => {
+                self.paper_msg = Some(("Pending order cancelled".into(), true));
+                if let Ok(mut broker) = self.with_oanda_practice_execution() {
+                    if let Ok(orders) = broker.pending_orders() { self.broker_pending_orders = orders; }
+                    if let Ok(history) = broker.history() { self.broker_history = history; }
+                }
+            }
+            Err(error) => self.paper_msg = Some((format!("OANDA order cancellation failed: {error}"), false)),
+        }
+    }
+
+    fn finish_oanda_position_action(&mut self, result: Result<(), String>, success: &str) {
+        match result {
+            Ok(()) => {
+                self.paper_msg = Some((success.into(), true));
+                if let Ok(mut broker) = self.with_oanda_practice_execution() {
+                    if let Ok(trades) = broker.open_trades() { self.broker_open_trades = trades; }
+                    if let Ok(orders) = broker.pending_orders() { self.broker_pending_orders = orders; }
+                    if let Ok(positions) = broker.positions() { self.broker_positions = positions; }
+                    if let Ok(history) = broker.history() { self.broker_history = history; }
+                    if let Ok(account) = broker.account() { self.broker_balance = account.balance; self.broker_equity = account.equity; }
+                }
+            }
+            Err(error) => self.paper_msg = Some((format!("OANDA position action failed: {error}"), false)),
+        }
+    }
+
     pub fn broker_disconnect(&mut self) {
         self.broker_connected = false;
         self.broker_status = "Disconnected".into();
         self.broker_balance = 0.0;
         self.broker_equity = 0.0;
         self.broker_positions.clear();
+        self.broker_open_trades.clear();
+        self.broker_pending_orders.clear();
+        self.broker_history.clear();
     }
 
     pub fn broker_delete_token(&mut self) {
@@ -2520,13 +3065,13 @@ impl App {
         if idx >= self.paper_accounts.len() {
             return;
         }
-        if let Ok(v) = self.stale_threshold_input.parse::<i64>().map(|v| v.saturating_mul(1000)) {
+        if let Ok(v) = self.stale_threshold_input.parse::<i64>() {
             self.stale_threshold_ms = v;
         }
-        if let Ok(v) = self.max_risk_input.parse::<f64>().map(|v| v / 100.0) {
+        if let Ok(v) = self.max_risk_input.parse::<f64>() {
             self.max_risk_per_trade = v;
         }
-        if let Ok(v) = self.daily_loss_input.parse::<f64>().map(|v| v / 100.0) {
+        if let Ok(v) = self.daily_loss_input.parse::<f64>() {
             self.daily_loss_limit = v;
         }
         if let Ok(v) = self.margin_call_input.parse::<f64>() {
@@ -2545,13 +3090,13 @@ impl App {
         if !balance.is_finite() || balance <= 0.0 {
             return;
         }
-        if let Ok(v) = self.stale_threshold_input.parse::<i64>().map(|v| v.saturating_mul(1000)) {
+        if let Ok(v) = self.stale_threshold_input.parse::<i64>() {
             self.stale_threshold_ms = v;
         }
-        if let Ok(v) = self.max_risk_input.parse::<f64>().map(|v| v / 100.0) {
+        if let Ok(v) = self.max_risk_input.parse::<f64>() {
             self.max_risk_per_trade = v;
         }
-        if let Ok(v) = self.daily_loss_input.parse::<f64>().map(|v| v / 100.0) {
+        if let Ok(v) = self.daily_loss_input.parse::<f64>() {
             self.daily_loss_limit = v;
         }
         if let Ok(v) = self.margin_call_input.parse::<f64>() {
@@ -2600,7 +3145,7 @@ impl App {
         self.new_workspace_name.clear();
         match kind {
             WorkspaceKind::Chart => {
-                self.right_tab = RightTab::Details;
+                self.right_tab = RightTab::Paper;
                 self.dialog = Dialog::None;
             }
             WorkspaceKind::TradingAccount => {
@@ -2623,8 +3168,10 @@ impl App {
                 }
                 current.symbol = self.symbol.clone();
                 current.timeframe = self.timeframe;
-                current.account_index =
-                    (current.kind == WorkspaceKind::TradingAccount).then_some(self.active_paper);
+                if current.backtest.is_none() {
+                    current.account_index =
+                        (current.kind == WorkspaceKind::TradingAccount).then_some(self.active_paper);
+                }
                 current.chart_type = Some(self.chart_type);
                 current.indicators = self
                     .indicators
@@ -2649,8 +3196,10 @@ impl App {
                 }
                 current.symbol = self.symbol.clone();
                 current.timeframe = self.timeframe;
-                current.account_index =
-                    (current.kind == WorkspaceKind::TradingAccount).then_some(self.active_paper);
+                if current.backtest.is_none() {
+                    current.account_index =
+                        (current.kind == WorkspaceKind::TradingAccount).then_some(self.active_paper);
+                }
                 current.chart_type = Some(self.chart_type);
                 current.indicators = self
                     .indicators
@@ -2743,7 +3292,7 @@ impl App {
         // behaving like a generic chart with a label.
         match target.kind {
             WorkspaceKind::Chart => {
-                self.right_tab = RightTab::Details;
+                self.right_tab = RightTab::Paper;
                 self.dialog = crate::dialogs::Dialog::None;
             }
             WorkspaceKind::TradingAccount => {
@@ -2755,7 +3304,7 @@ impl App {
                 self.dialog = crate::dialogs::Dialog::Backtest;
             }
             WorkspaceKind::StrategyLab => {
-                self.dialog = crate::dialogs::Dialog::Backtest;
+                self.dialog = crate::dialogs::Dialog::StrategyLab;
             }
         }
         self.drawings.next_id = self
@@ -2777,6 +3326,10 @@ impl App {
             return;
         }
         let removed_active = self.active_workspace == Some(idx);
+        if removed_active && self.in_backtest() {
+            self.leave_backtest();
+            self.active_workspace = Some(idx);
+        }
         self.workspaces.remove(idx);
         self.active_workspace = match self.active_workspace {
             None => None,
@@ -2796,6 +3349,15 @@ impl App {
     pub fn delete_paper_account(&mut self, idx: usize) {
         if self.paper_accounts.len() <= 1 || idx >= self.paper_accounts.len() {
             return;
+        }
+        if self.workspaces.iter().any(|w| w.backtest.is_some() && w.account_index == Some(idx)) {
+            self.toast("This account belongs to a backtest workspace; delete that workspace first");
+            return;
+        }
+        for session in self.workspaces.iter_mut().filter_map(|w| w.backtest.as_mut()) {
+            if session.return_account > idx {
+                session.return_account -= 1;
+            }
         }
         self.paper_accounts.remove(idx);
         self.paper_account_names.remove(idx);
@@ -2844,42 +3406,6 @@ pub fn parse_num(s: &str) -> Option<f64> {
 
 pub fn optional_num(s: &str) -> Option<f64> {
     parse_num(s).filter(|v| *v > 0.0)
-}
-
-/// Play a short system notification sound without blocking the market-data loop.
-fn play_alert_sound() {
-    #[cfg(target_os = "linux")]
-    {
-        if std::process::Command::new("canberra-gtk-play")
-            .args(["--id", "bell"])
-            .spawn()
-            .is_ok()
-        {
-            return;
-        }
-        for path in [
-            "/usr/share/sounds/freedesktop/stereo/bell.oga",
-            "/usr/share/sounds/freedesktop/stereo/message.oga",
-        ] {
-            if std::path::Path::new(path).exists()
-                && std::process::Command::new("paplay").arg(path).spawn().is_ok()
-            {
-                return;
-            }
-        }
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let _ = std::process::Command::new("afplay")
-            .arg("/System/Library/Sounds/Ping.aiff")
-            .spawn();
-    }
-    #[cfg(target_os = "windows")]
-    {
-        let _ = std::process::Command::new("powershell")
-            .args(["-NoProfile", "-Command", "[console]::beep(880,180)"])
-            .spawn();
-    }
 }
 
 /// Register the bold family (DejaVu Sans Bold if present on the system, else egui default).
@@ -2972,6 +3498,171 @@ mod tests {
         assert_eq!(forex.base_to_qty(123.456), 123.456);
         assert!(validate_contract_qty(forex.spec.as_ref(), 1.0).is_ok());
     }
+
+    #[test]
+    fn channel_breakout_has_no_false_alarm_on_the_first_update() {
+        let mut state = 0u8;
+        // Price starts outside the channel: no baseline, so no alarm.
+        assert_eq!(channel_breakout(&mut state, None, 110.0, 90.0, 100.0), None);
+        assert_eq!(state & 4, 0);
+        // Still outside with a baseline: it never was inside, so no alarm.
+        assert_eq!(
+            channel_breakout(&mut state, Some(110.0), 111.0, 90.0, 100.0),
+            None
+        );
+    }
+
+    #[test]
+    fn channel_breakout_fires_once_per_excursion_and_survives_boundary_wobble() {
+        let mut state = 0u8;
+        // Inside -> above the upper boundary: one upside alarm.
+        assert_eq!(
+            channel_breakout(&mut state, Some(99.0), 101.0, 90.0, 100.0),
+            Some("upside")
+        );
+        // Staying outside must not repeat the alert.
+        assert_eq!(
+            channel_breakout(&mut state, Some(101.0), 103.0, 90.0, 100.0),
+            None
+        );
+        // Wobbling just across the boundary stays within the hysteresis band,
+        // so it must not re-arm the alert either.
+        assert_eq!(
+            channel_breakout(&mut state, Some(103.0), 99.5, 90.0, 100.0),
+            None
+        );
+        assert_eq!(
+            channel_breakout(&mut state, Some(99.5), 100.5, 90.0, 100.0),
+            None
+        );
+        assert_eq!(
+            channel_breakout(&mut state, Some(100.5), 99.5, 90.0, 100.0),
+            None
+        );
+        assert_eq!(state & 4, 4);
+        // Only a move deep inside the channel re-arms the alert.
+        assert_eq!(
+            channel_breakout(&mut state, Some(99.5), 95.0, 90.0, 100.0),
+            None
+        );
+        assert_eq!(state & 4, 0);
+        assert_eq!(
+            channel_breakout(&mut state, Some(95.0), 101.0, 90.0, 100.0),
+            Some("upside")
+        );
+    }
+
+    #[test]
+    fn channel_breakout_reports_downside_and_zero_width_channels() {
+        let mut state = 0u8;
+        assert_eq!(
+            channel_breakout(&mut state, Some(91.0), 89.0, 90.0, 100.0),
+            Some("downside")
+        );
+        assert_eq!(
+            channel_breakout(&mut state, Some(89.0), 88.0, 90.0, 100.0),
+            None
+        );
+        // Zero-width channel: leaving the line is still a breakout, and any
+        // return to the line re-arms it.
+        let mut state = 0u8;
+        assert_eq!(
+            channel_breakout(&mut state, Some(100.0), 100.5, 100.0, 100.0),
+            Some("upside")
+        );
+        assert_eq!(
+            channel_breakout(&mut state, Some(100.5), 100.0, 100.0, 100.0),
+            None
+        );
+        assert_eq!(
+            channel_breakout(&mut state, Some(100.0), 100.5, 100.0, 100.0),
+            Some("upside")
+        );
+    }
+
+    #[test]
+    fn tp_ladder_quantities_must_fit_the_order_quantity() {
+        assert!(tp_ladder_within_order(1.0, &[]));
+        assert!(tp_ladder_within_order(1.0, &[(110.0, 0.5), (120.0, 0.5)]));
+        assert!(tp_ladder_within_order(1.0, &[(110.0, 0.999_999_9)]));
+        assert!(!tp_ladder_within_order(1.0, &[(110.0, 0.7), (120.0, 0.5)]));
+        assert!(!tp_ladder_within_order(1.0, &[(110.0, f64::NAN)]));
+    }
+}
+
+fn range_candle(ts: i64) -> Candle {
+    Candle {
+        ts,
+        open: 1.0,
+        high: 2.0,
+        low: 0.5,
+        close: 1.5,
+        volume: 10.0,
+    }
+}
+
+#[test]
+fn historical_range_responses_are_isolated_and_stale_results_are_ignored() {
+    let mut backtest = BacktestUiState::default();
+    let mut strategy_lab = BacktestUiState::default();
+    backtest.range_request_id = 1;
+    backtest.range_loading = true;
+    strategy_lab.range_request_id = 1;
+    strategy_lab.range_loading = true;
+
+    apply_backtest_range_msg(
+        &mut strategy_lab,
+        1,
+        "BTCUSDT".into(),
+        Timeframe::H1,
+        Ok(vec![range_candle(1), range_candle(2)]),
+    );
+    assert_eq!(strategy_lab.range_candles.len(), 2);
+    assert_eq!(strategy_lab.range_symbol, "BTCUSDT");
+    assert!(!strategy_lab.range_loading);
+    assert!(backtest.range_loading);
+    assert!(backtest.range_candles.is_empty());
+
+    strategy_lab.range_request_id = 2;
+    strategy_lab.range_loading = true;
+    apply_backtest_range_msg(
+        &mut strategy_lab,
+        1,
+        "BTCUSDT".into(),
+        Timeframe::H1,
+        Err("stale failure".into()),
+    );
+    assert_eq!(strategy_lab.range_candles.len(), 2);
+    assert!(strategy_lab.range_loading);
+    assert!(strategy_lab.range_error.is_none());
+
+    backtest.report = Some(rchart_core::BacktestReport {
+        initial_balance: 100.0,
+        final_balance: 100.0,
+        net_profit: 0.0,
+        return_pct: 0.0,
+        max_drawdown: 0.0,
+        max_drawdown_pct: 0.0,
+        total_trades: 0,
+        winning_trades: 0,
+        losing_trades: 0,
+        win_rate_pct: 0.0,
+        profit_factor: None,
+        equity_curve: Vec::new(),
+        trades: Vec::new(),
+    });
+    apply_backtest_range_msg(
+        &mut backtest,
+        1,
+        "BTCUSDT".into(),
+        Timeframe::H1,
+        Err("API down".into()),
+    );
+    assert!(backtest.report.is_none());
+    assert_eq!(backtest.start_index, 0);
+    assert_eq!(backtest.end_index, 0);
+    assert_eq!(backtest.range_error.as_deref(), Some("API down"));
+    assert_eq!(strategy_lab.range_candles.len(), 2);
 }
 
 // Re-export some core types for convenience in sibling modules.

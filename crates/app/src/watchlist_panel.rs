@@ -27,15 +27,12 @@ fn empty_note(ui: &mut egui::Ui, th: &Theme, text: &str) {
 }
 
 pub fn watchlist(ctx: &Context, app: &mut App) {
-    if app.right_open || app.in_backtest() {
-        return;
-    }
     let th = app.th.clone();
     let frame = Frame::new().fill(th.p.panel).inner_margin(Margin::same(0));
     egui::SidePanel::right("rchart_watchlist")
-        .default_width(220.0)
-        .min_width(185.0)
-        .max_width(320.0)
+        .default_width(184.0)
+        .min_width(160.0)
+        .max_width(230.0)
         .resizable(true)
         .frame(frame)
         .show(ctx, |ui| {
@@ -43,8 +40,8 @@ pub fn watchlist(ctx: &Context, app: &mut App) {
             let full = ui.max_rect();
             ui.painter().line_segment(
                 [
-                    pos2(full.left() + 0.5, full.top()),
-                    pos2(full.left() + 0.5, full.bottom()),
+                    pos2(full.right() - 0.5, full.top()),
+                    pos2(full.right() - 0.5, full.bottom()),
                 ],
                 Stroke::new(1.0, th.p.border),
             );
@@ -238,6 +235,15 @@ pub fn watchlist(ctx: &Context, app: &mut App) {
                             let price_txt = last
                                 .map(|v| fmt_price(v, info.price_decimals()))
                                 .unwrap_or_else(|| "—".to_string());
+                            // The price column is `LAST_COL` wide and ends 12px
+                            // from the row edge; clamp the text to that budget so
+                            // a long price cannot run over the ticker text.
+                            let price_txt = truncate_to_width(
+                                ui.painter(),
+                                &price_txt,
+                                font(12.0, false),
+                                LAST_COL - 2.0,
+                            );
                             ui.painter().text(
                                 pos2(rect.right() - 12.0, rect.center().y),
                                 Align2::RIGHT_CENTER,
@@ -311,4 +317,67 @@ pub fn watchlist(ctx: &Context, app: &mut App) {
 #[allow(dead_code)]
 fn unused_guard(_p: &egui::Painter, _c: Color32) {
     let _ = paint_icon;
+}
+
+/// Compact watchlist content embedded at the top of the right trading dock.
+pub fn watchlist_compact(ui: &mut egui::Ui, app: &mut App, th: &Theme) {
+    if app.in_backtest() {
+        ui.label("Live prices are hidden during a backtest.");
+        return;
+    }
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("WATCHLIST").font(font(10.5, true)).color(th.p.text_faint));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.small_button("+").on_hover_text("Add symbol").clicked() {
+                app.dialog = Dialog::Search;
+                app.search_autofocus = true;
+                app.search_query.clear();
+                app.search_class = "all".to_string();
+            }
+        });
+    });
+    ui.add_space(3.0);
+    ui.add(
+        egui::TextEdit::singleline(&mut app.watch_filter)
+            .hint_text("Filter symbols…")
+            .desired_width(f32::INFINITY),
+    );
+    let query = app.watch_filter.trim().to_ascii_lowercase();
+    egui::ScrollArea::vertical()
+        .id_salt("right_watchlist_compact")
+        .max_height(210.0)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            let symbols = app.watchlist.clone();
+            if symbols.is_empty() {
+                ui.label(egui::RichText::new("Watchlist is empty").color(th.p.text_muted));
+            }
+            for symbol in symbols {
+                let info = symbol_info(&symbol);
+                if !query.is_empty()
+                    && !info.symbol.to_ascii_lowercase().contains(&query)
+                    && !info.ticker().to_ascii_lowercase().contains(&query)
+                    && !info.display.to_ascii_lowercase().contains(&query)
+                {
+                    continue;
+                }
+                let price = app.tickers.get(&symbol).map(|t| t.last);
+                let change = app.tickers.get(&symbol).map(|t| t.change_pct);
+                let selected = app.symbol.eq_ignore_ascii_case(&symbol);
+                let row = ui.horizontal(|ui| {
+                    let response = ui.selectable_label(selected, info.ticker());
+                    if let Some(price) = price.filter(|p| *p > 0.0) {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let color = if change.unwrap_or(0.0) >= 0.0 { th.p.up } else { th.p.down };
+                            ui.label(egui::RichText::new(rchart_core::fmt_price(price, info.price_decimals())).size(10.5).color(color));
+                        });
+                    }
+                    response
+                });
+                if row.inner.clicked() {
+                    let timeframe = app.timeframe;
+                    app.apply_symbol(symbol, timeframe);
+                }
+            }
+        });
 }

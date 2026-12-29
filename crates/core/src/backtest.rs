@@ -315,7 +315,7 @@ pub fn sma_crossover_signals(
             .is_some_and(|v| !v.is_finite() || v <= 0.0 || v >= 1.0)
         || config
             .take_profit_pct
-            .is_some_and(|v| !v.is_finite() || v <= 0.0)
+            .is_some_and(|v| !v.is_finite() || v <= 0.0 || v >= 1.0)
         || !valid_candles(candles)
     {
         return Err(BacktestError::InvalidSignal);
@@ -401,7 +401,7 @@ fn valid_risk(risk: StrategyRiskConfig) -> bool {
             .is_none_or(|p| p.is_finite() && p > 0.0 && p < 1.0)
         && risk
             .take_profit_pct
-            .is_none_or(|p| p.is_finite() && p > 0.0)
+            .is_none_or(|p| p.is_finite() && p > 0.0 && p < 1.0)
 }
 
 /// EMA crossover strategy. A cross is confirmed at close and entered next bar.
@@ -620,6 +620,41 @@ mod tests {
         };
         assert_eq!(
             rsi_reversal_signals(&candles, 14, 70.0, 30.0, risk),
+            Err(BacktestError::InvalidSignal)
+        );
+    }
+
+    #[test]
+    fn strategy_builders_reject_take_profit_at_or_above_100_percent() {
+        let candles = vec![
+            c(1, 10.0, 10.0, 10.0, 10.0),
+            c(2, 9.0, 9.0, 9.0, 9.0),
+            c(3, 8.0, 8.0, 8.0, 8.0),
+            c(4, 9.0, 9.0, 9.0, 9.0),
+        ];
+        let sma = sma_crossover_signals(
+            &candles,
+            SmaCrossConfig {
+                fast_period: 1,
+                slow_period: 2,
+                qty: 1.0,
+                stop_loss_pct: None,
+                take_profit_pct: Some(1.0),
+            },
+        );
+        assert_eq!(sma, Err(BacktestError::InvalidSignal));
+
+        let risk = StrategyRiskConfig {
+            qty: 1.0,
+            stop_loss_pct: None,
+            take_profit_pct: Some(1.0),
+        };
+        assert_eq!(
+            ema_crossover_signals(&candles, 1, 2, risk),
+            Err(BacktestError::InvalidSignal)
+        );
+        assert_eq!(
+            rsi_reversal_signals(&candles, 2, 30.0, 70.0, risk),
             Err(BacktestError::InvalidSignal)
         );
     }
