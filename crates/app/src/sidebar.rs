@@ -626,8 +626,8 @@ fn paper_history_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
             th,
             "No paper activity yet. Orders, fills and account changes will appear here.",
         );
-        return;
     }
+    if !history.is_empty() {
     for fill in history.iter().rev() {
         let (kind, color) = match (fill.kind.as_str(), fill.side) {
             ("balance", _) => ("BALANCE", th.p.accent),
@@ -681,6 +681,50 @@ fn paper_history_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
             pnl_color,
         );
         ui.painter().line_segment([row.left_bottom(), row.right_bottom()], Stroke::new(1.0, th.p.border));
+    }
+    }
+
+    ui.add_space(12.0);
+    ui.horizontal(|ui| {
+        label(ui, "BROKER HISTORY", 10.0, true, th.p.text_faint);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            label(ui, &format!("{} records", app.broker_history.len()), 9.5, false, th.p.text_muted);
+        });
+    });
+    if !app.broker_connected {
+        label(ui, "Connect OANDA from the Account tab to load broker transactions.", 9.5, false, th.p.text_muted);
+    } else if app.broker_history.is_empty() {
+        label(ui, "No broker transactions loaded. Refresh the account from the Account tab.", 9.5, false, th.p.text_muted);
+    } else {
+        let filter_id = Id::new("broker_history_filter");
+        let mut filter = ui.ctx().data(|d| d.get_temp::<String>(filter_id).unwrap_or_default());
+        ui.horizontal(|ui| {
+            label(ui, "Filter", 9.0, false, th.p.text_muted);
+            let response = ui.add_sized([ui.available_width(), 25.0], egui::TextEdit::singleline(&mut filter).hint_text("Symbol, transaction type, ID…"));
+            if response.changed() {
+                ui.ctx().data_mut(|d| d.insert_temp(filter_id, filter.clone()));
+            }
+        });
+        let needle = filter.trim().to_ascii_lowercase();
+        let matching: Vec<&String> = app.broker_history.iter()
+            .filter(|item| needle.is_empty() || item.to_ascii_lowercase().contains(&needle))
+            .collect();
+        label(ui, &format!("{} matching transactions", matching.len()), 9.0, false, th.p.text_faint);
+        for item in matching.iter().take(100) {
+            let width = ui.available_width();
+            let (rect, response) = ui.allocate_exact_size(vec2(width, 31.0), Sense::click());
+            if response.hovered() {
+                ui.painter().rect_filled(rect, CornerRadius::same(2), th.p.selected);
+            }
+            ui.painter().text(
+                pos2(rect.left() + 5.0, rect.center().y),
+                Align2::LEFT_CENTER,
+                item.as_str(),
+                font(9.0, false),
+                th.p.text,
+            );
+            ui.painter().line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0, th.p.border));
+        }
     }
 }
 
