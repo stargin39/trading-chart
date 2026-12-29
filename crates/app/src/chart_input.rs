@@ -23,6 +23,10 @@ pub fn finalize(
         app.draft = None;
         return;
     }
+    if kind.is_polyline() && points.len() < 2 {
+        app.draft = None;
+        return;
+    }
     if points
         .iter()
         .any(|p| !p.ts.is_finite() || !p.price.is_finite() || p.price <= 0.0)

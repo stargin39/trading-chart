@@ -234,3 +234,18 @@ impl Tool {
         }
     }
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn polyline_is_registered_in_the_trend_line_tool_group() {
+        assert_eq!(Tool::ALL.len(), 23);
+        assert!(Tool::ALL.contains(&Tool::Polyline));
+        assert_eq!(Tool::Polyline.drawing_kind(), Some(DrawingKind::Polyline));
+        assert_eq!(ToolGroup::of(Tool::Polyline), ToolGroup::TrendLine);
+        assert!(ToolGroup::TrendLine.tools().contains(&Tool::Polyline));
+    }
+}
