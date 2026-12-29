@@ -408,7 +408,8 @@ pub fn watchlist_compact(ui: &mut egui::Ui, app: &mut App, th: &Theme) {
                             .corner_radius(CornerRadius::same(7))
                             .inner_margin(Margin::symmetric(8, 5))
                             .show(ui, |ui| {
-                                ui.set_min_width(ui.available_width());
+                                let row_width = ui.available_width();
+                                ui.set_min_width(row_width);
                                 ui.horizontal(|ui| {
                                     let response = ui.selectable_label(
                                         selected,
