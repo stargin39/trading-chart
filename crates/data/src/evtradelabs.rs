@@ -267,6 +267,32 @@ fn load_year(symbol: &str, timeframe: &str, year: i32) -> Result<Vec<Candle>, St
     Ok(candles)
 }
 
+/// Start of the target candle containing the requested range start.
+fn aggregation_start_ms(tf: Timeframe, start_ms: i64, needs_aggregation: bool) -> i64 {
+    if needs_aggregation {
+        rchart_core::align_ts(start_ms, tf)
+    } else {
+        start_ms
+    }
+}
+
+/// Whether an aggregated calendar candle is complete at the requested right edge.
+fn aggregated_bucket_is_complete(candle: &Candle, tf: Timeframe, end_ms: i64) -> bool {
+    match tf {
+        Timeframe::W1 => candle.ts + 7 * 86_400_000 <= end_ms,
+        Timeframe::MN1 => {
+            let (year, month, _) = rchart_core::ts_to_ymd(candle.ts);
+            let (next_year, next_month) = if month == 12 {
+                (year + 1, 1)
+            } else {
+                (year, month + 1)
+            };
+            rchart_core::ymd_to_ts(next_year, next_month, 1) <= end_ms
+        }
+        _ => true,
+    }
+}
+
 /// Fetch public historical candles for a UTC range.
 ///
 /// Only complete calendar years are requested: the provider requires an account
@@ -309,11 +335,7 @@ pub fn fetch_klines_range(
     // Fetch from the beginning of the first target bucket, not the user's
     // exact timestamp. Otherwise a range beginning mid-week/month would build
     // a misleading partial W1/MN1 candle from only the days after start_ms.
-    let aggregation_start = if needs_aggregation {
-        rchart_core::align_ts(start_ms, tf)
-    } else {
-        start_ms
-    };
+    let aggregation_start = aggregation_start_ms(tf, start_ms, needs_aggregation);
     let first_year = rchart_core::ts_to_ymd(aggregation_start).0;
     let last_year = rchart_core::ts_to_ymd(effective_end - 1).0;
     let mut candles = Vec::new();
@@ -334,24 +356,7 @@ pub fn fetch_klines_range(
         // Keep only complete target buckets at the right edge. A selected
         // range may begin mid-week/month, but its first candle is still built
         // from the complete source bucket above.
-        match tf {
-            Timeframe::W1 => {
-                const WEEK_MS: i64 = 7 * 86_400_000;
-                candles.retain(|c| c.ts + WEEK_MS <= effective_end);
-            }
-            Timeframe::MN1 => {
-                candles.retain(|c| {
-                    let (year, month, _) = rchart_core::ts_to_ymd(c.ts);
-                    let (next_year, next_month) = if month == 12 {
-                        (year + 1, 1)
-                    } else {
-                        (year, month + 1)
-                    };
-                    rchart_core::ymd_to_ts(next_year, next_month, 1) <= effective_end
-                });
-            }
-            _ => {}
-        }
+        candles.retain(|c| aggregated_bucket_is_complete(c, tf, effective_end));
     }
     if candles.is_empty() {
         return Err(format!(
@@ -370,6 +375,49 @@ pub fn fetch_klines_range(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn range_start_expands_to_full_week_and_month_buckets() {
+        let wednesday = rchart_core::ymd_to_ts(2024, 1, 3) + 12 * 3_600_000;
+        assert_eq!(
+            aggregation_start_ms(Timeframe::W1, wednesday, true),
+            rchart_core::ymd_to_ts(2024, 1, 1)
+        );
+
+        let mid_month = rchart_core::ymd_to_ts(2024, 2, 15);
+        assert_eq!(
+            aggregation_start_ms(Timeframe::MN1, mid_month, true),
+            rchart_core::ymd_to_ts(2024, 2, 1)
+        );
+        assert_eq!(
+            aggregation_start_ms(Timeframe::H1, mid_month, false),
+            mid_month
+        );
+    }
+
+    #[test]
+    fn excludes_incomplete_week_and_month_at_range_end() {
+        let week = Candle {
+            ts: rchart_core::ymd_to_ts(2024, 1, 1),
+            open: 1.0, high: 1.0, low: 1.0, close: 1.0, volume: 1.0,
+        };
+        let month = Candle {
+            ts: rchart_core::ymd_to_ts(2024, 2, 1),
+            ..week
+        };
+        assert!(!aggregated_bucket_is_complete(
+            &week, Timeframe::W1, rchart_core::ymd_to_ts(2024, 1, 5)
+        ));
+        assert!(aggregated_bucket_is_complete(
+            &week, Timeframe::W1, rchart_core::ymd_to_ts(2024, 1, 8)
+        ));
+        assert!(!aggregated_bucket_is_complete(
+            &month, Timeframe::MN1, rchart_core::ymd_to_ts(2024, 2, 29)
+        ));
+        assert!(aggregated_bucket_is_complete(
+            &month, Timeframe::MN1, rchart_core::ymd_to_ts(2024, 3, 1)
+        ));
+    }
 
     #[test]
     fn parses_bid_ask_archive_as_midpoint_utc_candles() {
