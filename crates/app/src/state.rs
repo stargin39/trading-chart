@@ -179,7 +179,7 @@ impl RightTab {
             RightTab::Alerts => "Alerts",
             RightTab::Paper => "Trade",
             RightTab::History => "History",
-            RightTab::Broker => "Account",
+            RightTab::Broker => "Paper Account",
         }
     }
 }
