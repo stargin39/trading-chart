@@ -1430,3 +1430,33 @@ mod tests {
         assert_eq!(countdown_box_top(60.0, 16.0, 2.0, &axis), None);
     }
 }
+
+
+#[cfg(test)]
+mod session_overlay_tests {
+    use super::*;
+
+    #[test]
+    fn london_and_new_york_sessions_follow_daylight_saving_time() {
+        let jan = rchart_core::ymd_to_ts(2026, 1, 15) + 12 * 3_600_000;
+        let jul = rchart_core::ymd_to_ts(2026, 7, 15) + 12 * 3_600_000;
+        assert_eq!(market_session_for_candle(jan), "LONDON");
+        assert_eq!(market_session_for_candle(jul), "LONDON · NEW YORK");
+    }
+
+    #[test]
+    fn session_overlay_marks_weekends_and_asia() {
+        let saturday = rchart_core::ymd_to_ts(2026, 1, 17) + 3 * 3_600_000;
+        let weekday_asia = rchart_core::ymd_to_ts(2026, 1, 15) + 3 * 3_600_000;
+        assert_eq!(market_session_for_candle(saturday), "WEEKEND");
+        assert_eq!(market_session_for_candle(weekday_asia), "TOKYO");
+    }
+
+    #[test]
+    fn dst_transition_dates_are_calendar_correct() {
+        assert_eq!(last_sunday(2026, 3), 29);
+        assert_eq!(last_sunday(2026, 10), 25);
+        assert_eq!(nth_sunday(2026, 3, 2), 8);
+        assert_eq!(nth_sunday(2026, 11, 1), 1);
+    }
+}
