@@ -1506,7 +1506,20 @@ impl App {
     }
 
     pub fn refetch_tickers(&mut self) {
-        let syms = self.watchlist.clone();
+        // Seed prices for every open position and pending order as well as the
+        // visible watchlist. Account P/L must not wait for a chart-symbol change.
+        let mut syms = self.watchlist.clone();
+        for symbol in self
+            .paper
+            .positions
+            .iter()
+            .map(|position| position.symbol.as_str())
+            .chain(self.paper.orders.iter().map(|order| order.symbol.as_str()))
+        {
+            if !syms.iter().any(|known| known.eq_ignore_ascii_case(symbol)) {
+                syms.push(symbol.to_string());
+            }
+        }
         if syms.is_empty() {
             return;
         }
