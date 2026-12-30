@@ -557,51 +557,6 @@ pub fn paint(
         }
     }
 
-    // Intraday session ribbon. Session hours use London/New York DST rules;
-    // daily and higher candles intentionally omit this because they cannot
-    // represent individual intraday sessions.
-    if tf.as_secs() < 86_400 {
-        let ribbon_h = 13.0_f32.min((plot.height() * 0.035).max(0.0));
-        if ribbon_h >= 8.0 {
-            let ribbon = Rect::from_min_max(
-                pos2(plot.left(), plot.bottom() - ribbon_h),
-                pos2(plot.right(), plot.bottom()),
-            );
-            p.rect_filled(ribbon, CornerRadius::same(0), with_alpha(th.p.panel, 0.88));
-            let mut start = i0;
-            while start <= i1 {
-                let label = market_session_for_candle(data[start].ts);
-                let mut end = start;
-                while end < i1 && market_session_for_candle(data[end + 1].ts) == label {
-                    end += 1;
-                }
-                let left = (geom.x(start as f64) - geom.bar_width * 0.5).max(plot.left());
-                let right = (geom.x(end as f64) + geom.bar_width * 0.5).min(plot.right());
-                if right - left >= 38.0 && label != "OFF SESSION" && label != "WEEKEND" {
-                    let rect = Rect::from_min_max(
-                        pos2(left, plot.bottom() - ribbon_h),
-                        pos2(right, plot.bottom()),
-                    );
-                    p.rect_filled(rect, CornerRadius::same(0), with_alpha(session_color(label, th), 0.10));
-                    if right - left >= 64.0 {
-                        p.text(
-                            rect.center(),
-                            Align2::CENTER_CENTER,
-                            label,
-                            font(8.5, true),
-                            session_color(label, th),
-                        );
-                    }
-                }
-                start = end + 1;
-            }
-            p.line_segment(
-                [pos2(plot.left(), plot.bottom() - ribbon_h), pos2(plot.right(), plot.bottom() - ribbon_h)],
-                Stroke::new(0.7, with_alpha(th.p.border, 0.8)),
-            );
-        }
-    }
-
     // ---------------------------------------------------------------- main series
     match app.chart_type {
         ChartType::Line | ChartType::Area => {
@@ -701,6 +656,51 @@ pub fn paint(
     }
 
     // ---------------------------------------------------------------- sub panes
+    // Intraday session ribbon. Session hours use London/New York DST rules;
+    // daily and higher candles intentionally omit this because they cannot
+    // represent individual intraday sessions.
+    if tf.as_secs() < 86_400 {
+        let ribbon_h = 13.0_f32.min((plot.height() * 0.035).max(0.0));
+        if ribbon_h >= 8.0 {
+            let ribbon = Rect::from_min_max(
+                pos2(plot.left(), plot.bottom() - ribbon_h),
+                pos2(plot.right(), plot.bottom()),
+            );
+            p.rect_filled(ribbon, CornerRadius::same(0), with_alpha(th.p.panel, 0.88));
+            let mut start = i0;
+            while start <= i1 {
+                let label = market_session_for_candle(data[start].ts);
+                let mut end = start;
+                while end < i1 && market_session_for_candle(data[end + 1].ts) == label {
+                    end += 1;
+                }
+                let left = (geom.x(start as f64) - geom.bar_width * 0.5).max(plot.left());
+                let right = (geom.x(end as f64) + geom.bar_width * 0.5).min(plot.right());
+                if right - left >= 38.0 && label != "OFF SESSION" && label != "WEEKEND" {
+                    let rect = Rect::from_min_max(
+                        pos2(left, plot.bottom() - ribbon_h),
+                        pos2(right, plot.bottom()),
+                    );
+                    p.rect_filled(rect, CornerRadius::same(0), with_alpha(session_color(label, th), 0.10));
+                    if right - left >= 64.0 {
+                        p.text(
+                            rect.center(),
+                            Align2::CENTER_CENTER,
+                            label,
+                            font(8.5, true),
+                            session_color(label, th),
+                        );
+                    }
+                }
+                start = end + 1;
+            }
+            p.line_segment(
+                [pos2(plot.left(), plot.bottom() - ribbon_h), pos2(plot.right(), plot.bottom() - ribbon_h)],
+                Stroke::new(0.7, with_alpha(th.p.border, 0.8)),
+            );
+        }
+    }
+
     let mut sub_legend_rows: Vec<(Rect, String, Color32, usize)> = Vec::new();
     for sp in &geom.subs {
         let rect = sp.rect;
