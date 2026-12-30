@@ -1,0 +1,10 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=RustChart
+Comment=Free native trading chart
+Exec=rustchart
+Icon=rustchart
+Terminal=false
+Categories=Finance;Utility;
+StartupWMClass=rustchart
