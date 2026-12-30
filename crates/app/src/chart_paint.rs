@@ -19,6 +19,71 @@ use rchart_core::{
 use rchart_data::symbol_info;
 use std::f32::consts::PI;
 
+const DAY_MS: i64 = 86_400_000;
+
+fn weekday_utc(ts: i64) -> i64 {
+    (ts.div_euclid(DAY_MS) + 4).rem_euclid(7)
+}
+
+fn month_days(year: i32, month: u32) -> u32 {
+    let (ny, nm) = if month == 12 { (year + 1, 1) } else { (year, month + 1) };
+    ((rchart_core::ymd_to_ts(ny, nm, 1) - rchart_core::ymd_to_ts(year, month, 1)) / DAY_MS) as u32
+}
+
+fn nth_sunday(year: i32, month: u32, nth: u32) -> u32 {
+    let first = rchart_core::ymd_to_ts(year, month, 1);
+    let first_sunday_offset = (7 - weekday_utc(first)) % 7;
+    1 + first_sunday_offset as u32 + 7 * (nth - 1)
+}
+
+fn last_sunday(year: i32, month: u32) -> u32 {
+    let last = month_days(year, month);
+    let ts = rchart_core::ymd_to_ts(year, month, last);
+    last - weekday_utc(ts) as u32
+}
+
+fn session_dst_flags(ts: i64) -> (bool, bool) {
+    let (year, _, _) = rchart_core::ts_to_ymd(ts);
+    let uk_start = rchart_core::ymd_to_ts(year, 3, last_sunday(year, 3)) + 3_600_000;
+    let uk_end = rchart_core::ymd_to_ts(year, 10, last_sunday(year, 10)) + 3_600_000;
+    // US DST starts at 02:00 EST (07:00 UTC), ends at 02:00 EDT (06:00 UTC).
+    let us_start = rchart_core::ymd_to_ts(year, 3, nth_sunday(year, 3, 2)) + 7 * 3_600_000;
+    let us_end = rchart_core::ymd_to_ts(year, 11, nth_sunday(year, 11, 1)) + 6 * 3_600_000;
+    ((ts >= uk_start && ts < uk_end), (ts >= us_start && ts < us_end))
+}
+
+fn market_session_for_candle(ts: i64, include_weekends: bool) -> &'static str {
+    let day = ts.div_euclid(DAY_MS);
+    let weekday = (day + 4).rem_euclid(7);
+    if !include_weekends && (weekday == 0 || weekday == 6) {
+        return "WEEKEND";
+    }
+    let hour = ts.rem_euclid(DAY_MS) / 3_600_000;
+    let (uk_dst, us_dst) = session_dst_flags(ts);
+    let london_start = if uk_dst { 7 } else { 8 };
+    let ny_start = if us_dst { 12 } else { 13 };
+    let tokyo = (0..9).contains(&hour);
+    let london = (london_start..london_start + 9).contains(&hour);
+    let new_york = (ny_start..ny_start + 9).contains(&hour);
+    match (tokyo, london, new_york) {
+        (true, true, true) => "TOKYO · LONDON · NY",
+        (true, true, false) => "TOKYO · LONDON",
+        (false, true, true) => "LONDON · NEW YORK",
+        (true, false, true) => "TOKYO · NEW YORK",
+        (true, false, false) => "TOKYO",
+        (false, true, false) => "LONDON",
+        (false, false, true) => "NEW YORK",
+        _ => "OFF SESSION",
+    }
+}
+
+fn session_color(label: &str, th: &Theme) -> Color32 {
+    if label.contains("NEW YORK") { with_alpha(th.p.accent, 0.92) }
+    else if label.contains("LONDON") { with_alpha(th.p.up, 0.92) }
+    else if label.contains("TOKYO") { with_alpha(th.p.warning, 0.92) }
+    else { th.p.text_faint }
+}
+
 fn indicator_legend(
     inst: &crate::state::IndicatorInstance,
     idx: usize,
@@ -466,6 +531,32 @@ pub fn paint(
         );
     }
 
+    // ---------------------------------------------------------------- trading days and sessions
+    // Draw UTC trading-day boundaries independently of the selected timeframe.
+    let first_visible = i0.max(1);
+    for i in first_visible..=i1 {
+        let previous_day = data[i - 1].ts.div_euclid(DAY_MS);
+        let current_day = data[i].ts.div_euclid(DAY_MS);
+        if current_day != previous_day {
+            let x = geom.x(i as f64) - geom.bar_width * 0.5;
+            if x >= plot.left() && x <= plot.right() {
+                p.line_segment(
+                    [pos2(x, plot.top()), pos2(x, plot.bottom())],
+                    Stroke::new(1.0, with_alpha(th.p.axis_text, 0.42)),
+                );
+                let (year, month, day) = rchart_core::ts_to_ymd(data[i].ts);
+                let label = format!("{day:02} {month:02} {year}");
+                p.text(
+                    pos2((x + 4.0).min(plot.right() - 4.0), plot.top() + 8.0),
+                    Align2::LEFT_TOP,
+                    label,
+                    font(9.0, true),
+                    with_alpha(th.p.axis_text, 0.72),
+                );
+            }
+        }
+    }
+
     // ---------------------------------------------------------------- main series
     match app.chart_type {
         ChartType::Line | ChartType::Area => {
@@ -565,6 +656,52 @@ pub fn paint(
     }
 
     // ---------------------------------------------------------------- sub panes
+    // Intraday session ribbon. Session hours use London/New York DST rules;
+    // daily and higher candles intentionally omit this because they cannot
+    // represent individual intraday sessions.
+    if tf.as_secs() < 86_400 {
+        let include_weekends = symbol_info(&app.symbol).is_crypto();
+        let ribbon_h = 13.0_f32.min((plot.height() * 0.035).max(0.0));
+        if ribbon_h >= 8.0 {
+            let ribbon = Rect::from_min_max(
+                pos2(plot.left(), plot.bottom() - ribbon_h),
+                pos2(plot.right(), plot.bottom()),
+            );
+            p.rect_filled(ribbon, CornerRadius::same(0), with_alpha(th.p.panel, 0.88));
+            let mut start = i0;
+            while start <= i1 {
+                let label = market_session_for_candle(data[start].ts, include_weekends);
+                let mut end = start;
+                while end < i1 && market_session_for_candle(data[end + 1].ts, include_weekends) == label {
+                    end += 1;
+                }
+                let left = (geom.x(start as f64) - geom.bar_width * 0.5).max(plot.left());
+                let right = (geom.x(end as f64) + geom.bar_width * 0.5).min(plot.right());
+                if right - left >= 38.0 && label != "OFF SESSION" && label != "WEEKEND" {
+                    let rect = Rect::from_min_max(
+                        pos2(left, plot.bottom() - ribbon_h),
+                        pos2(right, plot.bottom()),
+                    );
+                    p.rect_filled(rect, CornerRadius::same(0), with_alpha(session_color(label, th), 0.10));
+                    if right - left >= 64.0 {
+                        p.text(
+                            rect.center(),
+                            Align2::CENTER_CENTER,
+                            label,
+                            font(8.5, true),
+                            session_color(label, th),
+                        );
+                    }
+                }
+                start = end + 1;
+            }
+            p.line_segment(
+                [pos2(plot.left(), plot.bottom() - ribbon_h), pos2(plot.right(), plot.bottom() - ribbon_h)],
+                Stroke::new(0.7, with_alpha(th.p.border, 0.8)),
+            );
+        }
+    }
+
     let mut sub_legend_rows: Vec<(Rect, String, Color32, usize)> = Vec::new();
     for sp in &geom.subs {
         let rect = sp.rect;
@@ -1292,5 +1429,36 @@ mod tests {
         // Axis too small for a box below or above the tag.
         let axis = Rect::from_min_max(pos2(0.0, 50.0), pos2(40.0, 75.0));
         assert_eq!(countdown_box_top(60.0, 16.0, 2.0, &axis), None);
+    }
+}
+
+
+#[cfg(test)]
+mod session_overlay_tests {
+    use super::*;
+
+    #[test]
+    fn london_and_new_york_sessions_follow_daylight_saving_time() {
+        let jan = rchart_core::ymd_to_ts(2026, 1, 15) + 12 * 3_600_000;
+        let jul = rchart_core::ymd_to_ts(2026, 7, 15) + 12 * 3_600_000;
+        assert_eq!(market_session_for_candle(jan, false), "LONDON");
+        assert_eq!(market_session_for_candle(jul, false), "LONDON · NEW YORK");
+    }
+
+    #[test]
+    fn session_overlay_marks_weekends_and_asia() {
+        let saturday = rchart_core::ymd_to_ts(2026, 1, 17) + 3 * 3_600_000;
+        let weekday_asia = rchart_core::ymd_to_ts(2026, 1, 15) + 3 * 3_600_000;
+        assert_eq!(market_session_for_candle(saturday, false), "WEEKEND");
+        assert_eq!(market_session_for_candle(saturday, true), "TOKYO");
+        assert_eq!(market_session_for_candle(weekday_asia, false), "TOKYO");
+    }
+
+    #[test]
+    fn dst_transition_dates_are_calendar_correct() {
+        assert_eq!(last_sunday(2026, 3), 29);
+        assert_eq!(last_sunday(2026, 10), 25);
+        assert_eq!(nth_sunday(2026, 3, 2), 8);
+        assert_eq!(nth_sunday(2026, 11, 1), 1);
     }
 }

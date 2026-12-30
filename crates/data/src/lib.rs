@@ -15,6 +15,7 @@ use std::sync::OnceLock;
 
 pub mod binance;
 pub mod biquote;
+pub mod bybit;
 pub mod evtradelabs;
 pub mod forexsb;
 pub use binance::StreamEvent;
@@ -604,10 +605,56 @@ pub fn fetch_klines_range(
     }
     let info = symbol_info(symbol);
     if info.is_crypto() {
-        binance::fetch_klines_range(symbol, tf, start_ms, end_ms, max_candles)
+        match binance::fetch_klines_range(symbol, tf, start_ms, end_ms, max_candles) {
+            Ok(candles) if crypto_range_covers(&candles, tf, start_ms, end_ms) => Ok(candles),
+            binance_result => {
+                let binance_error = match binance_result {
+                    Ok(candles) => format!(
+                        "Binance returned incomplete history ({} candles)",
+                        candles.len()
+                    ),
+                    Err(error) => error,
+                };
+                bybit::fetch_klines_range(symbol, tf, start_ms, end_ms, max_candles)
+                    .and_then(|candles| {
+                        if crypto_range_covers(&candles, tf, start_ms, end_ms) {
+                            eprintln!("Using Bybit Spot history for {symbol}; Binance range was unavailable or incomplete.");
+                            Ok(candles)
+                        } else {
+                            Err(format!(
+                                "Bybit returned incomplete history ({} candles)",
+                                candles.len()
+                            ))
+                        }
+                    })
+                    .map_err(|bybit_error| {
+                        format!("Binance: {binance_error}. Bybit Spot fallback: {bybit_error}")
+                    })
+            }
+        }
     } else {
         fetch_public_market_range(symbol, tf, start_ms, end_ms, max_candles)
     }
+}
+
+/// Check that a crypto provider returned both ends of a requested range.
+/// Weekly/monthly bars may begin after the exact start timestamp because the
+/// request can fall inside a calendar bucket; the tail may be a forming bar.
+fn crypto_range_covers(candles: &[Candle], tf: Timeframe, start_ms: i64, end_ms: i64) -> bool {
+    let Some(first) = candles.first().map(|c| c.ts) else {
+        return false;
+    };
+    let Some(last) = candles.last().map(|c| c.ts) else {
+        return false;
+    };
+    let bar_ms = tf.as_secs().saturating_mul(1000);
+    let start_tolerance = if matches!(tf, Timeframe::W1 | Timeframe::MN1) {
+        bar_ms
+    } else {
+        0
+    };
+    first <= start_ms.saturating_add(start_tolerance)
+        && last.saturating_add(bar_ms.saturating_mul(2)) >= end_ms
 }
 
 const ARCHIVE_GAP_TOLERANCE_MS: i64 = 8 * 86_400_000;
@@ -897,6 +944,36 @@ pub fn asset_classes() -> Vec<(&'static str, &'static str)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn crypto_range_coverage_accounts_for_calendar_bucket_alignment() {
+        let start = 1_000_000_000_000i64;
+        let end = start + 300 * Timeframe::W1.as_secs() * 1000;
+        assert!(crypto_range_covers(
+            &[candle(start + 6 * 86_400_000, 1.0), candle(end, 2.0)],
+            Timeframe::W1,
+            start,
+            end
+        ));
+        assert!(!crypto_range_covers(
+            &[candle(start + 8 * 86_400_000, 1.0), candle(end, 2.0)],
+            Timeframe::W1,
+            start,
+            end
+        ));
+        assert!(!crypto_range_covers(
+            &[candle(start + 1, 1.0), candle(end, 2.0)],
+            Timeframe::H1,
+            start,
+            end
+        ));
+        assert!(!crypto_range_covers(
+            &[candle(start, 1.0), candle(end - 3 * 3_600_000, 2.0)],
+            Timeframe::H1,
+            start,
+            end
+        ));
+    }
 
     #[test]
     fn only_crypto_with_live_klines_skips_a_recent_rest_refresh() {

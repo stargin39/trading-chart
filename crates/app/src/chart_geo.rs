@@ -165,16 +165,22 @@ pub fn anchor_from_screen(
         let ci = (idx.round() as isize).clamp(0, data.len() as isize - 1) as usize;
         let c = &data[ci];
         let candidates = [c.open, c.high, c.low, c.close];
+        let candle_x = geom.x(ci as f64);
+        let dx = candle_x - px;
         let mut best = c.close;
-        let mut best_d = f32::INFINITY;
+        let mut best_d2 = f32::INFINITY;
         for v in candidates {
-            let d = (geom.y(v) - py).abs();
-            if d < best_d {
-                best_d = d;
+            // Magnet snapping is a screen-space proximity test. Vertical-only
+            // distance can snap to a candle far away horizontally when bars
+            // are wide or the pointer is between candles.
+            let dy = geom.y(v) - py;
+            let d2 = dx * dx + dy * dy;
+            if d2 < best_d2 {
+                best_d2 = d2;
                 best = v;
             }
         }
-        if best_d <= 16.0 {
+        if best_d2 <= 16.0 * 16.0 {
             return ChartPoint {
                 ts: c.ts as f64,
                 price: best,

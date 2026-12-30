@@ -34,6 +34,84 @@ pub fn clamp_position_target(kind: DrawingKind, entry: f64, target: f64) -> f64 
     }
 }
 
+/// Match the horizontal footprint used by Long/Short Position rendering.
+fn position_horizontal_bounds(plot: Rect, x0: f32, x1: f32) -> (f32, f32) {
+    let left = x0.min(x1);
+    let right_edge = x0.max(x1);
+    let right = if right_edge - left < 24.0 {
+        (left + 130.0).min(plot.right())
+    } else {
+        right_edge.min(plot.right())
+    };
+    (left, right)
+}
+
+fn fib_extension_hit_test(point: Pos2, anchors: [Pos2; 3], band: Rect) -> bool {
+    point_seg_dist(point, anchors[0], anchors[1]) <= 7.0
+        || point_seg_dist(point, anchors[1], anchors[2]) <= 7.0
+        || band.expand(6.0).contains(point)
+}
+
+/// Hit-test the actual ellipse rather than its rectangular bounding box.
+/// The tolerance expands the radii in screen-space pixels, keeping the outline easy to grab.
+fn ellipse_hit_test(point: Pos2, rect: Rect, tolerance: f32) -> bool {
+    let center = rect.center();
+    let rx = rect.width() * 0.5;
+    let ry = rect.height() * 0.5;
+
+    if rx <= f32::EPSILON && ry <= f32::EPSILON {
+        return (point - center).length() <= tolerance;
+    }
+    if rx <= f32::EPSILON {
+        return (point.x - center.x).abs() <= tolerance
+            && point.y >= rect.top() - tolerance
+            && point.y <= rect.bottom() + tolerance;
+    }
+    if ry <= f32::EPSILON {
+        return (point.y - center.y).abs() <= tolerance
+            && point.x >= rect.left() - tolerance
+            && point.x <= rect.right() + tolerance;
+    }
+
+    let nx = (point.x - center.x) / (rx + tolerance);
+    let ny = (point.y - center.y) / (ry + tolerance);
+    nx * nx + ny * ny <= 1.0
+}
+
+/// Point-in-triangle test used by filled drawing hit regions.
+fn point_in_triangle(point: Pos2, a: Pos2, b: Pos2, c: Pos2) -> bool {
+    let cross = |p1: Pos2, p2: Pos2, p3: Pos2| {
+        (p2.x - p1.x) * (p3.y - p1.y) - (p2.y - p1.y) * (p3.x - p1.x)
+    };
+    let area = cross(a, b, c);
+    if !area.is_finite() || area.abs() <= 1e-4 {
+        return false;
+    }
+
+    let d1 = cross(a, b, point);
+    let d2 = cross(b, c, point);
+    let d3 = cross(c, a, point);
+    (d1 >= 0.0 && d2 >= 0.0 && d3 >= 0.0)
+        || (d1 <= 0.0 && d2 <= 0.0 && d3 <= 0.0)
+}
+
+/// Test a convex quad as two triangles; works for either anchor direction.
+fn point_in_quad(point: Pos2, quad: [Pos2; 4]) -> bool {
+    let twice_area = (0..4)
+        .map(|i| {
+            let a = quad[i];
+            let b = quad[(i + 1) % 4];
+            a.x * b.y - b.x * a.y
+        })
+        .sum::<f32>();
+    if twice_area.abs() <= 1e-4 {
+        return false;
+    }
+
+    point_in_triangle(point, quad[0], quad[1], quad[2])
+        || point_in_triangle(point, quad[0], quad[2], quad[3])
+}
+
 fn arrow_head(p: &Painter, tip: Pos2, from: Pos2, color: Color32, size: f32) {
     let d = tip - from;
     if d.length() < 1.0 {
@@ -237,34 +315,39 @@ pub fn draw_drawing(
                 let (p0, p1) = (d.points[0], d.points[1]);
                 let (x0, x1) = (sp[0].x, sp[1].x);
                 let dx = p1.price - p0.price;
-                let (l, r) = (x0.min(x1), x0.max(x1));
-                // filled band between the 0 and 1 retracement lines
+                // The channel is a quadrilateral between the 0 and 1 levels.
+                // Keep each price endpoint paired with its own time endpoint;
+                // normalizing x independently would reverse the slope when drawn right-to-left.
                 let y0a = geom.y(p0.price);
                 let y1a = geom.y(p1.price);
                 let y0b = geom.y(p0.price + dx);
                 let y1b = geom.y(p1.price + dx);
-                p.rect_filled(
-                    Rect::from_min_max(pos2(l, y0a.min(y0b)), pos2(r, y1a.max(y1b))),
-                    CornerRadius::same(0),
+                p.add(Shape::convex_polygon(
+                    vec![
+                        pos2(x0, y0a),
+                        pos2(x1, y1a),
+                        pos2(x1, y1b),
+                        pos2(x0, y0b),
+                    ],
                     fill,
-                );
-                // parallel retracement lines offset from the p0->p1 baseline
+                    Stroke::NONE,
+                ));
+                // Parallel retracement lines offset from the p0->p1 baseline.
                 for lvl in FIB_LEVELS {
                     let off = dx * lvl;
                     let ya = geom.y(p0.price + off);
                     let yb = geom.y(p1.price + off);
-                    p.line_segment([pos2(l, ya), pos2(r, yb)], Stroke::new(1.0, color));
+                    p.line_segment([pos2(x0, ya), pos2(x1, yb)], Stroke::new(1.0, color));
                     let price = p0.price + off;
                     let txt = format!("{}  {}", fib_label(lvl), fmt_price(price, dec));
                     p.text(
-                        pos2(l + 4.0, ya.min(yb) - 2.0),
+                        pos2(x0 + 4.0, ya.min(yb) - 2.0),
                         Align2::LEFT_BOTTOM,
                         txt,
                         font(10.5, false),
                         color,
                     );
                 }
-                // baseline
                 p.line_segment([sp[0], sp[1]], Stroke::new(w * 0.9, color));
             }
         }
@@ -425,13 +508,7 @@ pub fn draw_drawing(
                 } else {
                     risk_ps * 2.0
                 };
-                let (x0, x1) = (sp[0].x, sp[1].x);
-                let (l, r0) = (x0.min(x1), x0.max(x1));
-                let r = if r0 - l < 24.0 {
-                    (l + 130.0).min(plot.right())
-                } else {
-                    r0.min(plot.right())
-                };
+                let (l, r) = position_horizontal_bounds(plot, sp[0].x, sp[1].x);
                 let entry_y = geom.y(p0.price);
                 let stop_y = geom.y(p1.price);
                 let target_price = if d.kind == DrawingKind::LongPosition {
@@ -547,13 +624,7 @@ pub fn draw_drawing(
             p.circle_stroke(*q, 4.6, Stroke::new(1.6, color));
         }
         if is_position && sp.len() >= 2 {
-            let left = sp[0].x.min(sp[1].x);
-            let right0 = sp[0].x.max(sp[1].x);
-            let right = if right0 - left < 24.0 {
-                (left + 130.0).min(plot.right())
-            } else {
-                right0.min(plot.right())
-            };
+            let (_, right) = position_horizontal_bounds(plot, sp[0].x, sp[1].x);
             let q = pos2(right, sp[0].y);
             p.rect_filled(
                 Rect::from_center_size(q, vec2(9.0, 9.0)),
@@ -602,13 +673,7 @@ pub fn hit_drawing(
                 }
             }
             if is_position && sp.len() >= 2 {
-                let left = sp[0].x.min(sp[1].x);
-                let right0 = sp[0].x.max(sp[1].x);
-                let right = if right0 - left < 24.0 {
-                    (left + 130.0).min(geom.plot.right())
-                } else {
-                    right0.min(geom.plot.right())
-                };
+                let (_, right) = position_horizontal_bounds(geom.plot, sp[0].x, sp[1].x);
                 if (p - pos2(right, sp[0].y)).length() <= 9.0 {
                     return Some((d.id, Some(3)));
                 }
@@ -656,12 +721,7 @@ pub fn hit_drawing(
                     let edge = point_seg_dist(p, a, b) <= 7.0
                         || point_seg_dist(p, b, c) <= 7.0
                         || point_seg_dist(p, c, a) <= 7.0;
-                    let s1 = (p.x - b.x) * (a.y - b.y) - (a.x - b.x) * (p.y - b.y);
-                    let s2 = (p.x - c.x) * (b.y - c.y) - (b.x - c.x) * (p.y - c.y);
-                    let s3 = (p.x - a.x) * (c.y - a.y) - (c.x - a.x) * (p.y - a.y);
-                    let inside = (s1 >= 0.0 && s2 >= 0.0 && s3 >= 0.0)
-                        || (s1 <= 0.0 && s2 <= 0.0 && s3 <= 0.0);
-                    edge || inside
+                    edge || point_in_triangle(p, a, b, c)
                 } else {
                     false
                 }
@@ -679,9 +739,11 @@ pub fn hit_drawing(
                         top = top.min(y);
                         bot = bot.max(y);
                     }
-                    Rect::from_min_max(pos2(l, top), pos2(r, bot))
-                        .expand(6.0)
-                        .contains(p)
+                    fib_extension_hit_test(
+                        p,
+                        [sp[0], sp[1], sp[2]],
+                        Rect::from_min_max(pos2(l, top), pos2(r, bot)),
+                    )
                 } else {
                     false
                 }
@@ -691,7 +753,9 @@ pub fn hit_drawing(
                     let dy = geom.y(d.points[2].price) - geom.y(d.points[0].price);
                     let (a0, a1) = extend_line(plot, sp[0], sp[1], true);
                     let (b0, b1) = (a0 + vec2(0.0, dy), a1 + vec2(0.0, dy));
-                    point_seg_dist(p, a0, a1) <= 7.0 || point_seg_dist(p, b0, b1) <= 7.0
+                    point_in_quad(p, [a0, a1, b1, b0])
+                        || point_seg_dist(p, a0, a1) <= 7.0
+                        || point_seg_dist(p, b0, b1) <= 7.0
                 } else {
                     false
                 }
@@ -714,28 +778,52 @@ pub fn hit_drawing(
                     false
                 }
             }
-            DrawingKind::Rectangle | DrawingKind::Ellipse => {
+            DrawingKind::Rectangle => {
                 sp.len() >= 2 && Rect::from_two_pos(sp[0], sp[1]).expand(4.0).contains(p)
+            }
+            DrawingKind::Ellipse => {
+                sp.len() >= 2
+                    && ellipse_hit_test(p, Rect::from_two_pos(sp[0], sp[1]), 4.0)
             }
             DrawingKind::FibRetracement => {
                 sp.len() >= 2 && Rect::from_two_pos(sp[0], sp[1]).expand(6.0).contains(p)
             }
-            DrawingKind::FibChannel | DrawingKind::GannFan => {
+            DrawingKind::FibChannel => {
                 if sp.len() >= 2 {
-                    let (l, r) = (sp[0].x.min(sp[1].x), sp[0].x.max(sp[1].x));
-                    let (t, b) = (sp[0].y.min(sp[1].y), sp[0].y.max(sp[1].y));
-                    let near_anchor = sp.iter().any(|q| (*q - p).length() <= 9.0);
-                    // GannFan rays extend rightward past p1; include that extent.
-                    let extend = if d.kind == DrawingKind::GannFan {
-                        (r - l) * 0.6
-                    } else {
-                        0.0
-                    };
-                    (near_anchor
-                        || (p.x >= l - 6.0
-                            && p.x <= r + extend + 6.0
-                            && p.y >= t - 6.0
-                            && p.y <= b + 6.0))
+                    let (p0, p1) = (d.points[0], d.points[1]);
+                    let dx = p1.price - p0.price;
+                    let x0 = sp[0].x;
+                    let x1 = sp[1].x;
+                    let quad = [
+                        pos2(x0, geom.y(p0.price)),
+                        pos2(x1, geom.y(p1.price)),
+                        pos2(x1, geom.y(p1.price + dx)),
+                        pos2(x0, geom.y(p0.price + dx)),
+                    ];
+                    let in_band = point_in_quad(p, quad);
+                    let on_level = FIB_LEVELS.iter().any(|lvl| {
+                        let off = dx * lvl;
+                        point_seg_dist(
+                            p,
+                            pos2(x0, geom.y(p0.price + off)),
+                            pos2(x1, geom.y(p1.price + off)),
+                        ) <= 7.0
+                    });
+                    in_band || on_level || sp.iter().any(|q| (*q - p).length() <= 9.0)
+                } else {
+                    false
+                }
+            }
+            DrawingKind::GannFan => {
+                if sp.len() >= 2 {
+                    let (p0, p1) = (d.points[0], d.points[1]);
+                    let origin = sp[0];
+                    let end_x = sp[1].x + (sp[1].x - sp[0].x) * 0.5;
+                    sp.iter().any(|q| (*q - p).length() <= 9.0)
+                        || GANN_RATIOS.iter().any(|ratio| {
+                            let y = geom.y(gann_price(p0.price, p1.price, *ratio));
+                            point_seg_dist(p, origin, pos2(end_x, y)) <= 7.0
+                        })
                 } else {
                     false
                 }
@@ -762,10 +850,7 @@ pub fn hit_drawing(
                     let y_t = geom.y(target);
                     let y_s = geom.y(d.points[1].price);
                     let y_e = geom.y(d.points[0].price);
-                    let (l, r) = (
-                        sp[0].x.min(sp[1].x),
-                        sp[0].x.max(sp[1].x).max(sp[0].x + 130.0),
-                    );
+                    let (l, r) = position_horizontal_bounds(plot, sp[0].x, sp[1].x);
                     let (t, b) = (y_e.min(y_s).min(y_t), y_e.max(y_s).max(y_t));
                     Rect::from_min_max(pos2(l, t), pos2(r, b)).contains(p)
                 } else {
@@ -786,6 +871,92 @@ pub fn hit_drawing(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn triangle_hit_test_rejects_degenerate_filled_areas() {
+        let a = pos2(20.0, 20.0);
+        let b = pos2(80.0, 80.0);
+        let c = pos2(140.0, 140.0);
+        assert!(!point_in_triangle(pos2(80.0, 20.0), a, b, c));
+        assert!(!point_in_triangle(pos2(80.0, 80.0), a, a, a));
+        assert!(point_in_triangle(
+            pos2(80.0, 60.0),
+            pos2(20.0, 100.0),
+            pos2(140.0, 100.0),
+            pos2(80.0, 20.0),
+        ));
+    }
+
+    #[test]
+    fn quad_hit_test_tracks_fibonacci_channel_band_in_both_directions() {
+        let forward = [
+            pos2(10.0, 100.0),
+            pos2(110.0, 80.0),
+            pos2(110.0, 60.0),
+            pos2(10.0, 80.0),
+        ];
+        assert!(point_in_quad(pos2(60.0, 80.0), forward));
+        assert!(!point_in_quad(pos2(60.0, 40.0), forward));
+
+        let reverse = [forward[1], forward[0], forward[3], forward[2]];
+        assert!(point_in_quad(pos2(60.0, 80.0), reverse));
+        assert!(!point_in_quad(pos2(60.0, 40.0), reverse));
+
+        // A flat channel has no filled area; only its level lines should be selectable.
+        let degenerate = [pos2(10.0, 50.0), pos2(110.0, 50.0), pos2(110.0, 50.0), pos2(10.0, 50.0)];
+        assert!(!point_in_quad(pos2(60.0, 50.0), degenerate));
+    }
+
+    #[test]
+    fn ellipse_hit_test_matches_ellipse_shape_not_its_bounding_box() {
+        let rect = Rect::from_min_max(pos2(10.0, 10.0), pos2(110.0, 70.0));
+
+        assert!(ellipse_hit_test(pos2(60.0, 40.0), rect, 4.0));
+        assert!(ellipse_hit_test(pos2(109.0, 40.0), rect, 4.0));
+        // These points are inside the bounding rectangle but outside the ellipse.
+        assert!(!ellipse_hit_test(pos2(11.0, 11.0), rect, 4.0));
+        assert!(!ellipse_hit_test(pos2(109.0, 69.0), rect, 4.0));
+    }
+
+    #[test]
+    fn ellipse_hit_test_handles_degenerate_shapes() {
+        let horizontal = Rect::from_min_max(pos2(10.0, 20.0), pos2(110.0, 20.0));
+        assert!(ellipse_hit_test(pos2(60.0, 23.0), horizontal, 4.0));
+        assert!(!ellipse_hit_test(pos2(60.0, 30.0), horizontal, 4.0));
+
+        let vertical = Rect::from_min_max(pos2(30.0, 10.0), pos2(30.0, 70.0));
+        assert!(ellipse_hit_test(pos2(33.0, 40.0), vertical, 4.0));
+        assert!(!ellipse_hit_test(pos2(40.0, 40.0), vertical, 4.0));
+
+        let point = Rect::from_min_max(pos2(50.0, 50.0), pos2(50.0, 50.0));
+        assert!(ellipse_hit_test(pos2(53.0, 50.0), point, 4.0));
+        assert!(!ellipse_hit_test(pos2(60.0, 50.0), point, 4.0));
+    }
+
+    #[test]
+    fn fibonacci_extension_projection_legs_are_selectable_outside_the_band() {
+        let anchors = [pos2(10.0, 10.0), pos2(30.0, 30.0), pos2(50.0, 10.0)];
+        let band = Rect::from_min_max(pos2(80.0, 50.0), pos2(160.0, 110.0));
+        assert!(fib_extension_hit_test(pos2(20.0, 20.0), anchors, band));
+        assert!(fib_extension_hit_test(pos2(40.0, 20.0), anchors, band));
+        assert!(!fib_extension_hit_test(pos2(20.0, 70.0), anchors, band));
+    }
+
+    #[test]
+    fn position_hit_bounds_match_rendering_for_reversed_anchor_order() {
+        let plot = Rect::from_min_max(pos2(0.0, 0.0), pos2(500.0, 300.0));
+        let forward = position_horizontal_bounds(plot, 100.0, 110.0);
+        let reverse = position_horizontal_bounds(plot, 110.0, 100.0);
+        assert_eq!(forward, reverse);
+        assert_eq!(forward, (100.0, 230.0));
+    }
+
+    #[test]
+    fn position_hit_bounds_never_extend_past_the_plot_right_edge() {
+        let plot = Rect::from_min_max(pos2(0.0, 0.0), pos2(200.0, 300.0));
+        let bounds = position_horizontal_bounds(plot, 190.0, 195.0);
+        assert_eq!(bounds, (190.0, 200.0));
+    }
 
     #[test]
     fn position_target_stays_on_the_profit_side_of_entry() {
