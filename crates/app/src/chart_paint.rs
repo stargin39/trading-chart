@@ -52,10 +52,10 @@ fn session_dst_flags(ts: i64) -> (bool, bool) {
     ((ts >= uk_start && ts < uk_end), (ts >= us_start && ts < us_end))
 }
 
-fn market_session_for_candle(ts: i64) -> &'static str {
+fn market_session_for_candle(ts: i64, include_weekends: bool) -> &'static str {
     let day = ts.div_euclid(DAY_MS);
     let weekday = (day + 4).rem_euclid(7);
-    if weekday == 0 || weekday == 6 {
+    if !include_weekends && (weekday == 0 || weekday == 6) {
         return "WEEKEND";
     }
     let hour = ts.rem_euclid(DAY_MS) / 3_600_000;
@@ -660,6 +660,7 @@ pub fn paint(
     // daily and higher candles intentionally omit this because they cannot
     // represent individual intraday sessions.
     if tf.as_secs() < 86_400 {
+        let include_weekends = symbol_info(&app.symbol).is_crypto();
         let ribbon_h = 13.0_f32.min((plot.height() * 0.035).max(0.0));
         if ribbon_h >= 8.0 {
             let ribbon = Rect::from_min_max(
@@ -669,9 +670,9 @@ pub fn paint(
             p.rect_filled(ribbon, CornerRadius::same(0), with_alpha(th.p.panel, 0.88));
             let mut start = i0;
             while start <= i1 {
-                let label = market_session_for_candle(data[start].ts);
+                let label = market_session_for_candle(data[start].ts, include_weekends);
                 let mut end = start;
-                while end < i1 && market_session_for_candle(data[end + 1].ts) == label {
+                while end < i1 && market_session_for_candle(data[end + 1].ts, include_weekends) == label {
                     end += 1;
                 }
                 let left = (geom.x(start as f64) - geom.bar_width * 0.5).max(plot.left());
@@ -1440,16 +1441,17 @@ mod session_overlay_tests {
     fn london_and_new_york_sessions_follow_daylight_saving_time() {
         let jan = rchart_core::ymd_to_ts(2026, 1, 15) + 12 * 3_600_000;
         let jul = rchart_core::ymd_to_ts(2026, 7, 15) + 12 * 3_600_000;
-        assert_eq!(market_session_for_candle(jan), "LONDON");
-        assert_eq!(market_session_for_candle(jul), "LONDON · NEW YORK");
+        assert_eq!(market_session_for_candle(jan, false), "LONDON");
+        assert_eq!(market_session_for_candle(jul, false), "LONDON · NEW YORK");
     }
 
     #[test]
     fn session_overlay_marks_weekends_and_asia() {
         let saturday = rchart_core::ymd_to_ts(2026, 1, 17) + 3 * 3_600_000;
         let weekday_asia = rchart_core::ymd_to_ts(2026, 1, 15) + 3 * 3_600_000;
-        assert_eq!(market_session_for_candle(saturday), "WEEKEND");
-        assert_eq!(market_session_for_candle(weekday_asia), "TOKYO");
+        assert_eq!(market_session_for_candle(saturday, false), "WEEKEND");
+        assert_eq!(market_session_for_candle(saturday, true), "TOKYO");
+        assert_eq!(market_session_for_candle(weekday_asia, false), "TOKYO");
     }
 
     #[test]
