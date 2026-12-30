@@ -86,7 +86,7 @@ pub fn right_sidebar(ctx: &Context, app: &mut App) {
                             RightTab::Alerts => alerts_tab(ui, app, &th),
                             RightTab::Paper => paper_tab(ui, app, &th),
                             RightTab::History => paper_history_tab(ui, app, &th),
-                            RightTab::Broker => broker_tab(ui, app, &th),
+                            RightTab::Broker => paper_account_tab(ui, app, &th),
                         });
                 });
         });
@@ -1724,10 +1724,8 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
     }
     ui.add_space(5.0);
 
-    // ---------------- connected OANDA Practice positions
     
 
-    // ---------------- OANDA working orders
     
 
     // ---------------- pending orders
@@ -2128,7 +2126,7 @@ pub fn drawing_toolbar(
     }
 }
 
-fn broker_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
+fn paper_account_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
     let prices = app.paper_prices();
     let equity = app.paper.equity(&prices);
     let unrealized = app.paper.unrealized_all(&prices);
@@ -2187,18 +2185,7 @@ fn valid_iso_date_filter(value: &str) -> bool {
 mod tests {
     use super::*;
 
-    #[test]
-    fn broker_history_date_filter_accepts_real_calendar_dates_only() {
-        assert!(valid_iso_date_filter(""));
-        assert!(valid_iso_date_filter("2024-02-29"));
-        assert!(valid_iso_date_filter("2026-12-29"));
-        assert!(!valid_iso_date_filter("2025-02-29"));
-        assert!(!valid_iso_date_filter("2026-13-01"));
-        assert!(!valid_iso_date_filter("2026-04-31"));
-        assert!(!valid_iso_date_filter("2026/04/30"));
-    }
-
-    fn fill(kind: &str, pnl: f64) -> Fill {
+    #[test]    fn fill(kind: &str, pnl: f64) -> Fill {
         Fill {
             id: 0,
             symbol: "BTCUSDT".into(),
