@@ -86,7 +86,7 @@ pub fn right_sidebar(ctx: &Context, app: &mut App) {
                             RightTab::Alerts => alerts_tab(ui, app, &th),
                             RightTab::Paper => paper_tab(ui, app, &th),
                             RightTab::History => paper_history_tab(ui, app, &th),
-                            RightTab::Broker => broker_tab(ui, app, &th),
+                            RightTab::Broker => paper_account_tab(ui, app, &th),
                         });
                 });
         });
@@ -725,110 +725,6 @@ fn paper_history_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
         ui.painter().line_segment([row.left_bottom(), row.right_bottom()], Stroke::new(1.0, th.p.border));
     }
 
-    ui.add_space(12.0);
-    ui.horizontal(|ui| {
-        label(ui, "BROKER HISTORY", 10.0, true, th.p.text_faint);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            label(ui, &format!("{} records", app.broker_history.len()), 9.5, false, th.p.text_muted);
-        });
-    });
-    if !app.broker_connected {
-        label(ui, "Connect OANDA from the Account tab to load broker transactions.", 9.5, false, th.p.text_muted);
-    } else if app.broker_history.is_empty() {
-        label(ui, "No broker transactions loaded. Refresh the account from the Account tab.", 9.5, false, th.p.text_muted);
-    } else {
-        let filter_id = Id::new("broker_history_filter");
-        let mut filter = ui.ctx().data(|d| d.get_temp::<String>(filter_id).unwrap_or_default());
-        let kind_id = Id::new("broker_history_kind");
-        let mut kind_filter = ui.ctx().data(|d| d.get_temp::<String>(kind_id).unwrap_or_else(|| "All".to_string()));
-        let from_id = Id::new("broker_history_from_date");
-        let to_id = Id::new("broker_history_to_date");
-        let mut from_date = ui.ctx().data(|d| d.get_temp::<String>(from_id).unwrap_or_default());
-        let mut to_date = ui.ctx().data(|d| d.get_temp::<String>(to_id).unwrap_or_default());
-        ui.horizontal(|ui| {
-            label(ui, "Search", 9.0, false, th.p.text_muted);
-            let response = ui.add_sized([ui.available_width(), 25.0], egui::TextEdit::singleline(&mut filter).hint_text("Symbol, transaction type, ID…"));
-            if response.changed() {
-                ui.ctx().data_mut(|d| d.insert_temp(filter_id, filter.clone()));
-            }
-        });
-        ui.horizontal(|ui| {
-            label(ui, "Type", 9.0, false, th.p.text_muted);
-            egui::ComboBox::from_id_salt(kind_id)
-                .selected_text(&kind_filter)
-                .width(ui.available_width())
-                .show_ui(ui, |ui| {
-                    for choice in ["All", "Orders", "Fills", "Financing", "Other"] {
-                        if ui.selectable_value(&mut kind_filter, choice.to_string(), choice).changed() {
-                            ui.ctx().data_mut(|d| d.insert_temp(kind_id, kind_filter.clone()));
-                        }
-                    }
-                });
-        });
-        ui.horizontal(|ui| {
-            label(ui, "From", 9.0, false, th.p.text_muted);
-            let response = ui.add_sized([ui.available_width() * 0.5 - 4.0, 25.0],
-                egui::TextEdit::singleline(&mut from_date).hint_text("YYYY-MM-DD"));
-            if response.changed() { ui.ctx().data_mut(|d| d.insert_temp(from_id, from_date.clone())); }
-            label(ui, "To", 9.0, false, th.p.text_muted);
-            let response = ui.add_sized([ui.available_width(), 25.0],
-                egui::TextEdit::singleline(&mut to_date).hint_text("YYYY-MM-DD"));
-            if response.changed() { ui.ctx().data_mut(|d| d.insert_temp(to_id, to_date.clone())); }
-        });
-        let dates_valid = valid_iso_date_filter(&from_date) && valid_iso_date_filter(&to_date)
-            && (from_date.is_empty() || to_date.is_empty() || from_date <= to_date);
-        ui.horizontal(|ui| {
-            if btn_small(ui, "Clear filters", false, true, th).clicked() {
-                filter.clear(); kind_filter = "All".into(); from_date.clear(); to_date.clear();
-                ui.ctx().data_mut(|d| {
-                    d.insert_temp(filter_id, filter.clone());
-                    d.insert_temp(kind_id, kind_filter.clone());
-                    d.insert_temp(from_id, from_date.clone());
-                    d.insert_temp(to_id, to_date.clone());
-                });
-            }
-            if !dates_valid {
-                label(ui, "Use valid YYYY-MM-DD dates; From must not exceed To.", 9.0, false, th.p.warning);
-            }
-        });
-        let needle = filter.trim().to_ascii_lowercase();
-        let matching: Vec<&rchart_broker::BrokerTransaction> = app.broker_history.iter()
-            .filter(|item| item.matches_filter(&needle))
-            .filter(|item| {
-                if !dates_valid { return false; }
-                let date = item.time.get(0..10).unwrap_or("");
-                (from_date.is_empty() || date >= from_date.as_str())
-                    && (to_date.is_empty() || date <= to_date.as_str())
-            })
-            .filter(|item| {
-                let kind = item.kind.to_ascii_uppercase();
-                match kind_filter.as_str() {
-                    "Orders" => kind.contains("ORDER") && !kind.contains("FILL"),
-                    "Fills" => kind.contains("FILL") || kind.contains("TRADE"),
-                    "Financing" => kind.contains("FINANCING") || kind.contains("INTEREST"),
-                    "Other" => !(kind.contains("ORDER") || kind.contains("FILL") || kind.contains("TRADE") || kind.contains("FINANCING") || kind.contains("INTEREST")),
-                    _ => true,
-                }
-            })
-            .collect();
-        label(ui, &format!("{} matching transactions", matching.len()), 9.0, false, th.p.text_faint);
-        for item in matching.iter().take(100) {
-            let width = ui.available_width();
-            let (rect, response) = ui.allocate_exact_size(vec2(width, 31.0), Sense::click());
-            if response.hovered() {
-                ui.painter().rect_filled(rect, CornerRadius::same(2), th.p.selected);
-            }
-            ui.painter().text(
-                pos2(rect.left() + 5.0, rect.center().y),
-                Align2::LEFT_CENTER,
-                &item.summary(),
-                font(9.0, false),
-                th.p.text,
-            );
-            ui.painter().line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0, th.p.border));
-        }
-    }
-}
 
 fn risk_settings_panel(ui: &mut Ui, app: &mut App, th: &Theme) {
     Frame::new()
@@ -1240,21 +1136,11 @@ pub fn paper_order_ticket(ui: &mut Ui, app: &mut App, th: &Theme) {
         });
     ui.add_space(10.0);
 
-    // ---------------- order form
-    ui.horizontal(|ui| {
-        label(ui, "ROUTE", 10.0, true, th.p.text_faint);
-        if btn_small(ui, "Paper", !app.broker_order_route, true, th).clicked() { app.broker_order_route = false; app.paper_msg = None; }
-        let broker_ready = app.broker_connected && app.broker_practice;
-        if btn_small(ui, "OANDA Practice", app.broker_order_route, true, th).clicked() && broker_ready { app.broker_order_route = true; app.paper_msg = None; }
-        if app.broker_order_route && !broker_ready { app.broker_order_route = false; }
-    });
-    if app.broker_order_route {
-        label(ui, "Demo execution only · OANDA Practice · Live trading is disabled.", 9.5, false, th.p.warning);
-    }
+    // Paper-only order routing.
     let cur_ticker = symbol_info(&app.symbol).ticker().to_string();
     let cur_price = app.current_price();
     ui.horizontal(|ui| {
-        label(ui, if app.broker_order_route { "OANDA PRACTICE ORDER" } else { "PAPER ORDER" }, 10.0, true, th.p.text_faint);
+        label(ui, "PAPER ORDER", 10.0, true, th.p.text_faint);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let px = cur_price
                 .map(|p| fmt_price_auto(p))
@@ -1395,7 +1281,7 @@ pub fn paper_order_ticket(ui: &mut Ui, app: &mut App, th: &Theme) {
             text_field(ui, &mut app.paper_qty, "0.00", 140.0, th);
         });
     });
-    // Paper buying-power presets must never size an OANDA order.
+    // Size presets are calculated only from the selected Paper account.
     let ref_price = if app.paper_type == OrderType::Market {
         if app.paper_market_custom {
             crate::state::parse_num(&app.paper_price).filter(|p| *p > 0.0)
@@ -1407,10 +1293,7 @@ pub fn paper_order_ticket(ui: &mut Ui, app: &mut App, th: &Theme) {
             .filter(|p| *p > 0.0)
             .or(cur_price)
     };
-    if app.broker_order_route {
-        label(ui, "OANDA Practice: enter quantity in broker units. Paper buying-power presets are disabled.", 9.5, false, th.p.warning);
-    } else {
-        ui.horizontal(|ui| {
+    ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
             label(ui, "Size", 11.0, false, th.p.text_faint);
             for (txt, frac) in [("25%", 0.25f64), ("50%", 0.50), ("75%", 0.75), ("Max", 1.0)] {
@@ -1542,9 +1425,7 @@ pub fn paper_order_ticket(ui: &mut Ui, app: &mut App, th: &Theme) {
             &format!("{} USD", fmt_price(est.max(0.0), 2)),
             th,
         );
-        if app.broker_order_route {
-            label(ui, "Broker margin and available funds are not validated here; check OANDA before submitting.", 9.5, false, th.p.warning);
-        } else if est > available + 1e-6 {
+        if est > available + 1e-6 {
             label(ui, "Exceeds Paper buying power", 10.5, false, th.p.down);
         }
     }
@@ -1552,18 +1433,18 @@ pub fn paper_order_ticket(ui: &mut Ui, app: &mut App, th: &Theme) {
     let (btn_col, btn_txt, btn_fg) = if app.paper_side == Side::Buy {
         (
             th.p.buy,
-            format!("Place {} BUY {}", if app.broker_order_route { "OANDA Practice" } else { "paper" }, base),
+            format!("Place paper BUY {}", base),
             Color32::from_rgb(10, 20, 18),
         )
     } else {
         (
             th.p.sell,
-            format!("Place {} SELL {}", if app.broker_order_route { "OANDA Practice" } else { "paper" }, base),
+            format!("Place paper SELL {}", base),
             Color32::WHITE,
         )
     };
     if btn_primary(ui, &btn_txt, btn_col, btn_fg, w, 32.0, true).clicked() {
-        if app.broker_order_route && !app.in_backtest() { app.submit_oanda_practice_order(); } else { app.place_paper_order(); }
+        app.place_paper_order();
     }
     if let Some((msg, ok)) = &app.paper_msg {
         ui.add_space(4.0);
@@ -1843,227 +1724,9 @@ fn paper_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
     }
     ui.add_space(5.0);
 
-    // ---------------- connected OANDA Practice positions
-    if app.broker_connected && app.broker_practice {
-        ui.horizontal(|ui| {
-            label(ui, &format!("OANDA PRACTICE POSITIONS ({})", app.broker_open_trades.len()), 10.0, true, th.p.text_faint);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if btn_small(ui, "Refresh", false, true, th).clicked() { app.broker_connect(); }
-            });
-        });
-        if app.broker_open_trades.is_empty() {
-            label(ui, "No open OANDA Practice trades.", 10.5, false, th.p.text_muted);
-        }
-        let mut close_oanda: Option<String> = None;
-        let mut partial_oanda: Option<(String, f64)> = None;
-        let mut modify_oanda: Option<(String, Option<f64>, Option<f64>)> = None;
-        for trade in app.broker_open_trades.clone() {
-            let long = trade.is_long();
-            let side_color = if long { th.p.buy } else { th.p.sell };
-            let instrument = trade.instrument.replace('_', "");
-            let width = ui.available_width();
-            let (rect, response) = ui.allocate_exact_size(vec2(width, 28.0), Sense::click());
-            if response.hovered() { ui.painter().rect_filled(rect, CornerRadius::same(2), th.p.selected); }
-            let tag = Rect::from_min_size(rect.min + vec2(3.0, 5.5), vec2(38.0, 17.0));
-            ui.painter().rect_filled(tag, CornerRadius::same(3), with_alpha(side_color, 0.18));
-            ui.painter().text(tag.center(), Align2::CENTER_CENTER, if long { "BUY" } else { "SELL" }, font(9.0, true), side_color);
-            ui.painter().text(pos2(rect.left() + 47.0, rect.center().y), Align2::LEFT_CENTER,
-                format!("{}  {}", instrument, fmt_qty(trade.quantity())), font(10.5, true), th.p.text);
-            ui.painter().text(pos2(rect.left() + width * 0.53, rect.center().y), Align2::LEFT_CENTER,
-                fmt_price_auto(trade.entry_price), font(10.0, false), th.p.text_muted);
-            ui.painter().text(pos2(rect.right() - 5.0, rect.center().y), Align2::RIGHT_CENTER,
-                format!("{}{}", if trade.unrealized_pl >= 0.0 { "+" } else { "" }, fmt_price(trade.unrealized_pl, 2)),
-                font(10.5, true), pnl_col(trade.unrealized_pl));
-            ui.painter().line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0, th.p.border));
-            response.on_hover_text(format!("OANDA trade #{} · right-click to manage", trade.id)).context_menu(|ui| {
-                ui.set_min_width(180.0);
-                label(ui, &format!("{} · #{}", instrument, trade.id), 10.5, true, th.p.text);
-                ui.separator();
-                if ui.button("Modify SL / TP").clicked() {
-                    ui.ctx().data_mut(|d| {
-                        d.insert_temp(Id::new(("oanda_sl", trade.id.clone())), trade.stop_loss.map(fmt_price_auto).unwrap_or_default());
-                        d.insert_temp(Id::new(("oanda_tp", trade.id.clone())), trade.take_profit.map(fmt_price_auto).unwrap_or_default());
-                        d.insert_temp(Id::new(("oanda_modify_open", trade.id.clone())), true);
-                    });
-                    ui.close();
-                }
-                if ui.button("Partial close").clicked() {
-                    ui.ctx().data_mut(|d| {
-                        d.insert_temp(Id::new(("oanda_partial_qty", trade.id.clone())), fmt_qty(trade.quantity() * 0.5));
-                        d.insert_temp(Id::new(("oanda_partial_open", trade.id.clone())), true);
-                    });
-                    ui.close();
-                }
-                if ui.button("Close position").clicked() { close_oanda = Some(trade.id.clone()); ui.close(); }
-            });
-            let modify_key = Id::new(("oanda_modify_open", trade.id.clone()));
-            if ui.ctx().data(|d| d.get_temp::<bool>(modify_key).unwrap_or(false)) {
-                let mut sl = ui.ctx().data(|d| d.get_temp::<String>(Id::new(("oanda_sl", trade.id.clone()))).unwrap_or_default());
-                let mut tp = ui.ctx().data(|d| d.get_temp::<String>(Id::new(("oanda_tp", trade.id.clone()))).unwrap_or_default());
-                let mut apply = false; let mut cancel = false;
-                egui::Window::new(format!("OANDA · Modify #{}", trade.id)).id(Id::new(("oanda_modify_window", trade.id.clone())))
-                    .collapsible(false).resizable(false).default_width(330.0).show(ui.ctx(), |ui| {
-                        ui.set_min_width(310.0);
-                        ui.horizontal(|ui| { label(ui, "STOP LOSS", 9.0, true, th.p.text_muted); text_field(ui, &mut sl, "Empty removes SL", 190.0, th); });
-                        ui.horizontal(|ui| { label(ui, "TAKE PROFIT", 9.0, true, th.p.text_muted); text_field(ui, &mut tp, "Empty removes TP", 190.0, th); });
-                        ui.horizontal(|ui| { apply = btn_primary(ui, "Apply", th.p.accent, Color32::WHITE, 100.0, 28.0, true).clicked(); cancel = btn_small(ui, "Cancel", false, true, th).clicked(); });
-                    });
-                ui.ctx().data_mut(|d| { d.insert_temp(Id::new(("oanda_sl", trade.id.clone())), sl.clone()); d.insert_temp(Id::new(("oanda_tp", trade.id.clone())), tp.clone()); });
-                if apply {
-                    let parsed_sl = crate::state::optional_num(&sl); let parsed_tp = crate::state::optional_num(&tp);
-                    if (!sl.trim().is_empty() && parsed_sl.is_none()) || (!tp.trim().is_empty() && parsed_tp.is_none()) {
-                        app.paper_msg = Some(("SL/TP must be valid positive prices.".into(), false));
-                    } else { modify_oanda = Some((trade.id.clone(), parsed_sl, parsed_tp)); ui.ctx().data_mut(|d| d.insert_temp(modify_key, false)); }
-                } else if cancel { ui.ctx().data_mut(|d| d.insert_temp(modify_key, false)); }
-            }
-            let partial_key = Id::new(("oanda_partial_open", trade.id.clone()));
-            if ui.ctx().data(|d| d.get_temp::<bool>(partial_key).unwrap_or(false)) {
-                let mut qty = ui.ctx().data(|d| d.get_temp::<String>(Id::new(("oanda_partial_qty", trade.id.clone()))).unwrap_or_default());
-                let mut apply = false; let mut cancel = false;
-                egui::Window::new(format!("OANDA · Partial close #{}", trade.id)).id(Id::new(("oanda_partial_window", trade.id.clone())))
-                    .collapsible(false).resizable(false).default_width(300.0).show(ui.ctx(), |ui| {
-                        ui.set_min_width(280.0);
-                        label(ui, &format!("Open quantity: {}", fmt_qty(trade.quantity())), 10.0, false, th.p.text_muted);
-                        ui.horizontal(|ui| { label(ui, "CLOSE QTY", 9.0, true, th.p.text_muted); text_field(ui, &mut qty, "Quantity", 130.0, th); });
-                        ui.horizontal(|ui| { apply = btn_primary(ui, "Close amount", th.p.sell, Color32::WHITE, 130.0, 28.0, true).clicked(); cancel = btn_small(ui, "Cancel", false, true, th).clicked(); });
-                    });
-                ui.ctx().data_mut(|d| d.insert_temp(Id::new(("oanda_partial_qty", trade.id.clone())), qty.clone()));
-                if apply {
-                    match crate::state::parse_num(&qty) {
-                        Some(value) if value.is_finite() && value > 0.0 && value < trade.quantity() => {
-                            partial_oanda = Some((trade.id.clone(), value));
-                            ui.ctx().data_mut(|d| d.insert_temp(partial_key, false));
-                        }
-                        _ => app.paper_msg = Some(("Partial-close quantity must be positive and smaller than the open quantity.".into(), false)),
-                    }
-                } else if cancel { ui.ctx().data_mut(|d| d.insert_temp(partial_key, false)); }
-            }
-        }
-        if let Some(id) = close_oanda { app.oanda_close_trade(&id); }
-        if let Some((id, qty)) = partial_oanda { app.oanda_reduce_trade(&id, qty); }
-        if let Some((id, sl, tp)) = modify_oanda { app.oanda_modify_trade_protection(&id, sl, tp); }
-        ui.add_space(6.0);
-    }
+    
 
-    // ---------------- OANDA working orders
-    if app.broker_connected && app.broker_practice {
-        ui.add_space(5.0);
-        ui.horizontal(|ui| {
-            label(ui, &format!("OANDA PENDING ({})", app.broker_pending_orders.len()), 10.0, true, th.p.text_faint);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if btn_small(ui, "Refresh", false, true, th).clicked() { app.broker_connect(); }
-            });
-        });
-        if app.broker_pending_orders.is_empty() {
-            label(ui, "No OANDA working orders.", 9.5, false, th.p.text_muted);
-        }
-        let mut cancel_broker_order: Option<String> = None;
-        let mut edit_broker_order: Option<rchart_broker::BrokerPendingOrder> = None;
-        for order in app.broker_pending_orders.clone() {
-            let width = ui.available_width();
-            let (rect, response) = ui.allocate_exact_size(vec2(width, 27.0), Sense::click());
-            if response.hovered() { ui.painter().rect_filled(rect, CornerRadius::same(2), th.p.selected); }
-            let side_color = if order.side == "BUY" { th.p.buy } else { th.p.sell };
-            ui.painter().text(pos2(rect.left() + 5.0, rect.center().y), Align2::LEFT_CENTER,
-                format!("{}  {}", order.order_type, order.instrument.replace('_', "")), font(9.5, true), side_color);
-            ui.painter().text(pos2(rect.left() + width * 0.55, rect.center().y), Align2::LEFT_CENTER,
-                format!("{} {}", order.side, fmt_qty(order.quantity)), font(9.5, false), th.p.text_muted);
-            ui.painter().text(pos2(rect.right() - 5.0, rect.center().y), Align2::RIGHT_CENTER,
-                order.price.map(fmt_price_auto).unwrap_or_else(|| "—".into()), font(9.5, true), th.p.text);
-            ui.painter().line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0, th.p.border));
-            response.on_hover_text(format!("OANDA order #{} · right-click to manage", order.id)).context_menu(|ui| {
-                label(ui, &format!("{} · #{}", order.instrument, order.id), 10.0, true, th.p.text);
-                ui.separator();
-                if matches!(order.order_type.as_str(), "LIMIT" | "STOP") && ui.button("Modify pending order…").clicked() {
-                    edit_broker_order = Some(order.clone());
-                    ui.close();
-                }
-                if ui.button("Cancel pending order").clicked() {
-                    cancel_broker_order = Some(order.id.clone());
-                    ui.close();
-                }
-            });
-        }
-        if let Some(order) = edit_broker_order {
-            let dialog_id = Id::new(("oanda_edit_pending_order", order.id.clone()));
-            let mut quantity = ui.ctx().data(|d| d.get_temp::<String>(dialog_id.with("quantity")))
-                .unwrap_or_else(|| fmt_qty(order.quantity));
-            let mut price = ui.ctx().data(|d| d.get_temp::<String>(dialog_id.with("price")))
-                .unwrap_or_else(|| order.price.map(fmt_price_auto).unwrap_or_default());
-            let mut stop_loss = ui.ctx().data(|d| d.get_temp::<String>(dialog_id.with("stop_loss")))
-                .unwrap_or_else(|| order.stop_loss.map(fmt_price_auto).unwrap_or_default());
-            let mut take_profit = ui.ctx().data(|d| d.get_temp::<String>(dialog_id.with("take_profit")))
-                .unwrap_or_else(|| order.take_profit.map(fmt_price_auto).unwrap_or_default());
-            let mut open = true;
-            let mut apply = false;
-            let mut cancel_dialog = false;
-            egui::Window::new(format!("Modify OANDA order · #{}", order.id))
-                .id(dialog_id)
-                .open(&mut open)
-                .resizable(false)
-                .default_width(350.0)
-                .show(ui.ctx(), |ui| {
-                    label(ui, &format!("{} · {} {}", order.instrument.replace('_', ""), order.side, order.order_type), 10.0, true, th.p.text_muted);
-                    ui.add_space(6.0);
-                    label(ui, "QUANTITY (BROKER UNITS)", 9.0, true, th.p.text_faint);
-                    ui.text_edit_singleline(&mut quantity);
-                    label(ui, "ENTRY PRICE", 9.0, true, th.p.text_faint);
-                    ui.text_edit_singleline(&mut price);
-                    ui.columns(2, |cols| {
-                        label(&mut cols[0], "STOP LOSS", 9.0, true, th.p.text_faint);
-                        cols[0].text_edit_singleline(&mut stop_loss);
-                        label(&mut cols[1], "TAKE PROFIT", 9.0, true, th.p.text_faint);
-                        cols[1].text_edit_singleline(&mut take_profit);
-                    });
-                    label(ui, "Leave SL/TP blank to remove that protection.", 9.0, false, th.p.text_muted);
-                    ui.add_space(7.0);
-                    ui.horizontal(|ui| {
-                        apply = btn_primary(ui, "Replace order", th.p.accent, Color32::WHITE, 125.0, 28.0, true).clicked();
-                        if btn_small(ui, "Cancel", false, true, th).clicked() { cancel_dialog = true; }
-                    });
-                });
-            if cancel_dialog { open = false; }
-            ui.ctx().data_mut(|d| {
-                d.insert_temp(dialog_id.with("quantity"), quantity.clone());
-                d.insert_temp(dialog_id.with("price"), price.clone());
-                d.insert_temp(dialog_id.with("stop_loss"), stop_loss.clone());
-                d.insert_temp(dialog_id.with("take_profit"), take_profit.clone());
-            });
-            if apply {
-                let parse_optional = |value: &str| {
-                    if value.trim().is_empty() { Some(None) }
-                    else { crate::state::parse_num(value).filter(|v| v.is_finite() && *v > 0.0).map(Some) }
-                };
-                match (
-                    crate::state::parse_num(&quantity),
-                    crate::state::parse_num(&price),
-                    parse_optional(&stop_loss),
-                    parse_optional(&take_profit),
-                ) {
-                    (Some(qty), Some(entry), Some(sl), Some(tp))
-                        if qty.is_finite() && qty > 0.0 && entry.is_finite() && entry > 0.0 => {
-                        app.oanda_replace_pending_order(&order.id, &order.order_type, &order.side, qty, entry, sl, tp);
-                        ui.ctx().data_mut(|d| {
-                            d.remove::<String>(dialog_id.with("quantity"));
-                            d.remove::<String>(dialog_id.with("price"));
-                            d.remove::<String>(dialog_id.with("stop_loss"));
-                            d.remove::<String>(dialog_id.with("take_profit"));
-                        });
-                    }
-                    _ => app.paper_msg = Some(("Enter positive quantity/price values; SL and TP must be blank or positive.".into(), false)),
-                }
-            }
-            if !open {
-                ui.ctx().data_mut(|d| {
-                    d.remove::<String>(dialog_id.with("quantity"));
-                    d.remove::<String>(dialog_id.with("price"));
-                    d.remove::<String>(dialog_id.with("stop_loss"));
-                    d.remove::<String>(dialog_id.with("take_profit"));
-                });
-            }
-        }
-        if let Some(id) = cancel_broker_order { app.oanda_cancel_pending_order(&id); }
-    }
+    
 
     // ---------------- pending orders
     ui.horizontal(|ui| {
@@ -2463,159 +2126,37 @@ pub fn drawing_toolbar(
     }
 }
 
-fn broker_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
-    // Paper is the default execution destination. Broker registration is a
-    // separate flow so credentials do not clutter the account overview.
-    ui.horizontal(|ui| {
-        ui.vertical(|ui| {
-            label(ui, "ACCOUNTS", 11.0, true, th.p.text);
-            label(ui, "Choose the account used for new orders", 10.0, false, th.p.text_muted);
-        });
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if btn_primary(ui, "+ Register broker", th.p.accent, Color32::WHITE, 124.0, 29.0, true).clicked() {
-                app.dialog = Dialog::BrokerRegister;
-            }
-        });
-    });
-    ui.add_space(10.0);
-
+fn paper_account_tab(ui: &mut Ui, app: &mut App, th: &Theme) {
     let prices = app.paper_prices();
     let equity = app.paper.equity(&prices);
     let unrealized = app.paper.unrealized_all(&prices);
-    Frame::new()
-        .fill(th.p.panel_alt)
-        .stroke(Stroke::new(1.0, th.p.accent))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::symmetric(12, 10))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                label(ui, "PAPER ACCOUNT", 11.0, true, th.p.text);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    label(ui, "DEFAULT · ACTIVE", 9.0, true, th.p.up);
-                });
-            });
-            ui.add_space(5.0);
-            let names: Vec<(usize, String)> = app.paper_account_names.iter().enumerate()
-                .map(|(i, n)| (i, n.clone())).collect();
-            egui::ComboBox::from_id_salt("account_paper_selector")
-                .selected_text(app.paper_account_names.get(app.active_paper).cloned().unwrap_or_else(|| "Paper account".into()))
-                .width(ui.available_width())
-                .show_ui(ui, |ui| {
-                    for (i, name) in names {
-                        if ui.selectable_label(i == app.active_paper, name).clicked() && i != app.active_paper {
-                            app.switch_paper_account(i);
-                        }
-                    }
-                });
-            ui.add_space(8.0);
-            ui.columns(2, |cols| {
-                label(&mut cols[0], "BALANCE", 9.0, true, th.p.text_faint);
-                label(&mut cols[1], "EQUITY", 9.0, true, th.p.text_faint);
-                label(&mut cols[0], &fmt_price(app.paper.balance, 2), 17.0, true, th.p.text);
-                label(&mut cols[1], &fmt_price(equity, 2), 17.0, true, if unrealized >= 0.0 { th.p.up } else { th.p.down });
-            });
-            hsep(ui, th);
-            ui.add_space(4.0);
-            kv_colored(ui, "Floating P&L", &signed_money(unrealized), if unrealized >= 0.0 { th.p.up } else { th.p.down }, th);
-            kv(ui, "Open positions", &app.paper.positions.len().to_string(), th);
-            kv(ui, "Pending orders", &app.paper.orders.len().to_string(), th);
-            ui.add_space(5.0);
-            ui.horizontal(|ui| {
-                if btn_small(ui, "+ New Paper account", false, true, th).clicked() {
-                    app.new_paper_account(format!("Paper {}", app.paper_accounts.len() + 1), 10_000.0);
-                }
-                if btn_small(ui, "Open Order Ticket", true, true, th).clicked() {
-                    app.right_tab = RightTab::Paper;
-                    app.dialog = Dialog::OrderTicket;
-                    app.mark_dirty();
-                }
-            });
+    label(ui, "PAPER ACCOUNT", 11.0, true, th.p.text);
+    label(ui, "Simulated trading account · no broker connection", 10.0, false, th.p.text_muted);
+    ui.add_space(10.0);
+    Frame::new().fill(th.p.panel_alt).stroke(Stroke::new(1.0, th.p.accent)).corner_radius(CornerRadius::same(8)).inner_margin(Margin::symmetric(12, 10)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        let names: Vec<(usize, String)> = app.paper_account_names.iter().enumerate().map(|(i, n)| (i, n.clone())).collect();
+        egui::ComboBox::from_id_salt("account_paper_selector").selected_text(app.paper_account_names.get(app.active_paper).cloned().unwrap_or_else(|| "Paper account".into())).width(ui.available_width()).show_ui(ui, |ui| {
+            for (i, name) in names { if ui.selectable_label(i == app.active_paper, name).clicked() && i != app.active_paper { app.switch_paper_account(i); } }
         });
-
-    ui.add_space(12.0);
-    label(ui, "REGISTERED BROKERS", 10.0, true, th.p.text_faint);
-    ui.add_space(4.0);
-    Frame::new()
-        .fill(th.p.panel_alt)
-        .stroke(Stroke::new(1.0, th.p.border))
-        .corner_radius(CornerRadius::same(7))
-        .inner_margin(Margin::symmetric(10, 8))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                label(ui, "OANDA v20", 11.0, true, th.p.text);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    label(ui, if app.broker_connected { "CONNECTED" } else { "NOT CONNECTED" }, 9.0, true, if app.broker_connected { th.p.up } else { th.p.text_muted });
-                });
-            });
-            if app.broker_connected {
-                ui.add_space(4.0);
-                label(ui, if app.broker_practice { "Practice environment" } else { "Live · data only" }, 9.5, false, th.p.text_muted);
-                kv(ui, "Balance", &fmt_price(app.broker_balance, 2), th);
-                kv(ui, "Equity", &fmt_price(app.broker_equity, 2), th);
-                kv(ui, "Open instruments", &app.broker_positions.len().to_string(), th);
-                ui.add_space(4.0);
-                if btn_small(ui, "Refresh account & history", false, true, th).clicked() {
-                    app.broker_connect();
-                }
-                egui::CollapsingHeader::new(format!("Recent broker activity ({})", app.broker_history.len()))
-                    .default_open(false)
-                    .show(ui, |ui| {
-                        if app.broker_history.is_empty() {
-                            label(ui, "No transaction history returned.", 9.5, false, th.p.text_muted);
-                        } else {
-                            for item in app.broker_history.iter().take(12) {
-                                label(ui, &item.summary(), 9.0, false, th.p.text_muted);
-                                hsep(ui, th);
-                            }
-                        }
-                    });
-            }
-            ui.add_space(5.0);
-            egui::CollapsingHeader::new("Connection settings")
-                .default_open(false)
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        label(ui, "Environment", 10.0, false, th.p.text_muted);
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if btn_small(ui, if app.broker_practice { "Practice" } else { "Live" }, true, true, th).clicked() {
-                                app.broker_practice = !app.broker_practice;
-                            }
-                        });
-                    });
-                    if !app.broker_accounts.is_empty() {
-                        let mut selected = app.broker_selected.min(app.broker_accounts.len() - 1);
-                        let selected_label = app.broker_accounts.get(selected).cloned().unwrap_or_else(|| "Select account".into());
-                        let mut changed = false;
-                        egui::ComboBox::from_id_salt("oanda_account_selector")
-                            .selected_text(selected_label)
-                            .width(ui.available_width())
-                            .show_ui(ui, |ui| {
-                                for (index, account_id) in app.broker_accounts.iter().enumerate() {
-                                    changed |= ui.selectable_value(&mut selected, index, account_id).changed();
-                                }
-                            });
-                        if changed {
-                            app.broker_selected = selected;
-                            app.broker_account_id = app.broker_accounts[selected].clone();
-                            app.broker_connect();
-                        }
-                    }
-                    label(ui, "ACCOUNT ID", 9.0, true, th.p.text_faint);
-                    text_field(ui, &mut app.broker_account_id, "Account ID", ui.available_width(), th);
-                    label(ui, "ACCESS TOKEN", 9.0, true, th.p.text_faint);
-                    text_field(ui, &mut app.broker_token_input, "OANDA API token", ui.available_width(), th);
-                    ui.horizontal(|ui| {
-                        if btn_w(ui, "Connect", ui.available_width() * 0.5 - 3.0, false, true, th).clicked() { app.broker_connect(); }
-                        if btn_w(ui, "Disconnect", ui.available_width() * 0.5 - 3.0, false, true, th).clicked() { app.broker_disconnect(); }
-                    });
-                    if btn_small(ui, "Delete saved token", false, true, th).clicked() { app.broker_delete_token(); }
-                    label(ui, &app.broker_status, 9.0, false, th.p.text_muted);
-                });
+        ui.add_space(8.0);
+        ui.columns(2, |cols| {
+            label(&mut cols[0], "BALANCE", 9.0, true, th.p.text_faint);
+            label(&mut cols[1], "EQUITY", 9.0, true, th.p.text_faint);
+            label(&mut cols[0], &fmt_price(app.paper.balance, 2), 17.0, true, th.p.text);
+            label(&mut cols[1], &fmt_price(equity, 2), 17.0, true, if unrealized >= 0.0 { th.p.up } else { th.p.down });
         });
-    ui.add_space(5.0);
-    label(ui, "MT5, cTrader and FIX registration interfaces are planned; live broker routing is not enabled in this build.", 9.0, false, th.p.warning);
+        hsep(ui, th);
+        kv_colored(ui, "Floating P&L", &signed_money(unrealized), if unrealized >= 0.0 { th.p.up } else { th.p.down }, th);
+        kv(ui, "Realized P&L", &signed_money(app.paper.realized_pnl()), th);
+        kv(ui, "Open positions", &app.paper.positions.len().to_string(), th);
+        kv(ui, "Pending orders", &app.paper.orders.len().to_string(), th);
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            if btn_small(ui, "+ New Paper account", false, true, th).clicked() { app.new_paper_account(format!("Paper {}", app.paper_accounts.len() + 1), 10_000.0); }
+            if btn_small(ui, "Open Paper Order", true, true, th).clicked() { app.right_tab = RightTab::Paper; app.dialog = Dialog::OrderTicket; app.mark_dirty(); }
+        });
+    });
 }
 
 fn valid_iso_date_filter(value: &str) -> bool {
@@ -2644,18 +2185,7 @@ fn valid_iso_date_filter(value: &str) -> bool {
 mod tests {
     use super::*;
 
-    #[test]
-    fn broker_history_date_filter_accepts_real_calendar_dates_only() {
-        assert!(valid_iso_date_filter(""));
-        assert!(valid_iso_date_filter("2024-02-29"));
-        assert!(valid_iso_date_filter("2026-12-29"));
-        assert!(!valid_iso_date_filter("2025-02-29"));
-        assert!(!valid_iso_date_filter("2026-13-01"));
-        assert!(!valid_iso_date_filter("2026-04-31"));
-        assert!(!valid_iso_date_filter("2026/04/30"));
-    }
-
-    fn fill(kind: &str, pnl: f64) -> Fill {
+    #[test]    fn fill(kind: &str, pnl: f64) -> Fill {
         Fill {
             id: 0,
             symbol: "BTCUSDT".into(),

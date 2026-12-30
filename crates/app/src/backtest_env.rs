@@ -210,7 +210,6 @@ impl App {
         self.dialog = Dialog::None;
         self.right_open = true;
         self.right_tab = RightTab::Paper;
-        self.broker_order_route = false;
         self.load_history(session.start_ts);
     }
 
