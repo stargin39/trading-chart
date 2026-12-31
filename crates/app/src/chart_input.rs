@@ -398,11 +398,28 @@ pub fn handle(
                     {
                         app.push_undo();
                         undo_pushed = true;
+                        let right_ts = pts[0].ts.max(pts[1].ts);
+                        if pts.len() == 2 {
+                            // Legacy position drawings derive a 2R target at render
+                            // time. Materialize it before adding the width handle so
+                            // the handle remains at the stable anchor index 3.
+                            let risk = (pts[0].price - pts[1].price).abs();
+                            let reward = risk * 2.0;
+                            let target_price = if app.drawings.get(id).is_some_and(|d| d.kind == DrawingKind::LongPosition) {
+                                pts[0].price + reward
+                            } else {
+                                pts[0].price - reward
+                            };
+                            if target_price.is_finite() && target_price > 0.0 {
+                                pts.push(ChartPoint { ts: right_ts, price: target_price });
+                            }
+                        }
                         let width_anchor = ChartPoint {
-                            ts: pts[0].ts.max(pts[1].ts),
+                            ts: right_ts,
                             price: pts[0].price,
                         };
                         if let Some(d) = app.drawings.get_mut(id) {
+                            d.points = pts.clone();
                             d.points.push(width_anchor);
                             pts = d.points.clone();
                         }
