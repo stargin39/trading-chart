@@ -13,6 +13,28 @@ use rchart_core::{
 
 /// Screen-space translation that places the channel's second boundary
 /// through the third anchor while keeping it parallel to the first two anchors.
+/// Test the filled ellipse using the same bounds as the renderer, with a
+/// small screen-space tolerance for selecting its outline.
+fn ellipse_hit(rect: Rect, point: Pos2, tolerance: f32) -> bool {
+    let center = rect.center();
+    let rx = rect.width() * 0.5;
+    let ry = rect.height() * 0.5;
+    if rx <= 1e-4 && ry <= 1e-4 {
+        return (point - center).length() <= tolerance;
+    }
+    if rx <= 1e-4 {
+        return point_seg_dist(point, pos2(center.x, rect.top()), pos2(center.x, rect.bottom()))
+            <= tolerance;
+    }
+    if ry <= 1e-4 {
+        return point_seg_dist(point, pos2(rect.left(), center.y), pos2(rect.right(), center.y))
+            <= tolerance;
+    }
+    let nx = (point.x - center.x).abs() / (rx + tolerance);
+    let ny = (point.y - center.y).abs() / (ry + tolerance);
+    nx * nx + ny * ny <= 1.0
+}
+
 fn parallel_channel_offset(a: Pos2, b: Pos2, third: Pos2) -> Option<egui::Vec2> {
     let base = b - a;
     let len_sq = base.length_sq();
@@ -747,8 +769,11 @@ pub fn hit_drawing(
                     false
                 }
             }
-            DrawingKind::Rectangle | DrawingKind::Ellipse => {
+            DrawingKind::Rectangle => {
                 sp.len() >= 2 && Rect::from_two_pos(sp[0], sp[1]).expand(4.0).contains(p)
+            }
+            DrawingKind::Ellipse => {
+                sp.len() >= 2 && ellipse_hit(Rect::from_two_pos(sp[0], sp[1]), p, 4.0)
             }
             DrawingKind::FibRetracement => {
                 sp.len() >= 2 && Rect::from_two_pos(sp[0], sp[1]).expand(6.0).contains(p)
@@ -829,6 +854,21 @@ pub fn hit_drawing(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ellipse_hit_rejects_empty_bounding_box_corners() {
+        let bounds = Rect::from_min_max(pos2(0.0, 0.0), pos2(100.0, 60.0));
+        assert!(ellipse_hit(bounds, pos2(50.0, 30.0), 4.0));
+        assert!(ellipse_hit(bounds, pos2(50.0, 0.0), 4.0));
+        assert!(!ellipse_hit(bounds, pos2(2.0, 2.0), 4.0));
+    }
+
+    #[test]
+    fn ellipse_hit_handles_degenerate_bounds() {
+        let vertical = Rect::from_min_max(pos2(10.0, 0.0), pos2(10.0, 40.0));
+        assert!(ellipse_hit(vertical, pos2(12.0, 20.0), 4.0));
+        assert!(!ellipse_hit(vertical, pos2(30.0, 20.0), 4.0));
+    }
 
     #[test]
     fn parallel_channel_offset_uses_the_full_perpendicular_vector() {
