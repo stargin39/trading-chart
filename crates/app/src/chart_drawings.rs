@@ -973,6 +973,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn fibonacci_levels_are_sorted_filtered_and_deduplicated() {
+        let settings = rchart_core::FibonacciSettings {
+            levels: vec![0.618, 0.0, 0.5, 0.5, 1.0, -0.2, 1.2, f64::NAN],
+            ..Default::default()
+        };
+        assert_eq!(configured_fib_levels(&settings), vec![0.0, 0.5, 0.618, 1.0]);
+    }
+
+    #[test]
+    fn empty_fibonacci_levels_disable_level_geometry() {
+        let settings = rchart_core::FibonacciSettings {
+            levels: Vec::new(),
+            ..Default::default()
+        };
+        assert!(configured_fib_levels(&settings).is_empty());
+    }
+
+    #[test]
     fn single_point_freehand_marker_is_selectable() {
         let point = pos2(40.0, 60.0);
         assert!(polyline_hit(&[point], pos2(48.0, 60.0), 7.0, 2.0));
