@@ -1961,7 +1961,7 @@ impl App {
 fn drawing_alert_signature(drawing: &Drawing) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    format!("{:?}", drawing.kind).hash(&mut hasher);
+    drawing.kind.hash(&mut hasher);
     drawing.alert_enabled.hash(&mut hasher);
     for point in &drawing.points {
         point.ts.to_bits().hash(&mut hasher);
