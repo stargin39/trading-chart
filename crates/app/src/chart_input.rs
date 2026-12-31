@@ -55,16 +55,26 @@ pub fn finalize(
     if matches!(kind, DrawingKind::LongPosition | DrawingKind::ShortPosition) && points.len() == 2 {
         let entry = points[0];
         let risk = (entry.price - points[1].price).abs();
+        let stop_price = if kind == DrawingKind::LongPosition {
+            entry.price - risk
+        } else {
+            entry.price + risk
+        };
         let target_price = if kind == DrawingKind::LongPosition {
             entry.price + risk * 2.0
         } else {
             entry.price - risk * 2.0
         };
-        // A position is rendered with a 2R target. If that target overflows or
-        // crosses zero (possible for a short on a low-priced instrument), the
-        // drawing would otherwise be stored with two anchors while rendering
-        // an invalid derived target. Reject the malformed position instead.
-        if !risk.is_finite() || risk <= 0.0 || !target_price.is_finite() || target_price <= 0.0 {
+        // A position is rendered with a 2R target. If the derived stop or
+        // target overflows or crosses zero, reject it rather than persisting
+        // invalid price coordinates (notably for low-priced instruments).
+        if !risk.is_finite()
+            || risk <= 0.0
+            || !stop_price.is_finite()
+            || stop_price <= 0.0
+            || !target_price.is_finite()
+            || target_price <= 0.0
+        {
             app.draft = None;
             return;
         }
@@ -72,11 +82,7 @@ pub fn finalize(
         let right_ts = points[0].ts.max(points[1].ts);
         points[0].ts = left_ts;
         points[1].ts = right_ts;
-        points[1].price = if kind == DrawingKind::LongPosition {
-            entry.price - risk
-        } else {
-            entry.price + risk
-        };
+        points[1].price = stop_price;
         points.push(ChartPoint { ts: right_ts, price: target_price });
         points.push(ChartPoint { ts: right_ts, price: entry.price });
     }
