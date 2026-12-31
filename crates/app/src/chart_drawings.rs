@@ -8,7 +8,7 @@ use egui::{
 use rchart_core::{
     fib_extension_price, fib_label, fib_price, fmt_pct, fmt_price, fmt_signed, gann_price,
     measure_info, position_risk_reward, Candle, Drawing, DrawingKind, Timeframe, FIB_EXT_LEVELS,
-    FIB_LEVELS, GANN_RATIOS,
+    GANN_RATIOS,
 };
 
 /// Hit-test a freehand/polyline path, including the single-point marker used by the renderer.
@@ -100,6 +100,20 @@ fn arrow_head(p: &Painter, tip: Pos2, from: Pos2, color: Color32, size: f32) {
     }
 }
 
+
+/// Return valid Fibonacci levels in ascending order, without duplicates.
+fn configured_fib_levels(settings: &rchart_core::FibonacciSettings) -> Vec<f64> {
+    let mut levels: Vec<f64> = settings
+        .levels
+        .iter()
+        .copied()
+        .filter(|level| level.is_finite() && (0.0..=1.0).contains(level))
+        .collect();
+    levels.sort_by(f64::total_cmp);
+    levels.dedup_by(|a, b| (*a - *b).abs() <= f64::EPSILON);
+    levels
+}
+
 pub fn draw_drawing(
     painter: &Painter,
     geom: &Geom,
@@ -108,6 +122,7 @@ pub fn draw_drawing(
     d: &Drawing,
     selected: bool,
     measure_settings: &rchart_core::MeasureSettings,
+    fibonacci_settings: &rchart_core::FibonacciSettings,
     th: &Theme,
 ) {
     if !d.visible
@@ -396,8 +411,14 @@ pub fn draw_drawing(
         DrawingKind::FibRetracement => {
             if sp.len() >= 2 {
                 let (p0, p1) = (d.points[0], d.points[1]);
-                let (l, r) = (sp[0].x.min(sp[1].x), sp[0].x.max(sp[1].x));
-                for win in FIB_LEVELS.windows(2) {
+                let l = sp[0].x.min(sp[1].x);
+                let r = if fibonacci_settings.extend_right {
+                    geom.plot.right()
+                } else {
+                    sp[0].x.max(sp[1].x)
+                };
+                let levels = configured_fib_levels(fibonacci_settings);
+                for win in levels.windows(2) {
                     let ya = geom.y(fib_price(p0.price, p1.price, win[0]));
                     let yb = geom.y(fib_price(p0.price, p1.price, win[1]));
                     p.rect_filled(
@@ -406,18 +427,20 @@ pub fn draw_drawing(
                         with_alpha(color, 0.06),
                     );
                 }
-                for lvl in FIB_LEVELS {
+                for lvl in levels {
                     let price = fib_price(p0.price, p1.price, lvl);
                     let y = geom.y(price);
                     p.line_segment([pos2(l, y), pos2(r, y)], Stroke::new(1.0, color));
-                    let txt = format!("{}  {}", fib_label(lvl), fmt_price(price, dec));
-                    p.text(
-                        pos2(l + 4.0, y - 2.0),
-                        Align2::LEFT_BOTTOM,
-                        txt,
-                        font(10.5, false),
-                        color,
-                    );
+                    if fibonacci_settings.show_prices {
+                        let txt = format!("{}  {}", fib_label(lvl), fmt_price(price, dec));
+                        p.text(
+                            pos2(l + 4.0, y - 2.0),
+                            Align2::LEFT_BOTTOM,
+                            txt,
+                            font(10.5, false),
+                            color,
+                        );
+                    }
                 }
             }
         }
@@ -649,6 +672,7 @@ pub fn hit_drawing(
     drawings: &[Drawing],
     selected: Option<u64>,
     hide: bool,
+    fibonacci_settings: &rchart_core::FibonacciSettings,
     p: Pos2,
 ) -> Option<(u64, Option<usize>)> {
     if hide {
@@ -814,15 +838,35 @@ pub fn hit_drawing(
                 sp.len() >= 2 && ellipse_hit(Rect::from_two_pos(sp[0], sp[1]), p, 4.0)
             }
             DrawingKind::FibRetracement => {
-                sp.len() >= 2 && Rect::from_two_pos(sp[0], sp[1]).expand(6.0).contains(p)
+                if sp.len() >= 2 {
+                    let (p0, p1) = (d.points[0], d.points[1]);
+                    let l = sp[0].x.min(sp[1].x);
+                    let r = if fibonacci_settings.extend_right {
+                        geom.plot.right()
+                    } else {
+                        sp[0].x.max(sp[1].x)
+                    };
+                    sp.iter().any(|q| (*q - p).length() <= 9.0)
+                        || configured_fib_levels(fibonacci_settings).iter().any(|level| {
+                            let y = geom.y(fib_price(p0.price, p1.price, *level));
+                            point_seg_dist(p, pos2(l, y), pos2(r, y)) <= 7.0
+                        })
+                } else {
+                    false
+                }
             }
             DrawingKind::FibChannel => {
                 if sp.len() >= 2 {
                     let (p0, p1) = (d.points[0], d.points[1]);
-                    let (l, r) = (sp[0].x.min(sp[1].x), sp[0].x.max(sp[1].x));
+                    let l = sp[0].x.min(sp[1].x);
+                    let r = if fibonacci_settings.extend_right {
+                        geom.plot.right()
+                    } else {
+                        sp[0].x.max(sp[1].x)
+                    };
                     let delta = p1.price - p0.price;
                     sp.iter().any(|q| (*q - p).length() <= 9.0)
-                        || FIB_LEVELS.iter().any(|level| {
+                        || configured_fib_levels(fibonacci_settings).iter().any(|level| {
                             let offset = delta * level;
                             let a = pos2(l, geom.y(p0.price + offset));
                             let b = pos2(r, geom.y(p1.price + offset));
