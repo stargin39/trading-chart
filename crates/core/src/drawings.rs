@@ -9,7 +9,7 @@ pub struct ChartPoint {
     pub price: f64,
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Hash, Serialize, Deserialize, PartialEq, Eq)]
 pub enum DrawingKind {
     TrendLine,
     Ray,
