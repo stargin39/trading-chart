@@ -699,19 +699,18 @@ pub fn hit_drawing(
             DrawingKind::FibExtension => {
                 if sp.len() >= 3 {
                     let (p0, p1, p2) = (d.points[0], d.points[1], d.points[2]);
-                    let xs = [sp[0].x, sp[1].x, sp[2].x];
-                    let l = xs.iter().cloned().fold(f32::INFINITY, f32::min);
-                    let r = xs.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
-                    let mut top = f32::INFINITY;
-                    let mut bot = f32::NEG_INFINITY;
-                    for lv in FIB_EXT_LEVELS {
-                        let y = geom.y(fib_extension_price(p0.price, p1.price, p2.price, lv));
-                        top = top.min(y);
-                        bot = bot.max(y);
-                    }
-                    Rect::from_min_max(pos2(l, top), pos2(r, bot))
-                        .expand(6.0)
-                        .contains(p)
+                    let l = sp[0].x.min(sp[1].x).min(sp[2].x);
+                    let r = sp[0].x.max(sp[1].x).max(sp[2].x);
+                    // Match the visible geometry: the two projection legs and
+                    // each horizontal Fibonacci extension level. The previous
+                    // bounding-box test selected large empty areas between them.
+                    point_seg_dist(p, sp[0], sp[1]) <= 7.0
+                        || point_seg_dist(p, sp[1], sp[2]) <= 7.0
+                        || FIB_EXT_LEVELS.iter().any(|level| {
+                            let price = fib_extension_price(p0.price, p1.price, p2.price, *level);
+                            let y = geom.y(price);
+                            point_seg_dist(p, pos2(l, y), pos2(r, y)) <= 7.0
+                        })
                 } else {
                     false
                 }
