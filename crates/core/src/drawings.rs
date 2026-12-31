@@ -66,7 +66,10 @@ impl DrawingKind {
     /// Fixed number of anchors (minimum anchors for `Brush`).
     pub fn anchor_count(self) -> usize {
         match self {
-            DrawingKind::TextNote | DrawingKind::HorizontalRay => 1,
+            DrawingKind::TextNote
+            | DrawingKind::HorizontalLine
+            | DrawingKind::HorizontalRay
+            | DrawingKind::VerticalLine => 1,
             DrawingKind::ParallelChannel
             | DrawingKind::Pitchfork
             | DrawingKind::Triangle
@@ -75,8 +78,6 @@ impl DrawingKind {
             DrawingKind::TrendLine
             | DrawingKind::Ray
             | DrawingKind::ExtendedLine
-            | DrawingKind::HorizontalLine
-            | DrawingKind::VerticalLine
             | DrawingKind::Rectangle
             | DrawingKind::Ellipse
             | DrawingKind::FibRetracement
@@ -298,8 +299,6 @@ mod tests {
             TrendLine,
             Ray,
             ExtendedLine,
-            HorizontalLine,
-            VerticalLine,
             Arrow,
             Measure,
             Rectangle,
@@ -315,6 +314,9 @@ mod tests {
         assert_eq!(ShortPosition.anchor_count(), 2);
         assert_eq!(ParallelChannel.anchor_count(), 3);
         assert!(!ParallelChannel.is_polyline());
+        assert_eq!(HorizontalLine.anchor_count(), 1);
+        assert_eq!(HorizontalRay.anchor_count(), 1);
+        assert_eq!(VerticalLine.anchor_count(), 1);
         assert_eq!(TextNote.anchor_count(), 1);
         assert!(!TextNote.is_polyline());
         assert_eq!(Brush.anchor_count(), 2);
