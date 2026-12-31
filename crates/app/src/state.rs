@@ -1826,7 +1826,7 @@ impl App {
                             symbol,
                             fmt_price_auto(level)
                         ));
-                        if drawing.alert_enabled && settings.trend_line.sound {
+                        if settings.trend_line.sound {
                             play_sound = true;
                         }
                     }
@@ -1844,6 +1844,9 @@ impl App {
                             symbol,
                             fmt_price_auto(last)
                         ));
+                        if settings.trend_line.sound {
+                            play_sound = true;
+                        }
                     }
                     if crossed {
                         *state |= 2;
@@ -1862,7 +1865,7 @@ impl App {
                             symbol,
                             fmt_price_auto(level)
                         ));
-                        if drawing.alert_enabled && settings.horizontal_line.sound {
+                        if settings.horizontal_line.sound {
                             play_sound = true;
                         }
                     }
@@ -1892,7 +1895,7 @@ impl App {
                             symbol,
                             fmt_price_auto(b)
                         ));
-                        if drawing.alert_enabled && settings.channel.sound {
+                        if settings.channel.sound {
                             play_sound = true;
                         }
                     }
@@ -1927,6 +1930,9 @@ impl App {
                                 direction,
                                 fmt_price_auto(last)
                             ));
+                            if settings.channel.sound {
+                                play_sound = true;
+                            }
                         }
                     }
                 }
