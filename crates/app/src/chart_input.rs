@@ -387,6 +387,7 @@ pub fn handle(
                     .map(|d| (d.locked, d.points.clone()))
                     .unwrap_or((true, Vec::new()));
                 if !locked && !pts.is_empty() {
+                    let mut undo_pushed = false;
                     if handle == Some(3)
                         && matches!(
                             app.drawings.get(id).map(|d| d.kind),
@@ -396,6 +397,7 @@ pub fn handle(
                         && pts.len() >= 2
                     {
                         app.push_undo();
+                        undo_pushed = true;
                         let width_anchor = ChartPoint {
                             ts: pts[0].ts.max(pts[1].ts),
                             price: pts[0].price,
@@ -410,7 +412,7 @@ pub fn handle(
                         handle,
                         start: ptr,
                         orig: pts,
-                        moved: false,
+                        moved: undo_pushed,
                     });
                     app.drag_range = Some((geom.pmin, geom.pmax));
                 }
@@ -440,6 +442,12 @@ pub fn handle(
             let dx = ptr.x - drag.start.x;
             let dy = ptr.y - drag.start.y;
             if dx.abs() > 0.01 || dy.abs() > 0.01 {
+                if !drag.moved {
+                    // Capture the pre-drag drawing exactly once so one Undo
+                    // restores the entire handle/body move.
+                    app.push_undo();
+                    drag.moved = true;
+                }
                 let h = drag.handle;
                 let orig = drag.orig.clone();
                 let mut moved = false;
