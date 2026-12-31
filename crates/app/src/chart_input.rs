@@ -480,7 +480,6 @@ pub fn handle(
                             continue;
                         }
                         let ox = geom.x(ts_to_index(data, o.ts, tf));
-                        let oy = geom.y(o.price);
                         let is_position = matches!(
                             d.kind,
                             DrawingKind::LongPosition | DrawingKind::ShortPosition
@@ -488,6 +487,20 @@ pub fn handle(
                         let is_position_handle = is_position && hh.is_some();
                         let is_position_target = is_position_handle && hh == Some(2);
                         let is_position_width = is_position_handle && hh == Some(3);
+                        // Hit-testing/rendering normalize legacy target anchors to
+                        // the profit side. Drag from that same visible coordinate,
+                        // otherwise the first movement jumps by the stored-anchor offset.
+                        let oy = if is_position_target && d.points.len() >= 3 {
+                            let reward = (d.points[2].price - d.points[0].price).abs();
+                            let target = if d.kind == DrawingKind::LongPosition {
+                                d.points[0].price + reward
+                            } else {
+                                d.points[0].price - reward
+                            };
+                            geom.y(target)
+                        } else {
+                            geom.y(o.price)
+                        };
                         let nx = if is_position_width {
                             ptr.x.clamp(plot.left(), plot.right())
                         } else if is_position_handle {
