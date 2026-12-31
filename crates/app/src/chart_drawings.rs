@@ -11,6 +11,20 @@ use rchart_core::{
     FIB_LEVELS, GANN_RATIOS,
 };
 
+/// Screen-space translation that places the channel's second boundary
+/// through the third anchor while keeping it parallel to the first two anchors.
+fn parallel_channel_offset(a: Pos2, b: Pos2, third: Pos2) -> Option<egui::Vec2> {
+    let base = b - a;
+    let len_sq = base.length_sq();
+    if !len_sq.is_finite() || len_sq <= 1e-6 {
+        return None;
+    }
+    let t = (third - a).dot(base) / len_sq;
+    let projection = a + base * t;
+    let offset = third - projection;
+    (offset.x.is_finite() && offset.y.is_finite()).then_some(offset)
+}
+
 pub fn screen_pts(geom: &Geom, data: &[Candle], tf: Timeframe, d: &Drawing) -> Vec<Pos2> {
     d.points
         .iter()
@@ -204,21 +218,14 @@ pub fn draw_drawing(
         }
         DrawingKind::ParallelChannel => {
             if sp.len() >= 3 {
-                let base = sp[1] - sp[0];
-                let base_len_sq = base.length_sq();
-                if base_len_sq > 1e-6 {
-                    // Offset the parallel boundary by the full 2D vector from
-                    // the baseline to the third anchor's perpendicular projection.
-                    let t = (sp[2] - sp[0]).dot(base) / base_len_sq;
-                    let projection = sp[0] + base * t;
-                    let offset = sp[2] - projection;
+                if let Some(offset) = parallel_channel_offset(sp[0], sp[1], sp[2]) {
                     let (a0, a1) = extend_line(plot, sp[0], sp[1], true);
                     let (b0, b1) = (a0 + offset, a1 + offset);
-                p.add(Shape::convex_polygon(
-                    vec![a0, a1, b1, b0],
-                    fill,
-                    Stroke::NONE,
-                ));
+                    p.add(Shape::convex_polygon(
+                        vec![a0, a1, b1, b0],
+                        fill,
+                        Stroke::NONE,
+                    ));
                     p.line_segment([a0, a1], stroke);
                     p.line_segment([b0, b1], stroke);
                 }
@@ -696,12 +703,7 @@ pub fn hit_drawing(
             }
             DrawingKind::ParallelChannel => {
                 if sp.len() >= 3 {
-                    let base = sp[1] - sp[0];
-                    let base_len_sq = base.length_sq();
-                    if base_len_sq > 1e-6 {
-                        let t = (sp[2] - sp[0]).dot(base) / base_len_sq;
-                        let projection = sp[0] + base * t;
-                        let offset = sp[2] - projection;
+                    if let Some(offset) = parallel_channel_offset(sp[0], sp[1], sp[2]) {
                         let (a0, a1) = extend_line(plot, sp[0], sp[1], true);
                         let (b0, b1) = (a0 + offset, a1 + offset);
                         point_seg_dist(p, a0, a1) <= 7.0
@@ -803,6 +805,27 @@ pub fn hit_drawing(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parallel_channel_offset_uses_the_full_perpendicular_vector() {
+        let a = pos2(10.0, 10.0);
+        let b = pos2(30.0, 20.0);
+        // This point is 10 px perpendicular to the baseline and not
+        // vertically aligned with either baseline anchor.
+        let third = pos2(20.0, 30.0);
+        let offset = parallel_channel_offset(a, b, third).unwrap();
+        let base = b - a;
+        assert!((offset.dot(base)).abs() < 1e-4);
+        let translated_a = a + offset;
+        assert!((translated_a - third).dot(base).abs() < 1e-4);
+        assert!(offset.x.abs() > 1.0);
+        assert!(offset.y.abs() > 1.0);
+    }
+
+    #[test]
+    fn parallel_channel_rejects_degenerate_baseline() {
+        assert!(parallel_channel_offset(pos2(4.0, 4.0), pos2(4.0, 4.0), pos2(8.0, 9.0)).is_none());
+    }
 
     #[test]
     fn position_target_stays_on_the_profit_side_of_entry() {
