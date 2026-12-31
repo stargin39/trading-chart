@@ -70,7 +70,7 @@ pub fn draw_drawing(
     selected: bool,
     th: &Theme,
 ) {
-    if !d.visible || d.points.is_empty() {
+    if !d.visible || d.points.len() < d.kind.anchor_count() {
         return;
     }
     let sp = screen_pts(geom, data, tf, d);
@@ -632,11 +632,11 @@ pub fn hit_drawing(
     }
     let plot = geom.plot;
     for d in drawings.iter().rev() {
-        if !d.visible || d.points.is_empty() {
+        if !d.visible || d.points.len() < d.kind.anchor_count() {
             continue;
         }
         let sp = screen_pts(geom, data, tf, d);
-        if sp.len() < d.kind.anchor_count().min(sp.len()).max(1) && d.kind != DrawingKind::Brush {
+        if sp.len() < d.kind.anchor_count() {
             continue;
         }
         let hit = match d.kind {
