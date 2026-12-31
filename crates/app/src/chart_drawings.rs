@@ -107,6 +107,7 @@ pub fn draw_drawing(
     tf: Timeframe,
     d: &Drawing,
     selected: bool,
+    measure_settings: &rchart_core::MeasureSettings,
     th: &Theme,
 ) {
     if !d.visible
@@ -461,19 +462,35 @@ pub fn draw_drawing(
                     StrokeKind::Inside,
                 );
                 p.line_segment([sp[0], sp[1]], Stroke::new(1.2, col));
-                let label = format!("{}  ({})", fmt_signed(dp, dec), fmt_pct(pct));
-                let mid = pos2((sp[0].x + sp[1].x) * 0.5, (sp[0].y + sp[1].y) * 0.5);
-                tag(
-                    &p,
-                    mid,
-                    Align2::CENTER_CENTER,
-                    &label,
-                    11.5,
-                    true,
-                    th.p.chart_bg,
-                    with_alpha(col, 0.95),
-                    vec2(6.0, 3.0),
-                );
+                let mut details = Vec::with_capacity(3);
+                if measure_settings.show_price_delta {
+                    details.push(fmt_signed(dp, dec));
+                }
+                if measure_settings.show_percent {
+                    details.push(format!("({})", fmt_pct(pct)));
+                }
+                if measure_settings.show_bar_count {
+                    let first = ts_to_index(data, d.points[0].ts, tf);
+                    let last = ts_to_index(data, d.points[1].ts, tf);
+                    if first.is_finite() && last.is_finite() {
+                        details.push(format!("{:.0} bars", (last - first).abs().round()));
+                    }
+                }
+                if !details.is_empty() {
+                    let label = details.join("  ");
+                    let mid = pos2((sp[0].x + sp[1].x) * 0.5, (sp[0].y + sp[1].y) * 0.5);
+                    tag(
+                        &p,
+                        mid,
+                        Align2::CENTER_CENTER,
+                        &label,
+                        11.5,
+                        true,
+                        th.p.chart_bg,
+                        with_alpha(col, 0.95),
+                        vec2(6.0, 3.0),
+                    );
+                }
             }
         }
         DrawingKind::LongPosition | DrawingKind::ShortPosition => {
