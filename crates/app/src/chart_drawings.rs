@@ -313,32 +313,57 @@ pub fn draw_drawing(
                 let (p0, p1) = (d.points[0], d.points[1]);
                 let (x0, x1) = (sp[0].x, sp[1].x);
                 let dx = p1.price - p0.price;
-                let (l, r) = (x0.min(x1), x0.max(x1));
-                // filled band between the 0 and 1 retracement lines
-                let y0a = geom.y(p0.price);
-                let y1a = geom.y(p1.price);
-                let y0b = geom.y(p0.price + dx);
-                let y1b = geom.y(p1.price + dx);
-                p.rect_filled(
-                    Rect::from_min_max(pos2(l, y0a.min(y0b)), pos2(r, y1a.max(y1b))),
-                    CornerRadius::same(0),
-                    fill,
-                );
-                // parallel retracement lines offset from the p0->p1 baseline
-                for lvl in FIB_LEVELS {
+                let (l, r0) = (x0.min(x1), x0.max(x1));
+                let r = if fibonacci_settings.extend_right {
+                    plot.right()
+                } else {
+                    r0
+                };
+                let levels = configured_fib_levels(fibonacci_settings);
+                let screen_y_at = |x: f32, ya: f32, yb: f32| {
+                    let span = x1 - x0;
+                    if span.abs() <= f32::EPSILON {
+                        ya
+                    } else {
+                        ya + (yb - ya) * ((x - x0) / span)
+                    }
+                };
+                // Filled band between the first and last configured levels.
+                if let (Some(first), Some(last)) = (levels.first(), levels.last()) {
+                    let a0 = geom.y(p0.price + dx * first);
+                    let a1 = geom.y(p1.price + dx * first);
+                    let b0 = geom.y(p0.price + dx * last);
+                    let b1 = geom.y(p1.price + dx * last);
+                    p.add(Shape::convex_polygon(
+                        vec![
+                            pos2(l, screen_y_at(l, a0, a1)),
+                            pos2(r, screen_y_at(r, a0, a1)),
+                            pos2(r, screen_y_at(r, b0, b1)),
+                            pos2(l, screen_y_at(l, b0, b1)),
+                        ],
+                        fill,
+                        Stroke::NONE,
+                    ));
+                }
+                // Parallel retracement lines offset from the p0->p1 baseline.
+                for lvl in levels {
                     let off = dx * lvl;
                     let ya = geom.y(p0.price + off);
                     let yb = geom.y(p1.price + off);
-                    p.line_segment([pos2(l, ya), pos2(r, yb)], Stroke::new(1.0, color));
-                    let price = p0.price + off;
-                    let txt = format!("{}  {}", fib_label(lvl), fmt_price(price, dec));
-                    p.text(
-                        pos2(l + 4.0, ya.min(yb) - 2.0),
-                        Align2::LEFT_BOTTOM,
-                        txt,
-                        font(10.5, false),
-                        color,
-                    );
+                    let left_y = screen_y_at(l, ya, yb);
+                    let right_y = screen_y_at(r, ya, yb);
+                    p.line_segment([pos2(l, left_y), pos2(r, right_y)], Stroke::new(1.0, color));
+                    if fibonacci_settings.show_prices {
+                        let price = p0.price + off;
+                        let txt = format!("{}  {}", fib_label(lvl), fmt_price(price, dec));
+                        p.text(
+                            pos2(l + 4.0, left_y.min(right_y) - 2.0),
+                            Align2::LEFT_BOTTOM,
+                            txt,
+                            font(10.5, false),
+                            color,
+                        );
+                    }
                 }
                 // baseline
                 p.line_segment([sp[0], sp[1]], Stroke::new(w * 0.9, color));
@@ -858,14 +883,32 @@ pub fn hit_drawing(
             DrawingKind::FibChannel => {
                 if sp.len() >= 2 {
                     let (p0, p1) = (d.points[0], d.points[1]);
-                    let (l, r) = (sp[0].x.min(sp[1].x), sp[0].x.max(sp[1].x));
+                    let (x0, x1) = (sp[0].x, sp[1].x);
+                    let l = x0.min(x1);
+                    let r = if fibonacci_settings.extend_right {
+                        geom.plot.right()
+                    } else {
+                        x0.max(x1)
+                    };
                     let delta = p1.price - p0.price;
+                    let screen_y_at = |x: f32, ya: f32, yb: f32| {
+                        let span = x1 - x0;
+                        if span.abs() <= f32::EPSILON {
+                            ya
+                        } else {
+                            ya + (yb - ya) * ((x - x0) / span)
+                        }
+                    };
                     sp.iter().any(|q| (*q - p).length() <= 9.0)
-                        || FIB_LEVELS.iter().any(|level| {
+                        || configured_fib_levels(fibonacci_settings).iter().any(|level| {
                             let offset = delta * level;
-                            let a = pos2(l, geom.y(p0.price + offset));
-                            let b = pos2(r, geom.y(p1.price + offset));
-                            point_seg_dist(p, a, b) <= 7.0
+                            let ya = geom.y(p0.price + offset);
+                            let yb = geom.y(p1.price + offset);
+                            point_seg_dist(
+                                p,
+                                pos2(l, screen_y_at(l, ya, yb)),
+                                pos2(r, screen_y_at(r, ya, yb)),
+                            ) <= 7.0
                         })
                 } else {
                     false
