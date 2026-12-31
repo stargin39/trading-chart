@@ -816,8 +816,8 @@ mod tests {
         let offset = parallel_channel_offset(a, b, third).unwrap();
         let base = b - a;
         assert!((offset.dot(base)).abs() < 1e-4);
-        let translated_a = a + offset;
-        assert!((translated_a - third).dot(base).abs() < 1e-4);
+        let projection = a + base * ((third - a).dot(base) / base.length_sq());
+        assert!((projection + offset - third).length() < 1e-4);
         assert!(offset.x.abs() > 1.0);
         assert!(offset.y.abs() > 1.0);
     }
