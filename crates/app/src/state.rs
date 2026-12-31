@@ -1889,9 +1889,9 @@ impl App {
                     // The third anchor may be at a different timestamp from the first.
                     // Measure its vertical displacement from the baseline at that timestamp,
                     // so alert boundaries match the parallel channel rendered through p[2].
-                    let baseline_at_third =
-                        p[0].price + (p[2].ts - p[0].ts) / dt * (p[1].price - p[0].price);
-                    let offset = p[2].price - baseline_at_third;
+                    let Some(offset) = parallel_channel_price_offset(p) else {
+                        continue;
+                    };
                     let a = base.min(base + offset);
                     let b = base.max(base + offset);
                     let upper_touch = low <= b && high >= b;
@@ -1960,6 +1960,21 @@ impl App {
             crate::sounds::play(crate::sounds::SoundKind::DrawingAlert);
         }
     }
+}
+
+/// Vertical price displacement of a parallel channel's third anchor from its baseline.
+fn parallel_channel_price_offset(points: &[ChartPoint]) -> Option<f64> {
+    let [a, b, third, ..] = points else {
+        return None;
+    };
+    let dt = b.ts - a.ts;
+    if !dt.is_finite() || dt.abs() <= f64::EPSILON {
+        return None;
+    }
+    let baseline_at_third =
+        a.price + (third.ts - a.ts) / dt * (b.price - a.price);
+    let offset = third.price - baseline_at_third;
+    offset.is_finite().then_some(offset)
 }
 
 /// Fingerprint alert-relevant drawing geometry so editing a drawing re-arms its alerts.
@@ -3872,6 +3887,18 @@ mod tests {
         assert_eq!(forex.qty_to_base(123.456), 123.456);
         assert_eq!(forex.base_to_qty(123.456), 123.456);
         assert!(validate_contract_qty(forex.spec.as_ref(), 1.0).is_ok());
+    }
+
+    #[test]
+    fn channel_alert_offset_uses_third_anchor_timestamp() {
+        let points = [
+            ChartPoint { ts: 0.0, price: 100.0 },
+            ChartPoint { ts: 10.0, price: 110.0 },
+            ChartPoint { ts: 10.0, price: 130.0 },
+        ];
+        // Baseline is 110 at the third anchor's timestamp, so the channel
+        // offset is 20 (not the incorrect 30 measured from the first anchor).
+        assert_eq!(parallel_channel_price_offset(&points), Some(20.0));
     }
 
     #[test]
