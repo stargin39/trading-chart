@@ -858,15 +858,10 @@ pub fn hit_drawing(
             DrawingKind::FibChannel => {
                 if sp.len() >= 2 {
                     let (p0, p1) = (d.points[0], d.points[1]);
-                    let l = sp[0].x.min(sp[1].x);
-                    let r = if fibonacci_settings.extend_right {
-                        geom.plot.right()
-                    } else {
-                        sp[0].x.max(sp[1].x)
-                    };
+                    let (l, r) = (sp[0].x.min(sp[1].x), sp[0].x.max(sp[1].x));
                     let delta = p1.price - p0.price;
                     sp.iter().any(|q| (*q - p).length() <= 9.0)
-                        || configured_fib_levels(fibonacci_settings).iter().any(|level| {
+                        || FIB_LEVELS.iter().any(|level| {
                             let offset = delta * level;
                             let a = pos2(l, geom.y(p0.price + offset));
                             let b = pos2(r, geom.y(p1.price + offset));
