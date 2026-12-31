@@ -757,7 +757,7 @@ pub fn paint(
                 continue;
             }
             let sel = app.selected == Some(d.id);
-            draw_drawing(p, geom, data, tf, d, sel, th);
+            draw_drawing(p, geom, data, tf, d, sel, &app.tool_settings.measure, th);
         }
         // draft preview under construction
         if let Some(dr) = &app.draft {
@@ -791,7 +791,7 @@ pub fn paint(
             if pts.len() >= 1 {
                 let mut tmp = Drawing::new(0, dr.kind, pts, DRAW_DEFAULT_COLOR);
                 tmp.fill_color = Some("#4c8dff22".to_string());
-                draw_drawing(p, geom, data, tf, &tmp, false, th);
+                draw_drawing(p, geom, data, tf, &tmp, false, &app.tool_settings.measure, th);
             }
         }
     }
