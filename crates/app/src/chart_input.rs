@@ -317,14 +317,30 @@ pub fn handle(
                 );
                 match kind {
                     DrawingKind::Brush => {
-                        if dr.kind == DrawingKind::Brush && dr.points.len() >= 2 {
-                            finalize(
-                                app,
-                                DrawingKind::Brush,
-                                dr.points,
-                                DRAW_DEFAULT_COLOR,
-                                String::new(),
-                            );
+                        if dr.kind == DrawingKind::Brush {
+                            // Pointer movement events are sampled, so the final
+                            // release position may be beyond the last stored point.
+                            // Preserve that endpoint to avoid visibly truncated strokes.
+                            let cp = anchor_from_screen(geom, data, tf, false, hp);
+                            let far = dr.points.last().is_none_or(|last| {
+                                let lx = geom.x(ts_to_index(data, last.ts, tf));
+                                let ly = geom.y(last.price);
+                                ((lx - hp.x).powi(2) + (ly - hp.y).powi(2)).sqrt() > 1.0
+                            });
+                            if far {
+                                dr.points.push(cp);
+                            }
+                            if dr.points.len() >= 2 {
+                                finalize(
+                                    app,
+                                    DrawingKind::Brush,
+                                    dr.points,
+                                    DRAW_DEFAULT_COLOR,
+                                    String::new(),
+                                );
+                            } else {
+                                app.draft = Some(dr);
+                            }
                         } else {
                             app.draft = Some(dr);
                         }
