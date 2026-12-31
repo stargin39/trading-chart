@@ -33,6 +33,15 @@ fn ellipse_hit(rect: Rect, point: Pos2, tolerance: f32) -> bool {
     nx * nx + ny * ny <= 1.0
 }
 
+/// Right edge shared by position rendering, selection, and the width handle.
+fn position_right_edge(left: f32, right0: f32, plot_right: f32) -> f32 {
+    if right0 - left < 24.0 {
+        (left + 130.0).min(plot_right)
+    } else {
+        right0.min(plot_right)
+    }
+}
+
 /// Screen-space translation that places the channel's second boundary
 /// through the third anchor while keeping it parallel to the first two anchors.
 fn parallel_channel_offset(a: Pos2, b: Pos2, third: Pos2) -> Option<egui::Vec2> {
@@ -464,11 +473,7 @@ pub fn draw_drawing(
                 };
                 let (x0, x1) = (sp[0].x, sp[1].x);
                 let (l, r0) = (x0.min(x1), x0.max(x1));
-                let r = if r0 - l < 24.0 {
-                    (l + 130.0).min(plot.right())
-                } else {
-                    r0.min(plot.right())
-                };
+                let r = position_right_edge(l, r0, plot.right());
                 let entry_y = geom.y(p0.price);
                 let stop_y = geom.y(p1.price);
                 let target_price = if d.kind == DrawingKind::LongPosition {
@@ -586,11 +591,7 @@ pub fn draw_drawing(
         if is_position && sp.len() >= 2 {
             let left = sp[0].x.min(sp[1].x);
             let right0 = sp[0].x.max(sp[1].x);
-            let right = if right0 - left < 24.0 {
-                (left + 130.0).min(plot.right())
-            } else {
-                right0.min(plot.right())
-            };
+            let right = position_right_edge(left, right0, plot.right());
             let q = pos2(right, sp[0].y);
             p.rect_filled(
                 Rect::from_center_size(q, vec2(9.0, 9.0)),
@@ -656,11 +657,7 @@ pub fn hit_drawing(
             if is_position && sp.len() >= 2 {
                 let left = sp[0].x.min(sp[1].x);
                 let right0 = sp[0].x.max(sp[1].x);
-                let right = if right0 - left < 24.0 {
-                    (left + 130.0).min(geom.plot.right())
-                } else {
-                    right0.min(geom.plot.right())
-                };
+                let right = position_right_edge(left, right0, geom.plot.right());
                 if (p - pos2(right, sp[0].y)).length() <= 9.0 {
                     return Some((d.id, Some(3)));
                 }
@@ -830,10 +827,9 @@ pub fn hit_drawing(
                     let y_t = geom.y(target);
                     let y_s = geom.y(d.points[1].price);
                     let y_e = geom.y(d.points[0].price);
-                    let (l, r) = (
-                        sp[0].x.min(sp[1].x),
-                        sp[0].x.max(sp[1].x).max(sp[0].x + 130.0),
-                    );
+                    let l = sp[0].x.min(sp[1].x);
+                    let right0 = sp[0].x.max(sp[1].x);
+                    let r = position_right_edge(l, right0, plot.right());
                     let (t, b) = (y_e.min(y_s).min(y_t), y_e.max(y_s).max(y_t));
                     Rect::from_min_max(pos2(l, t), pos2(r, b)).contains(p)
                 } else {
@@ -854,6 +850,18 @@ pub fn hit_drawing(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn position_right_edge_matches_rendering_for_reversed_and_narrow_anchors() {
+        // Narrow drawings use the same 130 px minimum width regardless of
+        // which anchor is leftmost, and never extend past the plot edge.
+        assert_eq!(position_right_edge(100.0, 110.0, 500.0), 230.0);
+        assert_eq!(position_right_edge(100.0, 110.0, 180.0), 180.0);
+        // Wide drawings retain their actual right anchor.
+        assert_eq!(position_right_edge(100.0, 180.0, 500.0), 180.0);
+        // Reversed anchors still use the sorted left/right bounds.
+        assert_eq!(position_right_edge(100.0, 220.0, 500.0), 220.0);
+    }
 
     #[test]
     fn ellipse_hit_rejects_empty_bounding_box_corners() {
