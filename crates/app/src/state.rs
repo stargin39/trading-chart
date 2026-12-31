@@ -1908,7 +1908,7 @@ impl App {
                             symbol,
                             fmt_price_auto(a)
                         ));
-                        if drawing.alert_enabled && settings.channel.sound {
+                        if settings.channel.sound {
                             play_sound = true;
                         }
                     }
