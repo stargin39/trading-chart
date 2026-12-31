@@ -41,6 +41,15 @@ pub fn finalize(
         return;
     }
     let mut points = points;
+    // A position with identical entry and stop prices has zero risk and no
+    // meaningful target or risk/reward ratio. Do not persist a degenerate box.
+    if matches!(kind, DrawingKind::LongPosition | DrawingKind::ShortPosition)
+        && points.len() >= 2
+        && (points[0].price - points[1].price).abs() <= f64::EPSILON
+    {
+        app.draft = None;
+        return;
+    }
     // Position tools keep four anchors: entry/left edge, stop/right edge,
     // target/right edge, and a dedicated right-edge width handle.
     if matches!(kind, DrawingKind::LongPosition | DrawingKind::ShortPosition) && points.len() == 2 {
