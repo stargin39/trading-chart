@@ -457,7 +457,16 @@ pub fn handle(
                             // time. Materialize it before adding the width handle so
                             // the handle remains at the stable anchor index 3.
                             let risk = (pts[0].price - pts[1].price).abs();
-                            let reward = risk * 2.0;
+                            // Legacy drawings may not have a stored target yet.
+                            // Materialize it using the same configured reward/risk
+                            // ratio as newly-created position drawings.
+                            let reward_risk = app.tool_settings.position.reward_risk;
+                            let reward_risk = if reward_risk.is_finite() && reward_risk > 0.0 {
+                                reward_risk
+                            } else {
+                                2.0
+                            };
+                            let reward = risk * reward_risk;
                             let target_price = if app.drawings.get(id).is_some_and(|d| d.kind == DrawingKind::LongPosition) {
                                 pts[0].price + reward
                             } else {
