@@ -1886,7 +1886,12 @@ impl App {
                         continue;
                     }
                     let base = p[0].price + (ts as f64 - p[0].ts) / dt * (p[1].price - p[0].price);
-                    let offset = p[2].price - p[0].price;
+                    // The third anchor may be at a different timestamp from the first.
+                    // Measure its vertical displacement from the baseline at that timestamp,
+                    // so alert boundaries match the parallel channel rendered through p[2].
+                    let baseline_at_third =
+                        p[0].price + (p[2].ts - p[0].ts) / dt * (p[1].price - p[0].price);
+                    let offset = p[2].price - baseline_at_third;
                     let a = base.min(base + offset);
                     let b = base.max(base + offset);
                     let upper_touch = low <= b && high >= b;
