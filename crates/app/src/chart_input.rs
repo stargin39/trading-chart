@@ -322,7 +322,7 @@ pub fn handle(
                             // release position may be beyond the last stored point.
                             // Preserve that endpoint to avoid visibly truncated strokes.
                             let cp = anchor_from_screen(geom, data, tf, false, hp);
-                            let far = dr.points.last().is_none_or(|last| {
+                            let far = dr.points.last().map_or(true, |last| {
                                 let lx = geom.x(ts_to_index(data, last.ts, tf));
                                 let ly = geom.y(last.price);
                                 ((lx - hp.x).powi(2) + (ly - hp.y).powi(2)).sqrt() > 1.0
