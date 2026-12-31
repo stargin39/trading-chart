@@ -900,6 +900,10 @@ pub fn hit_drawing(
                         }
                     };
                     sp.iter().any(|q| (*q - p).length() <= 9.0)
+                        // The baseline is rendered independently of configured
+                        // levels, so it must remain selectable even when level 0
+                        // is removed from the Fibonacci settings.
+                        || point_seg_dist(p, sp[0], sp[1]) <= 7.0
                         || configured_fib_levels(fibonacci_settings).iter().any(|level| {
                             let offset = delta * level;
                             let ya = geom.y(p0.price + offset);
