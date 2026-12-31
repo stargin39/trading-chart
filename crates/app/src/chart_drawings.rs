@@ -11,8 +11,6 @@ use rchart_core::{
     FIB_LEVELS, GANN_RATIOS,
 };
 
-/// Test the filled ellipse using the same bounds as the renderer, with a
-/// small screen-space tolerance for selecting its outline.
 /// Hit-test a freehand/polyline path, including the single-point marker used by the renderer.
 fn polyline_hit(points: &[Pos2], point: Pos2, tolerance: f32, width: f32) -> bool {
     if points.len() == 1 {
@@ -21,6 +19,8 @@ fn polyline_hit(points: &[Pos2], point: Pos2, tolerance: f32, width: f32) -> boo
     points.windows(2).any(|segment| point_seg_dist(point, segment[0], segment[1]) <= tolerance)
 }
 
+/// Test the filled ellipse using the same bounds as the renderer, with a
+/// small screen-space tolerance for selecting its outline.
 fn ellipse_hit(rect: Rect, point: Pos2, tolerance: f32) -> bool {
     let center = rect.center();
     let rx = rect.width() * 0.5;
