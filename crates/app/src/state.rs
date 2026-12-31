@@ -716,7 +716,7 @@ pub struct App {
     pub group_last: [Tool; ToolGroup::ALL.len()],
     pub drawings: DrawingStore,
     /// Per-drawing alert edge state; prevents repeated notifications while price remains at a level.
-    pub drawing_alert_states: HashMap<u64, u8>,
+    pub drawing_alert_states: HashMap<u64, (u64, u8)>,
     pub tool_settings: ToolSettings,
     /// Saved drawing books for other symbols (active symbol lives in `drawings`).
     pub drawing_books: HashMap<String, DrawingStore>,
@@ -1783,7 +1783,12 @@ impl App {
             .filter(|d| d.visible && !d.points.is_empty())
         {
             seen.insert(drawing.id);
-            let state = self.drawing_alert_states.entry(drawing.id).or_insert(0);
+            let signature = drawing_alert_signature(drawing);
+            let state_entry = self.drawing_alert_states.entry(drawing.id).or_insert((signature, 0));
+            if state_entry.0 != signature {
+                *state_entry = (signature, 0);
+            }
+            let state = &mut state_entry.1;
             let p = &drawing.points;
             match drawing.kind {
                 DrawingKind::TrendLine | DrawingKind::Ray | DrawingKind::ExtendedLine
@@ -1950,6 +1955,19 @@ impl App {
             crate::sounds::play(crate::sounds::SoundKind::DrawingAlert);
         }
     }
+}
+
+/// Fingerprint alert-relevant drawing geometry so editing a drawing re-arms its alerts.
+fn drawing_alert_signature(drawing: &Drawing) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    format!("{:?}", drawing.kind).hash(&mut hasher);
+    drawing.alert_enabled.hash(&mut hasher);
+    for point in &drawing.points {
+        point.ts.to_bits().hash(&mut hasher);
+        point.price.to_bits().hash(&mut hasher);
+    }
+    hasher.finish()
 }
 
 /// Decide whether a parallel-channel breakout notice should be emitted.
@@ -3849,6 +3867,28 @@ mod tests {
         assert_eq!(forex.qty_to_base(123.456), 123.456);
         assert_eq!(forex.base_to_qty(123.456), 123.456);
         assert!(validate_contract_qty(forex.spec.as_ref(), 1.0).is_ok());
+    }
+
+    #[test]
+    fn drawing_alert_signature_changes_when_geometry_or_alert_toggle_changes() {
+        let mut drawing = Drawing {
+            id: 1,
+            kind: DrawingKind::HorizontalLine,
+            points: vec![ChartPoint { ts: 1.0, price: 100.0 }],
+            visible: true,
+            locked: false,
+            alert_enabled: false,
+            text: String::new(),
+            color: egui::Color32::WHITE,
+            width: 1.0,
+            style: rchart_core::LineStyle::Solid,
+        };
+        let original = drawing_alert_signature(&drawing);
+        drawing.points[0].price = 101.0;
+        assert_ne!(original, drawing_alert_signature(&drawing));
+        let moved = drawing_alert_signature(&drawing);
+        drawing.alert_enabled = true;
+        assert_ne!(moved, drawing_alert_signature(&drawing));
     }
 
     #[test]
