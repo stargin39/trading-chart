@@ -612,7 +612,22 @@ pub fn hit_drawing(
             );
             let handle_count = if is_position { sp.len().min(3) } else { sp.len() };
             for (i, q) in sp.iter().take(handle_count).enumerate() {
-                if (p - *q).length() <= 8.0 {
+                // Position target rendering uses the absolute reward distance and
+                // mirrors it to the correct profit side. Use that same screen
+                // coordinate for its handle, including legacy drawings whose
+                // stored target anchor is on the wrong side of the entry.
+                let handle_pos = if is_position && i == 2 && d.points.len() >= 3 {
+                    let reward = (d.points[2].price - d.points[0].price).abs();
+                    let target = if d.kind == DrawingKind::LongPosition {
+                        d.points[0].price + reward
+                    } else {
+                        d.points[0].price - reward
+                    };
+                    pos2(q.x, geom.y(target))
+                } else {
+                    *q
+                };
+                if (p - handle_pos).length() <= 8.0 {
                     return Some((d.id, Some(i)));
                 }
             }
