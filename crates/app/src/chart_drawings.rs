@@ -690,7 +690,11 @@ pub fn hit_drawing(
             continue;
         }
         let sp = screen_pts(geom, data, tf, d);
-        if sp.len() < d.kind.anchor_count() {
+        if if d.kind.is_polyline() {
+            sp.is_empty()
+        } else {
+            sp.len() < d.kind.anchor_count()
+        } {
             continue;
         }
         let hit = match d.kind {
