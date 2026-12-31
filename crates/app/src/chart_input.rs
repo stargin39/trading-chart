@@ -430,6 +430,7 @@ pub fn handle(
                 &app.drawings.drawings,
                 app.selected,
                 app.hide_drawings,
+                &app.tool_settings.fibonacci,
                 press,
             );
             if let Some((id, handle)) = hit {
@@ -677,6 +678,7 @@ pub fn handle(
                     &app.drawings.drawings,
                     app.selected,
                     app.hide_drawings,
+                    &app.tool_settings.fibonacci,
                     cp,
                 );
                 app.selected = hit.map(|(id, _)| id);
@@ -693,6 +695,7 @@ pub fn handle(
                 &app.drawings.drawings,
                 app.selected,
                 app.hide_drawings,
+                &app.tool_settings.fibonacci,
                 cp,
             );
             if let Some((id, _)) = hit {
