@@ -3871,18 +3871,12 @@ mod tests {
 
     #[test]
     fn drawing_alert_signature_changes_when_geometry_or_alert_toggle_changes() {
-        let mut drawing = Drawing {
-            id: 1,
-            kind: DrawingKind::HorizontalLine,
-            points: vec![ChartPoint { ts: 1.0, price: 100.0 }],
-            visible: true,
-            locked: false,
-            alert_enabled: false,
-            text: String::new(),
-            color: egui::Color32::WHITE,
-            width: 1.0,
-            style: rchart_core::LineStyle::Solid,
-        };
+        let mut drawing = Drawing::new(
+            1,
+            DrawingKind::HorizontalLine,
+            vec![ChartPoint { ts: 1.0, price: 100.0 }],
+            "#ffffff",
+        );
         let original = drawing_alert_signature(&drawing);
         drawing.points[0].price = 101.0;
         assert_ne!(original, drawing_alert_signature(&drawing));
