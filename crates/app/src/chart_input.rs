@@ -23,7 +23,13 @@ pub fn finalize(
         app.draft = None;
         return;
     }
-    if kind.is_polyline() && points.len() < 2 {
+    // A Brush stroke may be a deliberate dot (rendered as a small circle).
+    // Polyline still needs two anchors to define a segment.
+    if kind == DrawingKind::Polyline && points.len() < 2 {
+        app.draft = None;
+        return;
+    }
+    if kind == DrawingKind::Brush && points.is_empty() {
         app.draft = None;
         return;
     }
@@ -330,7 +336,7 @@ pub fn handle(
                             if far {
                                 dr.points.push(cp);
                             }
-                            if dr.points.len() >= 2 {
+                            if !dr.points.is_empty() {
                                 finalize(
                                     app,
                                     DrawingKind::Brush,
