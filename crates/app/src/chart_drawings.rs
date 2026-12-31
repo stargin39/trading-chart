@@ -11,8 +11,6 @@ use rchart_core::{
     FIB_LEVELS, GANN_RATIOS,
 };
 
-/// Screen-space translation that places the channel's second boundary
-/// through the third anchor while keeping it parallel to the first two anchors.
 /// Test the filled ellipse using the same bounds as the renderer, with a
 /// small screen-space tolerance for selecting its outline.
 fn ellipse_hit(rect: Rect, point: Pos2, tolerance: f32) -> bool {
@@ -35,6 +33,8 @@ fn ellipse_hit(rect: Rect, point: Pos2, tolerance: f32) -> bool {
     nx * nx + ny * ny <= 1.0
 }
 
+/// Screen-space translation that places the channel's second boundary
+/// through the third anchor while keeping it parallel to the first two anchors.
 fn parallel_channel_offset(a: Pos2, b: Pos2, third: Pos2) -> Option<egui::Vec2> {
     let base = b - a;
     let len_sq = base.length_sq();
