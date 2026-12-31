@@ -13,6 +13,14 @@ use rchart_core::{
 
 /// Test the filled ellipse using the same bounds as the renderer, with a
 /// small screen-space tolerance for selecting its outline.
+/// Hit-test a freehand/polyline path, including the single-point marker used by the renderer.
+fn polyline_hit(points: &[Pos2], point: Pos2, tolerance: f32, width: f32) -> bool {
+    if points.len() == 1 {
+        return (point - points[0]).length() <= tolerance + width.max(1.6);
+    }
+    points.windows(2).any(|segment| point_seg_dist(point, segment[0], segment[1]) <= tolerance)
+}
+
 fn ellipse_hit(rect: Rect, point: Pos2, tolerance: f32) -> bool {
     let center = rect.center();
     let rx = rect.width() * 0.5;
@@ -836,9 +844,7 @@ pub fn hit_drawing(
                     false
                 }
             }
-            DrawingKind::Brush | DrawingKind::Polyline => {
-                sp.windows(2).any(|w| point_seg_dist(p, w[0], w[1]) <= 7.0)
-            },
+            DrawingKind::Brush | DrawingKind::Polyline => polyline_hit(&sp, p, 7.0, d.width),
         };
         if hit {
             return Some((d.id, None));
@@ -850,6 +856,13 @@ pub fn hit_drawing(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn single_point_freehand_marker_is_selectable() {
+        let point = pos2(40.0, 60.0);
+        assert!(polyline_hit(&[point], pos2(48.0, 60.0), 7.0, 2.0));
+        assert!(!polyline_hit(&[point], pos2(60.0, 60.0), 7.0, 2.0));
+    }
 
     #[test]
     fn position_right_edge_matches_rendering_for_reversed_and_narrow_anchors() {
