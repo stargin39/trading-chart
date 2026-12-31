@@ -109,7 +109,13 @@ pub fn draw_drawing(
     selected: bool,
     th: &Theme,
 ) {
-    if !d.visible || d.points.len() < d.kind.anchor_count() {
+    if !d.visible
+        || (if d.kind.is_polyline() {
+            d.points.is_empty()
+        } else {
+            d.points.len() < d.kind.anchor_count()
+        })
+    {
         return;
     }
     let sp = screen_pts(geom, data, tf, d);
@@ -674,7 +680,13 @@ pub fn hit_drawing(
     }
     let plot = geom.plot;
     for d in drawings.iter().rev() {
-        if !d.visible || d.points.len() < d.kind.anchor_count() {
+        if !d.visible
+            || (if d.kind.is_polyline() {
+                d.points.is_empty()
+            } else {
+                d.points.len() < d.kind.anchor_count()
+            })
+        {
             continue;
         }
         let sp = screen_pts(geom, data, tf, d);
