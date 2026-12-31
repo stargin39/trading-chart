@@ -153,7 +153,12 @@ fn handle_tool_click(
             app.text_edit_id = None;
             app.dialog = Dialog::TextNote;
         }
-        DrawingKind::Brush | DrawingKind::Polyline => {
+        DrawingKind::Brush => {
+            // A click without a drag is an intentional brush dot. Dragged
+            // strokes are committed by the release handler above.
+            finalize(app, kind, vec![a], DRAW_DEFAULT_COLOR, String::new());
+        }
+        DrawingKind::Polyline => {
             let mut dr = match app.draft.take() {
                 Some(dr) if dr.kind == kind => dr,
                 _ => DraftState {
