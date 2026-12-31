@@ -754,22 +754,32 @@ pub fn hit_drawing(
             DrawingKind::FibRetracement => {
                 sp.len() >= 2 && Rect::from_two_pos(sp[0], sp[1]).expand(6.0).contains(p)
             }
-            DrawingKind::FibChannel | DrawingKind::GannFan => {
+            DrawingKind::FibChannel => {
                 if sp.len() >= 2 {
+                    let (p0, p1) = (d.points[0], d.points[1]);
                     let (l, r) = (sp[0].x.min(sp[1].x), sp[0].x.max(sp[1].x));
-                    let (t, b) = (sp[0].y.min(sp[1].y), sp[0].y.max(sp[1].y));
-                    let near_anchor = sp.iter().any(|q| (*q - p).length() <= 9.0);
-                    // GannFan rays extend rightward past p1; include that extent.
-                    let extend = if d.kind == DrawingKind::GannFan {
-                        (r - l) * 0.6
-                    } else {
-                        0.0
-                    };
-                    (near_anchor
-                        || (p.x >= l - 6.0
-                            && p.x <= r + extend + 6.0
-                            && p.y >= t - 6.0
-                            && p.y <= b + 6.0))
+                    let delta = p1.price - p0.price;
+                    sp.iter().any(|q| (*q - p).length() <= 9.0)
+                        || FIB_LEVELS.iter().any(|level| {
+                            let offset = delta * level;
+                            let a = pos2(l, geom.y(p0.price + offset));
+                            let b = pos2(r, geom.y(p1.price + offset));
+                            point_seg_dist(p, a, b) <= 7.0
+                        })
+                } else {
+                    false
+                }
+            }
+            DrawingKind::GannFan => {
+                if sp.len() >= 2 {
+                    let (p0, p1) = (d.points[0], d.points[1]);
+                    let origin = sp[0];
+                    let end_x = sp[1].x + (sp[1].x - sp[0].x) * 0.5;
+                    sp.iter().any(|q| (*q - p).length() <= 9.0)
+                        || GANN_RATIOS.iter().any(|ratio| {
+                            let price = gann_price(p0.price, p1.price, *ratio);
+                            point_seg_dist(p, origin, pos2(end_x, geom.y(price))) <= 7.0
+                        })
                 } else {
                     false
                 }
