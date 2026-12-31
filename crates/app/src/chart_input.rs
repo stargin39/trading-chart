@@ -60,14 +60,21 @@ pub fn finalize(
         } else {
             entry.price + risk
         };
-        let target_price = if kind == DrawingKind::LongPosition {
-            entry.price + risk * 2.0
+        // Respect the configured reward/risk ratio when creating the position.
+        // Fall back to the documented 2R default if persisted settings are invalid.
+        let reward_risk = app.tool_settings.position.reward_risk;
+        let reward_risk = if reward_risk.is_finite() && reward_risk > 0.0 {
+            reward_risk
         } else {
-            entry.price - risk * 2.0
+            2.0
         };
-        // A position is rendered with a 2R target. If the derived stop or
-        // target overflows or crosses zero, reject it rather than persisting
-        // invalid price coordinates (notably for low-priced instruments).
+        let target_price = if kind == DrawingKind::LongPosition {
+            entry.price + risk * reward_risk
+        } else {
+            entry.price - risk * reward_risk
+        };
+        // If the derived stop or target overflows or crosses zero, reject it
+        // rather than persisting invalid price coordinates (notably for low-priced instruments).
         if !risk.is_finite()
             || risk <= 0.0
             || !stop_price.is_finite()
