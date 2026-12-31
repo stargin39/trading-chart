@@ -204,16 +204,24 @@ pub fn draw_drawing(
         }
         DrawingKind::ParallelChannel => {
             if sp.len() >= 3 {
-                let dy = geom.y(d.points[2].price) - geom.y(d.points[0].price);
-                let (a0, a1) = extend_line(plot, sp[0], sp[1], true);
-                let (b0, b1) = (a0 + vec2(0.0, dy), a1 + vec2(0.0, dy));
+                let base = sp[1] - sp[0];
+                let base_len_sq = base.length_sq();
+                if base_len_sq > 1e-6 {
+                    // Offset the parallel boundary by the full 2D vector from
+                    // the baseline to the third anchor's perpendicular projection.
+                    let t = (sp[2] - sp[0]).dot(base) / base_len_sq;
+                    let projection = sp[0] + base * t;
+                    let offset = sp[2] - projection;
+                    let (a0, a1) = extend_line(plot, sp[0], sp[1], true);
+                    let (b0, b1) = (a0 + offset, a1 + offset);
                 p.add(Shape::convex_polygon(
                     vec![a0, a1, b1, b0],
                     fill,
                     Stroke::NONE,
                 ));
-                p.line_segment([a0, a1], stroke);
-                p.line_segment([b0, b1], stroke);
+                    p.line_segment([a0, a1], stroke);
+                    p.line_segment([b0, b1], stroke);
+                }
             }
         }
         DrawingKind::Pitchfork => {
@@ -688,10 +696,19 @@ pub fn hit_drawing(
             }
             DrawingKind::ParallelChannel => {
                 if sp.len() >= 3 {
-                    let dy = geom.y(d.points[2].price) - geom.y(d.points[0].price);
-                    let (a0, a1) = extend_line(plot, sp[0], sp[1], true);
-                    let (b0, b1) = (a0 + vec2(0.0, dy), a1 + vec2(0.0, dy));
-                    point_seg_dist(p, a0, a1) <= 7.0 || point_seg_dist(p, b0, b1) <= 7.0
+                    let base = sp[1] - sp[0];
+                    let base_len_sq = base.length_sq();
+                    if base_len_sq > 1e-6 {
+                        let t = (sp[2] - sp[0]).dot(base) / base_len_sq;
+                        let projection = sp[0] + base * t;
+                        let offset = sp[2] - projection;
+                        let (a0, a1) = extend_line(plot, sp[0], sp[1], true);
+                        let (b0, b1) = (a0 + offset, a1 + offset);
+                        point_seg_dist(p, a0, a1) <= 7.0
+                            || point_seg_dist(p, b0, b1) <= 7.0
+                    } else {
+                        false
+                    }
                 } else {
                     false
                 }
