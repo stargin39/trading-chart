@@ -422,6 +422,7 @@ pub fn show(ui: &mut Ui, app: &mut App) {
                 &app.drawings.drawings,
                 app.selected,
                 app.hide_drawings,
+                &app.tool_settings.fibonacci,
                 p,
             ) {
                 ctx.set_cursor_icon(if h.is_some() {
